@@ -22,7 +22,12 @@ function loadText() {
   return {
     name: 'text',
     setup(b) {
-      b.onResolve({ filter: /\?raw$/ }, (a) => ({ path: path.resolve(a.resolveDir, a.path.slice(0, -4)), namespace: 'raw' }))
+      // esbuild prints custom namespace paths in the bundle. Keep the public
+      // artifact independent of the absolute path to the checkout.
+      b.onResolve({ filter: /\?raw$/ }, (a) => ({
+        path: path.relative(process.cwd(), path.resolve(a.resolveDir, a.path.slice(0, -4))).replaceAll('\\', '/'),
+        namespace: 'raw',
+      }))
       b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: fs.readFileSync(a.path, 'utf8'), loader: 'text' }))
     },
   }
