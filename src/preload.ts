@@ -43,6 +43,8 @@ export const bridge = {
 
   liveDownloadTool: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:downloadTool'),
   liveCheckTool: (): Promise<{ ok: boolean }> => invoke('live:checkTool'),
+  onGoogleSetup: (cb: () => void) => listen('live:googleSetup', cb),
+  liveCancelGoogle: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:cancelGoogle'),
   livePickClient: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:pickClient'),
   liveSignIn: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:signIn'),
   liveSignOut: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:signOut'),
@@ -51,7 +53,7 @@ export const bridge = {
   liveApiKeyRemove: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:apiKeyRemove'),
   liveApiKeyGuide: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:apiKeyGuide', projectId),
   liveCheckDelay: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:checkDelay', projectId),
-  liveOpen: (projectId: string, which: 'watch' | 'studio' | 'setup' | 'keyPage' | 'enableApi'): Promise<import('./shared/liveStream').LiveResult> => invoke('live:open', projectId, which),
+  liveOpen: (projectId: string, which: 'watch' | 'studio' | 'setup' | 'youtubeApi' | 'keyPage' | 'enableApi'): Promise<import('./shared/liveStream').LiveResult> => invoke('live:open', projectId, which),
   liveBreak: (projectId: string, on: boolean): Promise<import('./shared/liveStream').LiveResult> => invoke('live:break', projectId, on),
   liveRecover: (projectId: string, what: 'retry' | 'last' | 'card'): Promise<import('./shared/liveStream').LiveResult> => invoke('live:recover', projectId, what),
   liveTestEncode: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:testEncode', projectId),

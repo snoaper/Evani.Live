@@ -148,7 +148,6 @@ import {
   type SavedStream
 } from './liveStudioCore'
 import {
-  YT_SCOPE,
   YtError,
   bindBroadcast,
   createBroadcast,
@@ -158,7 +157,6 @@ import {
   getStream,
   imageType,
   keyCantRead,
-  myChannel,
   CHAT_MAX,
   readChat,
   revokeSignIn,
@@ -174,8 +172,9 @@ import {
   type YtChatMessage,
   type YtClient
 } from './youtubeLiveCore'
-import { CREDENTIALS_URL, apiKeyStatusWords, checkApiKey, cleanApiKey, maskApiKey, API_KEY_GUIDE, API_KEY_GUIDE_TITLE, redactApiKey } from './youtubeApiKeyCore'
-import { OAuthError, needsRefresh, oauthEndpoints, refreshTokens, signInWithBrowser } from './mailOAuthCore'
+import { CREDENTIALS_URL, ENABLE_API_URL, apiKeyStatusWords, checkApiKey, cleanApiKey, maskApiKey, API_KEY_GUIDE, API_KEY_GUIDE_TITLE, redactApiKey } from './youtubeApiKeyCore'
+import { createGoogleConnection, desktopClient } from './googleConnect'
+import { OAuthError, needsRefresh, oauthEndpoints, refreshTokens } from './mailOAuthCore'
 import { patternsFor, redactSecrets, setRedactionSecrets } from './secretRedact'
 import { LIVE_LOG, LIVE_LOG_OLD, liveLogLine, liveLogRotates } from './liveLogCore'
 import { LIVE_FLAG_BEAT_MS, LIVE_FLAG_NAME, flagText, liveProtection, setLiveProtection } from './liveProtectCore'
@@ -1657,12 +1656,13 @@ let refreshing401: Promise<string> | null = null
 let channel: string | null = null
 let channelId: string | null = null // kept with the name, so the API key can ask for the subscriber count
 let ytBusy = false
+let youtubeConnectionState = ''
 let ytNote = ''
 // Google refused the saved sign-in (invalid_grant: it ran out or was withdrawn). The token is still on
 // disk, so signedIn stays true; this tells the tab to offer Sign in again instead of only Sign out.
 let ytExpired = false
 const YT_EXPIRED_NOTE =
-  'The YouTube sign-in has run out, so Evani.App can’t start a broadcast. Press Sign in again. (Google ends sign-ins after 7 days while the Google Cloud app’s consent screen is in Testing; set its Publishing status to In production to stop that.)'
+  'Your Google sign-in expired. Ask Codex to reconnect YouTube, or click Reconnect Google.'
 let ytCache: { at: number; hasClient: boolean; signedIn: boolean; apiKey: string | null } = { at: 0, hasClient: false, signedIn: false, apiKey: null }
 let keyBusy = false
 let enableUrl: string | null = null // where to turn YouTube Data API v3 on, after a check found it off
@@ -1749,14 +1749,15 @@ async function ytToken(): Promise<string> {
   refreshing401 = (async () => {
     const key = readClient()
     const refreshToken = readSecret('token')
-    if (!key || !refreshToken) throw new YtError('Sign in to YouTube first (under More › YouTube in the Evani.live tab).', 401, 'authError')
+    if (!key || !refreshToken) throw new YtError('Connect Google in Computer Setup or ask Codex to connect Evani Live to YouTube.', 401, 'authError')
     try {
       const t = await refreshTokens({ fetch: globalThis.fetch as any, provider: 'google', ep: oauthEndpoints('google'), key, refreshToken })
+      if (readSecret('token') !== refreshToken) throw new Error('YouTube sign-in changed during refresh.')
       access = { accessToken: t.accessToken, expiresAt: t.expiresAt }
       if (t.refreshToken && t.refreshToken !== refreshToken) writeSecret('token', t.refreshToken)
       return t.accessToken
     } catch (e) {
-      if (e instanceof OAuthError && e.kind === 'expired') {
+      if (e instanceof OAuthError && e.kind === 'expired' && readSecret('token') === refreshToken) {
         access = null
         if (!ytExpired) {
           ytExpired = true
@@ -1765,7 +1766,8 @@ async function ytToken(): Promise<string> {
           emitAll()
         }
       }
-      throw new YtError(e instanceof OAuthError ? e.message : `The YouTube sign-in couldn’t be renewed (${errText(e)}).`, 401, 'authError')
+      if (e instanceof OAuthError && e.kind === 'expired') throw new YtError(YT_EXPIRED_NOTE, 401, 'authError')
+      throw new YtError('Could not renew the YouTube connection. Check your network and Google client settings.', 503, 'refreshFailed')
     }
   })()
   try {
@@ -1832,62 +1834,83 @@ async function apiKeyGuide() {
   return {ok:true}
 }
 
-async function pickClient(): Promise<LiveResult> {
-  if (headless || !win || win.isDestroyed()) return { ok: false, error: NOT_HERE }
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Pick the Google sign-in key file (a Desktop app’s, from Google Cloud)',
-    properties: ['openFile'],
-    filters: [{ name: 'Google sign-in key', extensions: ['json'] }]
-  })
-  const file = r.filePaths[0]
-  if (r.canceled || !file) return { ok: false, error: 'No file picked.' }
-  try {
-    if (fs.statSync(file).size > 64 * 1024) return { ok: false, error: 'That file is too big to be a sign-in key.' }
-    const c = parseGoogleClient(fs.readFileSync(file, 'utf8'))
-    if (!c) return { ok: false, error: 'That isn’t the file Google Cloud gives for an OAuth client (Desktop app).' }
-    if (!c.clientSecret) return { ok: false, error: 'That file has no client secret. Make the OAuth client as a Desktop app and download its file again.' }
-    writeSecret('client', clientText(c))
+// Only the desktop process handles credentials. MCP can start the flow and
+// read a bounded status, but can neither supply a file nor grant consent.
+const google = createGoogleConnection({
+  saved: () => {
+    const { hasClient, signedIn } = ytState()
+    return { hasClient, signedIn, expired: ytExpired }
+  },
+  blocked: () => {
+    if (headless || !win || win.isDestroyed()) return NOT_HERE
+    if (live) return 'End the stream before connecting Google.'
+    if (!safeStorage.isEncryptionAvailable()) return 'Windows secure storage is unavailable. Try again after unlocking your account.'
+    return null
+  },
+  existing: yt,
+  client: readClient,
+  choose: async (signal) => {
+    if (!win || win.isDestroyed()) return null
+    const chosen = await dialog.showOpenDialog(win, {
+      title: 'Choose your Google Desktop OAuth JSON or cancel for setup help',
+      defaultPath: app.getPath('downloads'),
+      properties: ['openFile'],
+      filters: [{ name: 'Google Desktop OAuth client', extensions: ['json'] }]
+    })
+    if (chosen.canceled || !chosen.filePaths[0]) return null
+    const file = chosen.filePaths[0]
+    const info = await fs.promises.stat(file)
+    if (!info.isFile() || info.size > 64 * 1024) throw new OAuthError('config', 'Invalid client file.')
+    const key = desktopClient(await fs.promises.readFile(file, 'utf8'))
+    signal.throwIfAborted()
+    if (ytState().signedIn) throw new OAuthError('config', 'Sign out before replacing a client.')
+    writeSecret('client', clientText(key))
     ytCache.at = 0
-    ytNote = 'The sign-in key is saved. Now press Sign in.'
-    return { ok: true }
-  } catch (e) {
-    return { ok: false, error: `Couldn’t read that file (${errText(e)}).` }
-  } finally {
+    return key
+  },
+  open: (url) => shell.openExternal(url),
+  commit: (me, tokens) => {
+    if (tokens) {
+      secrets().connectChannel(tokens.refreshToken)
+      masked()
+      access = { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt }
+    }
+    ytExpired = false
+    channel = one(me.title, 120)
+    channelId = me.id
+    keepChannel()
+    ytCache.at = 0
+  },
+  changed: (status) => {
+    ytBusy = status.pending
+    youtubeConnectionState = status.state
+    ytNote = status.message
     emitAll()
   }
+})
+
+export function startGoogleConnection(replace = false) {
+  if (!headless && !live && win && !win.isDestroyed() && !ytBusy) {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    win.webContents.send('live:googleSetup')
+  }
+  return google.start(replace)
 }
 
-async function signIn(): Promise<LiveResult> {
-  if (headless) return { ok: false, error: NOT_HERE }
-  const key = readClient()
-  if (!key) return { ok: false, error: 'Pick the Google sign-in key file first (under More › YouTube).' }
-  if (ytBusy) return { ok: false, error: 'A sign-in is under way already.' }
-  ytBusy = true
-  ytNote = 'Finish the sign-in in your browser…'
-  emitAll()
-  try {
-    const t = await signInWithBrowser({ provider: 'google', ep: oauthEndpoints('google'), key, scopes: [YT_SCOPE], openBrowser: (url) => shell.openExternal(url), fetch: globalThis.fetch as any })
-    writeSecret('token', t.refreshToken)
-    access = { accessToken: t.accessToken, expiresAt: t.expiresAt }
-    ytExpired = false
-    const me = await myChannel(yt).catch(() => null)
-    channel = me?.title ?? null
-    channelId = me?.id ?? null
-    keepChannel()
-    ytNote = channel ? `Signed in as ${channel}.` : 'Signed in.'
-    return { ok: true }
-  } catch (e) {
-    ytNote = e instanceof OAuthError ? e.message : `The sign-in didn’t finish (${errText(e)}).`
-    return { ok: false, error: ytNote }
-  } finally {
-    ytBusy = false
-    ytCache.at = 0
-    emitAll()
-  }
+export function googleConnectionStatus(waitSeconds = 0) {
+  return google.wait(waitSeconds)
+}
+
+function signIn(replace = false): LiveResult {
+  const result = startGoogleConnection(replace)
+  return result.state === 'blocked' ? { ok: false, error: result.message } : { ok: true }
 }
 
 // Forgotten here at once; Google is told to cancel the sign-in too (best effort, in the background).
 function signOut(): LiveResult {
+  if (ytBusy) return { ok: false, error: 'Finish or cancel Google sign-in first.' }
   if (live) return { ok: false, error: 'End the stream first.' }
   const token = readSecret('token')
   removeSecret('token')
@@ -1898,12 +1921,14 @@ function signOut(): LiveResult {
   keepChannel()
   ytCache.at = 0
   ytExpired = false
+  google.reset()
+  youtubeConnectionState = ''
   ytNote = 'Signed out of YouTube.'
   emitAll()
   if (token)
     void revokeSignIn(token, globalThis.fetch).then((ok) => {
       if (ok) return
-      ytNote = 'Signed out here. Google couldn’t be reached to cancel the sign-in; remove Evani.App under your Google Account’s third-party access if you want it gone there too.'
+      ytNote = 'Signed out here. Google couldn’t be reached to cancel the sign-in; remove the OAuth app under your Google Account’s third-party access if you want it gone there too.'
       emitAll()
     })
   return { ok: true }
@@ -2539,7 +2564,8 @@ function goLiveProblem(project: Project, sourceId: string | null): string | null
   if (lockOf(project.id)) return LOCKED_ERROR // another project is recording a test video
   if (toolView.state !== 'ready' || !ffmpegPath || !encoder) return toolView.state === 'missing' ? 'Download the streaming tool first (Go live › Get ready).' : `The streaming tool isn’t ready: ${toolView.note}`
   const y = ytState()
-  if (!y.hasClient) return 'Set up YouTube first: under Go live › Details › YouTube, pick the Google sign-in key file, then Sign in.'
+  if (ytBusy) return 'Finish Google sign-in before going live.'
+  if (!y.hasClient) return 'Ask Codex to connect Evani Live to YouTube, or use Connect Google in Computer Setup.'
   if (!y.signedIn) return 'Sign in to YouTube first (Go live › Get ready).'
   if (ytExpired) return 'The YouTube sign-in has run out. Press Sign in again (Go live › Get ready), then Go live.'
   if (!sourceId || !captureOf(sourceId)) return 'Pick a screen or window to share, or a camera, first.'
@@ -6930,7 +6956,7 @@ export function liveView(rawProjectId: unknown): LiveView {
   return {
     projectId,
     tool: toolView,
-    youtube: { hasClient: y.hasClient, signedIn: y.signedIn, expired: y.signedIn && ytExpired, channel, busy: ytBusy, note: ytNote, apiKey: y.apiKey, keyBusy, keyStatus: apiKeyStatusWords(!!y.apiKey, y.signedIn) },
+    youtube: { hasClient: y.hasClient, signedIn: y.signedIn, expired: y.signedIn && ytExpired, channel, busy: ytBusy, connectionState: youtubeConnectionState, note: ytNote, apiKey: y.apiKey, keyBusy, keyStatus: apiKeyStatusWords(!!y.apiKey, y.signedIn) },
     sources: sources.map((x) => (thumbs[x.id] ? { ...x, thumb: thumbs[x.id] } : x)),
     sourceId: s?.saved.sourceId ?? null,
     mics: [...mics, ...phoneMicChoices()],
@@ -7029,7 +7055,7 @@ function openPage(rawProjectId: unknown, which: unknown): LiveResult {
   if (headless) return { ok: false, error: NOT_HERE }
   const id = parseProjectId(rawProjectId)
   const l = live && live.projectId === id ? live : null
-  const url = which === 'setup' ? SETUP_URL : which === 'keyPage' ? CREDENTIALS_URL : which === 'enableApi' && enableUrl ? enableUrl : which === 'watch' && l?.broadcast ? watchUrl(l.broadcast.id) : which === 'studio' && l?.broadcast ? studioUrl(l.broadcast.id) : null
+  const url = which === 'youtubeApi' ? ENABLE_API_URL : which === 'setup' ? SETUP_URL : which === 'keyPage' ? CREDENTIALS_URL : which === 'enableApi' && enableUrl ? enableUrl : which === 'watch' && l?.broadcast ? watchUrl(l.broadcast.id) : which === 'studio' && l?.broadcast ? studioUrl(l.broadcast.id) : null
   if (!url) return { ok: false, error: 'There’s no page to open yet.' }
   void shell.openExternal(url)
   return { ok: true }
@@ -7107,7 +7133,8 @@ export function registerLive(handle: Handle): void {
     await lookForTool(true)
     return { ok: toolView.state === 'ready' }
   })
-  handle('live:pickClient', () => pickClient())
+  handle('live:pickClient', () => signIn(true))
+  handle('live:cancelGoogle', () => { google.cancel(); return {ok: true} })
   handle('live:signIn', () => signIn())
   handle('live:signOut', () => signOut())
   handle('live:apiKeyConnect', (key: unknown) => connectApiKey(key))
@@ -7237,6 +7264,7 @@ export function setLiveUi(window: BrowserWindow): void {
 // The app quitting: the stream and every child process this tab started end (by PID), protection
 // goes off (jobFreeze resumes a paused clip at quit too), the AI sessions close.
 export function stopLive(): void {
+  google.cancel()
   const l = live
   // the chat log first: written whole before anything else here can fail or the process ends
   if (l) finishChatLog(l, 'Evani.App was closed during the stream.')

@@ -28,7 +28,7 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
     const video = await js(
       "(()=>{const c=document.querySelector('.live-stage-feed.on'); if(!c) return null;const p=c.getContext('2d').getImageData(0,20,c.width,1).data;return {width:c.width,height:c.height,colors:new Set(p).size}})()",
     )
-    fs.writeFileSync(path.join(dir, 'feed.json'), JSON.stringify({tool, ...video}))
+    fs.writeFileSync(path.join(dir, 'feed.json'), JSON.stringify({ tool, ...video }))
   }
   for (const width of [1280, 700, 2560]) {
     win.setContentSize(width, Math.max(800, width / 2))
@@ -40,6 +40,24 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
       )
       report.push(state)
       fs.writeFileSync(path.join(dir, tab + '-' + width + '.png'), (await win.webContents.capturePage()).toPNG())
+      if (tab === 'computer') {
+        await js("document.querySelector('[data-test=lsu-youtube]')?.scrollIntoView({block:'center'})")
+        await wait(120)
+        const ready = await js(`(() => {
+          const button = document.querySelector('[data-test=live-yt-signin]')
+          const panel = document.querySelector('.google-panel')
+          const key = document.querySelector('[data-test=live-yt-key-input]')
+          return {
+            caption: button?.textContent?.trim(),
+            overflow: panel && panel.scrollWidth - panel.clientWidth,
+            visible: !!button && button.checkVisibility() && button.getBoundingClientRect().bottom <= innerHeight,
+            keyCollapsed: !!key && key.closest('details')?.open === false && !key.checkVisibility()
+          }
+        })()`)
+        if (ready.caption !== 'Connect Google' || ready.overflow > 1 || !ready.visible || !ready.keyCollapsed)
+          fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Google connection panel at ' + width + ' ' + JSON.stringify(ready) + '\n')
+        fs.writeFileSync(path.join(dir, 'google-' + width + '.png'), (await win.webContents.capturePage()).toPNG())
+      }
     }
   }
   if (process.env.EVANI_TEST_REQUESTS === '1')

@@ -150,8 +150,8 @@ export const xoauth2 = (user: string, accessToken: string): string => Buffer.fro
 // ---- The one-off page the browser comes back to ----
 
 const DONE_PAGE = (ok: boolean, words: string) =>
-  `<!doctype html><meta charset="utf-8"><title>Evani.App</title><body style="font:16px system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;color:#222">` +
-  `<h1 style="font-size:22px">${ok ? 'You’re signed in' : 'The sign-in didn’t finish'}</h1><p>${words}</p></body>`
+  `<!doctype html><meta charset="utf-8"><title>Evani Live</title><body style="font:16px system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;color:#222">` +
+  `<h1 style="font-size:22px">${ok ? 'Return to Evani Live' : 'The sign-in didn’t finish'}</h1><p>${words}</p></body>`
 
 export interface RedirectWaiter {
   redirectUri: string
@@ -169,29 +169,31 @@ export function listenForRedirect(state: string, timeoutMs = 5 * 60_000, host: '
     const code = new Promise<string>((resolve, reject) => (settle = { resolve, reject }))
     code.catch(() => undefined)
     const server = http.createServer((req, res) => {
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      if (url.pathname !== '/') {
+      if (req.method !== 'GET' || finished || !req.url?.startsWith('/?')) {
         res.writeHead(404).end()
         return
       }
+      const url = new URL(req.url, 'http://127.0.0.1')
       const got = url.searchParams
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
       if (got.get('state') !== state) {
-        res.writeHead(400).end(DONE_PAGE(false, 'This page didn’t come from the sign-in Evani.App started. Go back to Evani.App and try again.'))
+        res.writeHead(400).end(DONE_PAGE(false, 'This response did not match the sign-in started by Evani Live.'))
         return
       }
       if (got.get('error')) {
-        res.writeHead(200).end(DONE_PAGE(false, 'The sign-in was cancelled or refused. You can close this tab and go back to Evani.App.'))
-        finish(new OAuthError('denied', got.get('error') === 'access_denied' ? 'The sign-in was cancelled.' : `The sign-in was refused (${got.get('error')}).`))
+        res.writeHead(200).end(DONE_PAGE(false, 'Sign-in was cancelled or refused. You can close this tab and return to Evani Live.'))
+        finish(new OAuthError('denied', 'The sign-in was cancelled or refused.'))
         return
       }
       const c = got.get('code')
       if (!c) {
-        res.writeHead(400).end(DONE_PAGE(false, 'No sign-in code came back. Go back to Evani.App and try again.'))
+        res.writeHead(400).end(DONE_PAGE(false, 'No sign-in code came back. Return to Evani Live and try again.'))
         return
       }
-      res.writeHead(200).end(DONE_PAGE(true, 'You can close this tab and go back to Evani.App.'))
+      res.writeHead(200).end(DONE_PAGE(true, 'Google sent a response. Evani Live will check your YouTube channel. You can close this tab.'))
       finish(null, c)
     })
     let finished = false
@@ -221,6 +223,7 @@ export async function signInWithBrowser(o: {
   loginHint?: string
   scopes?: string[]
   openBrowser: (url: string) => void | Promise<void>
+  signal?: AbortSignal
   fetch: FetchLike
   timeoutMs?: number
   now?: () => number
@@ -228,11 +231,16 @@ export async function signInWithBrowser(o: {
   if (!o.key.clientId.trim()) throw new OAuthError('config', 'Add the sign-in key (client ID) first: see “How to set this up”.')
   const pkce = makePkce()
   const waiter = await listenForRedirect(pkce.state, o.timeoutMs, o.provider === 'microsoft' ? 'localhost' : '127.0.0.1')
+  const cancel = () => waiter.close()
+  o.signal?.addEventListener('abort', cancel, { once: true })
   try {
+    o.signal?.throwIfAborted()
     await o.openBrowser(authorizeUrl({ provider: o.provider, ep: o.ep, clientId: o.key.clientId.trim(), redirectUri: waiter.redirectUri, pkce, loginHint: o.loginHint, scopes: o.scopes }))
     const code = await waiter.code
+    o.signal?.throwIfAborted()
     return await exchangeCode({ fetch: o.fetch, provider: o.provider, ep: o.ep, key: o.key, code, redirectUri: waiter.redirectUri, verifier: pkce.verifier, now: o.now })
   } finally {
+    o.signal?.removeEventListener('abort', cancel)
     waiter.close()
   }
 }

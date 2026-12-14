@@ -19,7 +19,7 @@ node scripts/install.mjs
 node scripts/verify-codex.mjs
 ```
 
-In **Computer Setup**, download the streaming tool if prompted. You can rehearse without connecting to YouTube. When ready to broadcast, sign in with Google inside the studio using a Desktop OAuth client file. Keep credentials out of chat.
+In **Computer Setup**, download the streaming tool if prompted. You can rehearse without connecting to YouTube. To sign in, ask **“Connect Google to Evani Live.”** On first use, select your Desktop OAuth client JSON in the studio picker. Approve access in your browser and Codex will verify the YouTube channel. [First-time setup](plugins/evani-live/README.md#connect-google) includes the Google Cloud links. Keep credentials out of chat.
 
 ## Try it in Codex
 
@@ -28,7 +28,7 @@ In **Computer Setup**, download the streaming tool if prompted. You can rehearse
 - “Draft a plan for Friday at 7 pm and prepare a poll with three options.”
 - “Check the stream health and summarise the latest chat messages.”
 
-The plugin exposes 24 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Use **End stream** in the studio to stop broadcasting. Read the [studio guide](plugins/evani-live/README.md) for recording, banner drafts, permissions and storage.
+The plugin exposes 26 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Use **End stream** in the studio to stop broadcasting. Read the [studio guide](plugins/evani-live/README.md) for recording, banner drafts, permissions and storage.
 
 ## Build from source
 

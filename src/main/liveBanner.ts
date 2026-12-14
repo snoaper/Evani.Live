@@ -345,7 +345,7 @@ async function evaniCounts(): Promise<SourceAnswer<EvaniCounts>> {
   return {ok:false,why:'Evani Center counts require Evani.App.',offline:true}
 }
 
-export const appVersion = (): string => '1.0.0'
+export const appVersion = (): string => '1.1.0'
 
 export function stopBanners(): void {
   data?.stop()

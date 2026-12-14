@@ -777,8 +777,15 @@ export function readinessOf(view: LiveView, pid: string, act: Act, go: { share: 
   else if (mic) out.push({ id: 'mic', name: 'Mic', state: mic.state === 'info' ? 'ok' : mic.state, words: mic.words, fix: mic.state === 'bad' ? { label: 'Switch mic', run: go.mic } : undefined })
   const yt = by('youtube')
   if (yt) {
-    const signIn = view.youtube.hasClient && (yt.fix?.action === 'signIn' || view.youtube.expired)
-    out.push({ id: 'youtube', name: 'YouTube', state: yt.state === 'info' ? 'ok' : yt.state, words: yt.state === 'ok' ? 'Connected' : yt.words, fix: yt.state === 'bad' ? { label: 'Reconnect YouTube', run: signIn ? () => act('signIn', () => api.liveSignIn()) : go.youtube } : undefined })
+    out.push({
+      id: 'youtube', name: 'YouTube',
+      state: yt.state === 'info' ? 'ok' : yt.state,
+      words: yt.state === 'ok' ? 'Connected' : yt.words,
+      fix: yt.state === 'bad' ? {
+        label: view.youtube.expired ? 'Reconnect Google' : 'Connect Google',
+        run: () => act('signIn', () => api.liveSignIn())
+      } : undefined
+    })
   }
   const tool = by('tool')
   if (tool) {

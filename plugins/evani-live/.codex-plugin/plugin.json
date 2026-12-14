@@ -1,6 +1,6 @@
 {
   "name": "evani-live",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Operate the Evani Live desktop studio from Codex. Prepare YouTube streams, switch scenes, draft shows and check your encoder locally.",
   "author": {
     "name": "Evani"
@@ -23,7 +23,7 @@
     "defaultPrompt": [
       "Open Evani Live for this project.",
       "Set up a private test stream with the test picture and check my encoder.",
-      "Help with pending requests in Evani Live."
+      "Connect Google to Evani Live and check my YouTube channel."
     ]
   },
   "license": "MIT",

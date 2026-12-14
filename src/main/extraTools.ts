@@ -1,6 +1,17 @@
 import { z } from 'zod'
 import { tool } from './tool'
-import { liveView, liveStreamOnAir, sceneOp, setLayout, showOp, showOf, testEncode, chatLogForChat } from './liveStream'
+import {
+  startGoogleConnection,
+  googleConnectionStatus,
+  liveView,
+  liveStreamOnAir,
+  sceneOp,
+  setLayout,
+  showOp,
+  showOf,
+  testEncode,
+  chatLogForChat,
+} from './liveStream'
 import { newShowId, pollProblem, POLLS_MAX, PLANS_MAX } from '../shared/liveShow'
 import { pending, finish } from './requests'
 import type { Project } from '../shared/types'
@@ -15,6 +26,21 @@ export function extraTools(p: Project) {
     liveStreamOnAir() ? text('Use the studio controls to make this change on air.', true) : fn(args)
   return [
     tool(
+      'live_connect_google',
+      'Connect Evani Live to YouTube with Google in the system browser. Only when the user asks. Opens a native Desktop OAuth file picker on first use and verifies any saved grant. Does not broadcast. Check live_google_status after the user acts.',
+      {},
+      async () => {
+        const s = startGoogleConnection()
+        return text(s, s.state === 'blocked')
+      },
+    ),
+    tool(
+      'live_google_status',
+      'Read Google sign-in progress for YouTube. While pending, optionally wait for the next step. Only connected means a channel has been verified. Never ask for secrets or authentication codes in chat.',
+      { waitSeconds: z.number().int().min(0).max(20).optional() },
+      async ({ waitSeconds }) => text(await googleConnectionStatus(waitSeconds)),
+    ),
+    tool(
       'live_studio',
       'Read the phase, encoder check, settings, scenes, saved plans, polls, and pending approvals. No camera images or keys.',
       {},
@@ -25,7 +51,8 @@ export function extraTools(p: Project) {
           phase: v.phase,
           sourceId: v.sourceId,
           tool: v.tool,
-          signedIn: v.youtube.signedIn,
+          signedIn: v.youtube.signedIn && !v.youtube.expired,
+          google: await googleConnectionStatus(),
           stats: v.stats,
           title: v.meta.title,
           description: v.meta.description,

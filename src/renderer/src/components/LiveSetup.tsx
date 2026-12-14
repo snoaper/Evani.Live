@@ -648,10 +648,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
       <Shortcuts view={view} />
 
       <section className="lsu-card lsu-wide" aria-label="YouTube connections" data-test="lsu-youtube">
-        <h3>YouTube connections</h3>
-        <p className="small" data-test="lsu-youtube-channels">
-          Channels: {view.youtube.signedIn ? <b>{view.youtube.channel ?? 'your channel'}</b> : 'none yet: sign in with Google below.'}
-        </p>
+        <h3>YouTube</h3>
         <YouTubeConnect view={view} pid={pid} busy={busy} act={act} />
       </section>
 

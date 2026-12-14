@@ -100,6 +100,22 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
     lastTab = t
     setTabState(t)
   }
+
+  // Both the chat tool and the readiness button lead to the same controls.
+  const [locateGoogle, setLocateGoogle] = useState(false)
+  useEffect(() => api.onGoogleSetup(() => {
+    setTab('computer')
+    setLocateGoogle(true)
+  }), [])
+  useEffect(() => {
+    if (!locateGoogle || !view || tab !== 'computer') return
+    const section = document.querySelector<HTMLElement>('[data-test="lsu-youtube"]')
+    if (section) {
+      section.scrollIntoView({ block: 'center' })
+      setLocateGoogle(false)
+    }
+  }, [locateGoogle, view, tab])
+
   const [review, setReview] = useState(false)
   const [ending, setEnding] = useState(false)
   const [details, setDetails] = useState(false)
@@ -735,7 +751,7 @@ function YouTubeKey({ view, pid }: { view: LiveView; pid: string }) {
 
   return (
     <div className="live-key" data-test="live-yt-key">
-      <h5 className="live-yt-sub">Quick connect: paste your Google API key</h5>
+      <h5 className="live-yt-sub">Public data only</h5>
       {y.apiKey && !replacing ? (
         <>
           <div className="live-key-row">
@@ -795,58 +811,59 @@ function YouTubeKey({ view, pid }: { view: LiveView; pid: string }) {
   )
 }
 
-// Computer Setup › YouTube connections: the quick-connect key and the Google sign-in (from the old Details).
+// The standard Google flow and optional public-data key have different purposes.
 export function YouTubeConnect({ view, pid, busy, act }: { view: LiveView; pid: string; busy: Busy; act: Act }) {
   const y = view.youtube
-  const live = view.phase === 'live' || view.phase === 'starting'
+  const onAir = ['live','starting','stopping'].includes(view.phase)
+  const failed = y.connectionState === 'failed' || y.connectionState === 'expired'
+  const connected = y.signedIn && !y.expired && !failed
   return (
-      <div className="live-block" data-test="live-youtube">
-        <h4>YouTube</h4>
-        <YouTubeKey view={view} pid={pid} />
-        <h5 className="live-yt-sub">To go live, sign in with Google</h5>
-        {y.signedIn && y.expired ? (
-          <p className="error-line small" role="alert" data-test="live-yt-expired">
-            The sign-in{y.channel ? ` to ${y.channel}` : ''} has run out. Sign in again to go live.
+    <div className="google-panel" data-test="live-youtube">
+      <div className="google-row">
+        <div>
+          <strong>{connected ? y.channel || 'YouTube account' : y.expired ? 'Reconnect to YouTube' : 'Stream with your YouTube channel'}</strong>
+          <p className="small muted">
+            {connected ? 'Connected on this computer.' : 'Ask Codex to “Connect Google to Evani Live” or use the button here. Review YouTube access in your browser.'}
           </p>
-        ) : y.signedIn ? (
-          <p className="small">Signed in{y.channel ? ` to ${y.channel}` : ''}.</p>
-        ) : (
-          <>
-            {!y.hasClient && (
-              <ol className="live-steps small">
-                <li>In Google Cloud, make a project and turn on “YouTube Data API v3”.</li>
-                <li>Make an OAuth client of type “Desktop app”, and add yourself as a test user on its consent screen.</li>
-                <li>Download the client’s key file (JSON) and pick it here.</li>
-              </ol>
-            )}
-            <p className="muted small">You sign in on Google’s own page in your browser; Evani Live never sees your password. The sign-in and the stream key stay encrypted on this computer for Evani Live only; no project or agent can be given them.</p>
-          </>
-        )}
-        <div className="row wrap">
-          {!y.signedIn && (
-            <button onClick={() => act('setup', () => api.liveOpen(pid, 'setup'))} disabled={busy.setup}>
-              Open Google Cloud
-            </button>
-          )}
-          {!y.signedIn && (
-            <button onClick={() => act('client', () => api.livePickClient())} disabled={busy.client || y.busy}>
-              {y.hasClient ? 'Pick another key file…' : 'Pick the key file…'}
-            </button>
-          )}
-          {y.hasClient && (!y.signedIn || y.expired) && (
-            <button className="primary" data-test="live-yt-signin" onClick={() => act('signIn', () => api.liveSignIn())} disabled={busy.signIn || y.busy}>
-              {y.expired ? 'Sign in again' : 'Sign in'}
-            </button>
-          )}
-          {y.signedIn && (
-            <button onClick={() => act('signOut', () => api.liveSignOut())} disabled={busy.signOut || y.busy || live}>
-              Sign out
-            </button>
-          )}
         </div>
-        {y.note && <p className="muted small">{y.note}</p>}
+        {y.busy ? (
+          <button type="button" disabled={y.connectionState === 'select_client'} onClick={() => act('cancelGoogle', () => api.liveCancelGoogle())}>
+            Cancel sign-in
+          </button>
+        ) : !connected && (
+          <button type="button" className="primary" data-test="live-yt-signin" disabled={busy.signIn || onAir}
+            onClick={() => act('signIn', () => api.liveSignIn())}>
+            {y.expired ? 'Reconnect Google' : 'Connect Google'}
+          </button>
+        )}
+        {y.signedIn && !y.busy && (
+          <button type="button" disabled={busy.signOut || onAir} onClick={() => act('signOut', () => api.liveSignOut())}>
+            Sign out
+          </button>
+        )}
       </div>
-
+      {y.note && <p className={failed ? 'error-line small' : 'muted small'} role="status" data-test="google-note">{y.note}</p>}
+      {!connected && (
+        <details open={!y.hasClient || failed} data-test="google-setup">
+          <summary>{y.hasClient ? 'Google client settings' : 'First time on this computer?'}</summary>
+          <p className="small">If you have a Google Desktop OAuth file, choose it when prompted. Evani Live saves it encrypted on this PC. Never paste the file or a sign-in code into chat.</p>
+          <ol className="small">
+            <li>In Google Cloud, select or create a project and enable YouTube Data API v3.</li>
+            <li>Set up the consent screen. If the project is in testing, add your account as a test user.</li>
+            <li>Create a <b>Desktop app</b> OAuth client and download the JSON. {y.signedIn && 'Sign out before replacing your existing client. '}Return here and click <b>{y.hasClient ? 'Use another client' : 'Connect Google'}</b>.</li>
+          </ol>
+          <div className="row wrap">
+            <button type="button" onClick={() => act('youtubeApi', () => api.liveOpen(pid, 'youtubeApi'))}>YouTube API settings ↗</button>
+            <button type="button" onClick={() => act('setup', () => api.liveOpen(pid, 'setup'))}>Google Cloud credentials ↗</button>
+            {y.hasClient && !y.signedIn && <button type="button" disabled={busy.client || y.busy || onAir} onClick={() => act('client', () => api.livePickClient())}>Use another client</button>}
+          </div>
+        </details>
+      )}
+      <details>
+        <summary>Optional API key for public chat and viewer counts</summary>
+        <YouTubeKey view={view} pid={pid} />
+      </details>
+    </div>
   )
 }
 

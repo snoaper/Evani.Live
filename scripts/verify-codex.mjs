@@ -33,7 +33,7 @@ function call(method, params) {
 }
 try {
   await call('initialize', {
-    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.0.0' },
+    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.1.0' },
     capabilities: { experimentalApi: true },
   })
   host.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n')
@@ -53,7 +53,8 @@ try {
   const result = status.data.find((s) => s.name === 'evani_live')
   console.log('Codex MCP', result?.name, result?.pluginId, result?.toolsError, Object.keys(result?.tools ?? {}))
   assert.ok(result?.tools?.live_open && result?.tools?.live_status)
-  assert.equal(Object.keys(result.tools).length, 24)
+  assert.ok(result.tools.live_connect_google && result.tools.live_google_status)
+  assert.equal(Object.keys(result.tools).length, 26)
 } finally {
   host.stdin.end()
   const timer = setTimeout(() => host.kill(), 3000)

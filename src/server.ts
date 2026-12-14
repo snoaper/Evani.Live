@@ -93,7 +93,7 @@ async function open(folder: unknown) {
   }
   throw Error('Could not start Evani Live. Check the runtime and startup-error.txt in ' + userData)
 }
-const server = new Server({ name: 'evani-live', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } })
+const server = new Server({ name: 'evani-live', version: '1.1.0' }, { capabilities: { tools: {}, resources: {} } })
 const guide = { uri: 'evani-live://studio/guide', name: 'Evani Live setup and rehearsal', mimeType: 'text/markdown' }
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [guide] }))
 server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
@@ -111,7 +111,12 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, argumen
     const address = readEndpoint()
     if (!connection || address?.id !== connection)
       throw Error('Call live_open with this project folder before using studio controls.')
-    return await invoke(address, { name, args })
+    const result = await invoke(address, { name, args })
+    if (name.startsWith('live_google_') || name === 'live_connect_google') {
+      if (result.isError && result.content?.[0]?.text === 'Unknown studio tool.')
+        throw Error('An older Evani Live window is open. When you are offline, close it and ask Codex to open Evani Live again.')
+    }
+    return result
   } catch (e: any) {
     return { isError: true, content: [{ type: 'text', text: String(e.message).slice(0, 600) }] }
   }

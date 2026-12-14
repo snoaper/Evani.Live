@@ -417,6 +417,7 @@ export interface LiveToolView {
 }
 
 export interface LiveYouTubeView {
+  connectionState?: string
   hasClient: boolean // the owner's Google sign-in key is saved
   signedIn: boolean
   // Google refused the saved sign-in (ran out or withdrawn): the tab offers Sign in again.

@@ -605,6 +605,7 @@ const LIVE_SECRET_NAMES: readonly LiveSecretName[] = ['client', 'token', 'stream
 export interface LiveSecrets {
   get(name: LiveSecretName): string | null
   set(name: LiveSecretName, value: string): void // throws when this computer can't encrypt
+  connectChannel(token: string): void
   remove(name: LiveSecretName): void
   masks(): string[] // the texts to hide wherever Evani.App shows text
 }
@@ -639,6 +640,13 @@ export function createLiveSecrets(d: { file: string; canEncrypt: () => boolean; 
   return {
     get: (name) => load()[name] ?? null,
     set: (name, value) => write({ ...load(), [name]: value }),
+    connectChannel: (token) => {
+      const next = { ...load(), token }
+      // The old ingest address belongs to the previous channel. Replace both
+      // in one encrypted write after verifying the newly authorised channel.
+      delete next.stream
+      write(next)
+    },
     remove: (name) => {
       const cur = load()
       if (!(name in cur)) return

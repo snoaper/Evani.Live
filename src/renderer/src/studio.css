@@ -21,3 +21,43 @@
   margin: 6px 0 0;
   white-space: normal;
 }
+.google-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.google-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.google-row > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.google-panel p {
+  margin: 4px 0 0;
+  white-space: normal;
+}
+.google-panel details {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.google-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.google-panel details[open] summary {
+  margin-bottom: 8px;
+}
+.google-panel ol {
+  line-height: 1.6;
+  padding-left: 20px;
+}
+.google-panel .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
