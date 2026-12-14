@@ -246,12 +246,17 @@ export async function renderBannerPreview(o: { template: unknown; projectDir?: s
   s.setTexts(resolveBannerTexts(t, o.values ?? {}, { options, optIn: { subscribers: true, viewers: true }, sample: o.sample !== false }))
   s.show({ loaded, options }, { crossfade: false })
   let win: BrowserWindow | null = null
+  let deadline: NodeJS.Timeout | undefined
   try {
     win = hiddenPage(srv.url(s, 'stream'), () => undefined)
     const at = o.t ?? 30
-    const r = await Promise.race([s.png(at), new Promise<{ png: null; overflows: [] }>((ok) => setTimeout(() => ok({ png: null, overflows: [] }), 20_000))])
+    const timeout = new Promise<{ png: null; overflows: [] }>((ok) => {
+      deadline = setTimeout(() => ok({ png: null, overflows: [] }), 60_000)
+    })
+    const r = await Promise.race([s.png(at), timeout])
     return { ok: !!r.png, png: r.png, errors: r.png ? [] : [{ level: 'error', path: '', message: 'The preview couldn’t be drawn.' }], warnings: c.warnings, overflows: r.overflows }
   } finally {
+    clearTimeout(deadline)
     srv.remove(s)
     try {
       win?.destroy()

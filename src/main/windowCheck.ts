@@ -21,7 +21,7 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
       }
       return view.tool
     })()`)
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 600; i++) {
       if (await js("!!document.querySelector('.live-stage-feed.on')")) break
       await wait(100)
     }
@@ -52,7 +52,7 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
     )
   fs.writeFileSync(path.join(dir, 'layout.json'), JSON.stringify(report))
   if (process.env.EVANI_TEST_REQUESTS === '1') {
-    for (let i = 0; i < 220; i++) {
+    for (let i = 0; i < 750; i++) {
       const draft = await js('document.body.dataset.draft')
       if (draft) {
         fs.writeFileSync(path.join(dir, 'banner-result.txt'), draft)

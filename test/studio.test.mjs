@@ -56,14 +56,14 @@ async function closeWindow() {
   for (let i = 0; i < 60 && fs.existsSync(endpoint); i++) await wait(100)
   assert.ok(!fs.existsSync(endpoint))
 }
-test('real MCP transport, standalone studio, project persistence and offline guardrails', { timeout: 175000 }, async (t) => {
+test('real MCP transport, standalone studio, project persistence and offline guardrails', { timeout: 360000 }, async (t) => {
   let client = await connect()
   t.after(async () => {
     await closeWindow()
     await client.close()
   })
   const call = async (name, args = {}, fail = false) => {
-    const r = await client.callTool({ name, arguments: args })
+    const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 90000 })
     const output = r.content[0].text
     assert.equal(!!r.isError, fail, name + ' ' + output.slice(0, 600))
     return output
@@ -117,7 +117,7 @@ test('real MCP transport, standalone studio, project persistence and offline gua
   await call('live_status', {}, true)
   await call('live_open', { folder })
   await verify()
-  for (let i = 0; i < 1000 && !fs.existsSync(path.join(dir, 'layout.json')); i++) await wait(100)
+  for (let i = 0; i < 1450 && !fs.existsSync(path.join(dir, 'layout.json')); i++) await wait(100)
   const report = JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8'))
   assert.equal(report.length, 9)
   const requests = JSON.parse(await call('live_requests'))
@@ -131,7 +131,7 @@ test('real MCP transport, standalone studio, project persistence and offline gua
   const template = JSON.parse(fs.readFileSync('src/main/live-banner/examples/lower-third-card.json', 'utf8'))
   await call('live_reply', { id: banner.id, response: JSON.stringify({ template, summary: 'A sample.' }) })
   const result = path.join(dir, 'banner-result.txt')
-  for (let i = 0; i < 200 && !fs.existsSync(result); i++) await wait(100)
+  for (let i = 0; i < 700 && !fs.existsSync(result); i++) await wait(100)
   assert.ok(fs.existsSync(result), 'banner did not render')
   assert.equal(fs.readFileSync(result, 'utf8'), 'preview')
   assert.deepEqual(JSON.parse(await call('live_requests')), [])

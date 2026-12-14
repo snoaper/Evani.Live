@@ -2402,7 +2402,7 @@ async function testEncode(project: Project): Promise<LiveResult> {
   emit(project.id)
   const result = await new Promise<{ code: number; speed: number; frames: number }>((resolve) => {
     const p = track(spawn(ffmpegPath as string, encodeTestArgs(step, { width, height, fps: st.fps, kbps: st.kbps }), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' } }))
-    setPrio(p.pid, BELOW)
+    // Measure the encoder at normal scheduling priority, even under load.
     let last = { speed: 0, frames: 0 }
     const reader = createProgressReader((pr) => {
       last = { speed: pr.speed, frames: pr.frame }
@@ -2411,12 +2411,16 @@ async function testEncode(project: Project): Promise<LiveResult> {
     })
     p.stdout?.on('data', (c) => reader.feed(c))
     p.stderr?.on('data', () => undefined)
-    const t = setTimeout(() => kill(p), 30_000)
-    p.on('exit', (code) => {
+    // FFmpeg can exit before the final progress block has drained from stdout.
+    const t = setTimeout(() => kill(p), TOOL_ANSWER_MS)
+    p.on('close', (code) => {
       clearTimeout(t)
       resolve({ code: code ?? -1, ...last })
     })
-    p.on('error', () => resolve({ code: -1, speed: 0, frames: 0 }))
+    p.on('error', () => {
+      clearTimeout(t)
+      resolve({ code: -1, speed: 0, frames: 0 })
+    })
   })
   encodeTests.set(project.id, encodeTestResult(step, result, st.fps))
   emit(project.id)

@@ -120,7 +120,7 @@ async function start() {
     win.webContents.on('console-message', (details) => {
       if (details.level === 'error') fs.appendFileSync(path.join(userData, 'ui-errors.txt'), details.message + '\n')
     })
-    setTimeout(() => app.quit(), 180000).unref()
+    setTimeout(() => app.quit(), 390000).unref()
   }
   await win.loadFile(path.join(__dirname, 'index.html'))
   if (!headless) win.show()
@@ -190,6 +190,10 @@ app.on('before-quit', () => {
   listener?.close()
   if (locked && readEndpoint()?.id === address.id) fs.rmSync(endpoint, { force: true })
   if (locked) stopLive()
+  if (headless && locked) {
+    app.releaseSingleInstanceLock()
+    for (const window of BrowserWindow.getAllWindows()) window.destroy()
+  }
 })
 app.on('window-all-closed', () => app.quit())
 start().catch((e) => {
