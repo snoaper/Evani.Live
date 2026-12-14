@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "evani_live": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "./dist/server.cjs"
+      ],
+      "cwd": "./",
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 100
+    }
+  }
+}

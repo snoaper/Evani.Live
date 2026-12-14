@@ -1,0 +1,16 @@
+node_modules/
+.tmp/
+release/
+plugins/evani-live/dist/
+plugins/evani-live/runtime/
+plugins/evani-live/assets/evani-phonecam.jar
+plugins/evani-live/assets/evani-phonecam.json
+plugins/evani-live/assets/evani-strip.exe
+native/strip/target/
+.env
+.env.*
+!.env.example
+*.log
+*.pfx
+*.pem
+secrets.bin

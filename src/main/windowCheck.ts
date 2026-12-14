@@ -1,0 +1,64 @@
+import { BrowserWindow } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+const wait = (n: number) => new Promise((resolve) => setTimeout(resolve, n))
+export async function checkWindow(win: BrowserWindow, dir: string) {
+  const js = (s: string) => win.webContents.executeJavaScript(s)
+  const report = []
+  for (let i = 0; i < 80; i++) {
+    if (await js("!!document.querySelector('.live-panel')")) break
+    await wait(100)
+  }
+  if (process.env.EVANI_TEST_FEED === '1') {
+    // On a fresh Windows install the encoder probes can take longer than the
+    // preview itself. Wait for the studio to finish those checks first.
+    const tool = await js(`(async () => {
+      const {id} = await window.studio.project()
+      let view = await window.studio.liveView(id)
+      for (let i=0; i<120 && view.tool.state==='checking'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        view = await window.studio.liveView(id)
+      }
+      return view.tool
+    })()`)
+    for (let i = 0; i < 160; i++) {
+      if (await js("!!document.querySelector('.live-stage-feed.on')")) break
+      await wait(100)
+    }
+    const video = await js(
+      "(()=>{const c=document.querySelector('.live-stage-feed.on'); if(!c) return null;const p=c.getContext('2d').getImageData(0,20,c.width,1).data;return {width:c.width,height:c.height,colors:new Set(p).size}})()",
+    )
+    fs.writeFileSync(path.join(dir, 'feed.json'), JSON.stringify({tool, ...video}))
+  }
+  for (const width of [1280, 700, 2560]) {
+    win.setContentSize(width, Math.max(800, width / 2))
+    for (const tab of ['studio', 'project', 'computer']) {
+      await js("document.querySelector('[data-test=live-tab-" + tab + "]')?.click()")
+      await wait(350)
+      const state = await js(
+        "(()=>{const p=document.querySelector('.live-panel');return {width:innerWidth,tab:p?.dataset.tab,overflow:p?p.scrollWidth-p.clientWidth:-1,words:document.body.innerText.slice(0,200)}})()",
+      )
+      report.push(state)
+      fs.writeFileSync(path.join(dir, tab + '-' + width + '.png'), (await win.webContents.capturePage()).toPNG())
+    }
+  }
+  if (process.env.EVANI_TEST_REQUESTS === '1')
+    await js(
+      "window.studio.project().then(p=>{window.studio.liveShow(p.id,{op:'draft',value:{note:'Rehearsal draft',plan:{id:'demo-plan',at:Date.now()+3600000}}}); return true})",
+    )
+  if (process.env.EVANI_TEST_REQUESTS === '1')
+    await js(
+      "window.studio.project().then(p=>{window.studio.liveBannerAiMake(p.id,{request:'Create a rehearsal card'}).then(r=>document.body.dataset.draft=r.ok && r.draft.preview.startsWith('data:image/png;base64,')?'preview':r.error);return true})",
+    )
+  fs.writeFileSync(path.join(dir, 'layout.json'), JSON.stringify(report))
+  if (process.env.EVANI_TEST_REQUESTS === '1') {
+    for (let i = 0; i < 220; i++) {
+      const draft = await js('document.body.dataset.draft')
+      if (draft) {
+        fs.writeFileSync(path.join(dir, 'banner-result.txt'), draft)
+        break
+      }
+      await wait(100)
+    }
+  }
+}

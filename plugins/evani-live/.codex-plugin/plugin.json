@@ -1,0 +1,32 @@
+{
+  "name": "evani-live",
+  "version": "1.0.0",
+  "description": "Operate the Evani Live desktop studio from Codex. Prepare YouTube streams, switch scenes, draft shows and check your encoder locally.",
+  "author": {
+    "name": "Evani"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Evani Live",
+    "shortDescription": "Prepare and run YouTube Live streams on Windows.",
+    "longDescription": "Open the standalone Evani Live studio, compose scenes, mix audio, prepare banners and polls, and monitor stream health from Codex. Review the broadcast in the studio before going live.",
+    "developerName": "Evani",
+    "category": "Productivity",
+    "brandColor": "#339cff",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "defaultPrompt": [
+      "Open Evani Live for this project.",
+      "Set up a private test stream with the test picture and check my encoder.",
+      "Help with pending requests in Evani Live."
+    ]
+  },
+  "license": "MIT",
+  "repository": "https://github.com/snoaper/Evani.Live",
+  "homepage": "https://github.com/snoaper/Evani.Live"
+}

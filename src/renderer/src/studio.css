@@ -1,0 +1,23 @@
+#root {
+  display: flex;
+  flex-direction: column;
+}
+#pending {
+  background: #173652;
+  color: #d5ecff;
+  padding: 9px 16px;
+  text-align: center;
+}
+#root > main {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.live-v3 .padded {
+  padding: 12px;
+}
+.live-v3 .padded p {
+  margin: 6px 0 0;
+  white-space: normal;
+}

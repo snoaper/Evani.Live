@@ -1,0 +1,75 @@
+# Evani Live for Codex
+
+Run a YouTube Live studio from a Codex conversation on Windows. Set up scenes, mix audio, prepare a show, and check the preview in a dedicated studio window. Going live still takes a click in that window.
+
+[**Download for Windows x64**](https://github.com/snoaper/Evani.Live/releases/latest/download/Evani-Live-Codex-win-x64.zip) · [Studio guide](plugins/evani-live/README.md) · [Release notes](https://github.com/snoaper/Evani.Live/releases) · [MIT license](LICENSE)
+
+![Evani Live showing an offline rehearsal with a test picture, scenes, camera and audio controls](docs/studio.png)
+
+## Install
+
+You need Windows x64, Node.js 22.12 or later and the Codex CLI. Make sure `node` and `codex` work in PowerShell.
+
+1. Download the [Windows ZIP](https://github.com/snoaper/Evani.Live/releases/latest/download/Evani-Live-Codex-win-x64.zip) and extract it to a permanent folder. The ZIP includes the desktop runtime, USB camera helper and Windows display helper.
+2. Open PowerShell in the extracted folder and run the two commands below. The installer registers a local marketplace and enables the plugin. The check asks Codex to list its tools.
+3. Start a fresh Codex chat in your project and ask **“Open Evani Live for this project.”** If the tools are missing, reopen Codex.
+
+```powershell
+node scripts/install.mjs
+node scripts/verify-codex.mjs
+```
+
+In **Computer Setup**, download the streaming tool if prompted. You can rehearse without connecting to YouTube. When ready to broadcast, sign in with Google inside the studio using a Desktop OAuth client file. Keep credentials out of chat.
+
+## Try it in Codex
+
+- “Use the test picture, mute the microphone and desktop sound, and check the encoder.”
+- “Create a screen-only scene and a scene with the camera on the right.”
+- “Draft a plan for Friday at 7 pm and prepare a poll with three options.”
+- “Check the stream health and summarise the latest chat messages.”
+
+The plugin exposes 24 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Use **End stream** in the studio to stop broadcasting. Read the [studio guide](plugins/evani-live/README.md) for recording, banner drafts, permissions and storage.
+
+## Build from source
+
+The studio runs independently of Evani.App. Use Windows x64 and a current Node.js LTS version that meets the minimum above. The first build fetches the pinned Electron runtime. The basic build includes the studio and Codex tools. The optional native build adds the two helpers in the release ZIP.
+
+```powershell
+npm ci --include=dev
+npm run typecheck
+npm run build
+npm test
+npm run installLocal
+node scripts/verify-codex.mjs
+```
+
+For the complete build, replace `npm run build` with `npm run build:full`. This requires Rust with the MSVC toolchain, Visual Studio C++ Build Tools, a Windows SDK, JDK 21, and an Android SDK with a recent platform and Build Tools. Set `JAVA_HOME` and `ANDROID_HOME` to those installations. The USB camera helper supports Android 12 and newer with Android Debug Bridge.
+
+After a complete build, run `npm run package` to create the Windows ZIP and its checksum in `release/`.
+
+The integration suite starts the real MCP server and a hidden, muted studio with a temporary project. It checks project isolation, offline safeguards, saving and reopening, plan and banner replies, and nine layout combinations. With the streaming tool installed, it checks preview pixels and the local encoder. Set `$env:EVANI_TEST_DELAY = '1'` before `npm test` to include the local loopback test. It sends a test picture to a receiver on the same PC.
+
+## Source layout
+
+| Location | Purpose |
+| --- | --- |
+| [src/server.ts](src/server.ts) | Codex MCP server and project connection |
+| [src/main](src/main) | Desktop host, stream engine, YouTube, camera, audio and banner services |
+| [src/renderer/src/components](src/renderer/src/components) | React studio, project setup and computer setup |
+| [src/shared](src/shared) | Data models, checks and scene geometry |
+| [native/strip](native/strip) | Windows display helper |
+| [android/phonecam](android/phonecam) | USB camera and microphone helper |
+| [plugins/evani-live](plugins/evani-live) | Plugin manifest, skill, MCP configuration and notices |
+
+## Uninstall
+
+Close the studio and run the following commands. Project files and saved studio settings remain in place.
+
+```powershell
+codex plugin remove evani-live@evani-live-local
+codex plugin marketplace remove evani-live-local
+```
+
+## License
+
+Snoaper publishes the original Evani Live code under the [MIT License](LICENSE). This release covers the standalone plugin. The parent Evani.App project has its own license. Third-party components retain their [licenses and attributions](plugins/evani-live/THIRD_PARTY_NOTICES.md).
