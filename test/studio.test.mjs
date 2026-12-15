@@ -107,6 +107,11 @@ test(
     await call('live_scene', { op: 'add', name: 'Rehearsal' })
     await call('live_layout', { preset: 'full' })
     await call('live_plan', { title: 'Dry run', start: new Date(Date.now() + 3600000).toISOString() })
+    const art = process.env.EVANI_TEST_THUMBNAIL || path.join(plugin, 'assets', 'icon.png')
+    fs.copyFileSync(art, path.join(folder, 'planner-preview.png'))
+    const planId = (await studio()).plans.find((p) => p.title === 'Dry run').id
+    await call('live_planner', { action: { op: 'edit', id: planId, thumbnail: 'planner-preview.png' } })
+    assert.equal(JSON.parse(await call('live_inspect', { section: 'plans', id: planId })).thumbnails[planId], 'ready')
     await call('live_poll', { question: 'Which day?', options: ['Saturday', 'Sunday'] })
     await call('live_poll', { question: 'Which day?', options: ['Saturday', 'saturday'] }, true)
     await call('live_deck_read')

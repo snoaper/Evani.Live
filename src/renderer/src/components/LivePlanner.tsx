@@ -49,6 +49,41 @@ const chipWords = (p: PlannedStream, yt: PlanYtView | undefined): string => (!p.
 // review: Schedule on YouTube, or (again) Re-schedule with the start time picked in the review
 type Ask = { kind: 'review'; privacy: PlanPrivacy; again?: { at: number } } | { kind: 'unschedule' | 'forget' | 'delete' }
 
+// Each plan has its own artwork, independent of the thumbnail loaded in the studio.
+function PlanImage({ src, title, mode }: { src: string; title: string; mode: 'calendar' | 'editor' | 'review' }) {
+  const [failed, setFailed] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const name = title || 'Untitled stream'
+  if (failed) return mode === 'calendar' ? null : <span className="small muted">Preview unavailable</span>
+  const image = (
+    <img className={`lpl-art-${mode}`} data-test={`lpl-art-${mode}`} src={src}
+      alt={mode === 'calendar' ? '' : `Thumbnail for ${name}`} loading={mode === 'calendar' ? 'lazy' : 'eager'}
+      decoding="async" draggable={false} onError={() => setFailed(true)} />
+  )
+  if (mode !== 'editor') return image
+  return (
+    <>
+      <button type="button" className="lpl-zoom" data-test="lpl-zoom" aria-label="Enlarge thumbnail" title="Enlarge thumbnail"
+        aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+        {image}
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7" /><path d="M15 15l6 6M7 10h6M10 7v6" />
+        </svg>
+      </button>
+      <dialog ref={dialog} className="lpl-viewer" aria-label="Thumbnail preview" data-test="lpl-viewer"
+        onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+        <div className="lpl-viewer-content">
+          <div className="lpl-cal-head">
+            <strong className="ellipsis">{name}</strong>
+            <button type="button" className="ls-x" aria-label="Close preview" onClick={() => dialog.current?.close()}>×</button>
+          </div>
+          <img src={src} alt={`Thumbnail for ${name}`} draggable={false} />
+        </div>
+      </dialog>
+    </>
+  )
+}
+
 export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: { view: LiveView; pid: string; act: Act; busy: Busy; now?: number }) {
   const plans = view.show?.plans ?? []
   const [from, setFrom] = useState(() => startOfWeek(now))
@@ -62,9 +97,15 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
   const justSaved = useRef<string | null>(null)
   const draftIdRef = useRef<string | null>(null) // the plan open now (an answer for another plan leaves the form alone)
   const saved = draft ? plans.find((p) => p.id === draft.id) : undefined
-  const dirty = !!draft && JSON.stringify(saved ?? null) !== JSON.stringify({ ...draft, tags: tagsOf(tagsText) })
+  // Scheduling and thumbnail updates from main do not count as unsaved form edits.
+  const dirty = !!draft && (!saved || JSON.stringify(saved) !== JSON.stringify({
+    ...draft, tags: tagsOf(tagsText), thumbnail: saved.thumbnail, broadcastId: saved.broadcastId,
+    yt: saved.yt, prevBroadcastId: saved.prevBroadcastId
+  }))
   const drafting = !!draft && (view.show?.drafting ?? []).includes(draft.id)
   const thumb = draft ? view.show?.thumbs?.[draft.id] : undefined
+  const artwork = view.show?.thumbUrls
+  const preview = saved && artwork?.[saved.id]
   const scenes = view.scene?.scenes ?? []
   const scripts = view.show?.scripts ?? []
   const ytViews = view.show?.yt ?? {}
@@ -224,6 +265,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
                 </button>
                 {d.plans.map((p) => (
                   <button key={p.id} type="button" className={`lpl-chip${draft?.id === p.id ? ' on' : ''}${chipState(p, ytViews[p.id])}`} onClick={() => open(p)} title={`${timeOf(p.at)} · ${p.title || 'Untitled stream'}${chipWords(p, ytViews[p.id])}`} data-test="lpl-chip" data-plan={p.id}>
+                    {artwork?.[p.id] && <PlanImage key={artwork[p.id]} src={artwork[p.id]} title={p.title} mode="calendar" />}
                     <b>
                       {p.broadcastId && (
                         <span className="lpl-chip-yt" aria-hidden="true">
@@ -296,19 +338,22 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
           </label>
           <div className="lsu-row lpl-thumb-row">
             <span className="lsu-label">Thumbnail</span>
-            <span className="lpl-thumb-line">
-              <span className="small ellipsis" title={(saved?.thumbnail ?? draft.thumbnail) || ''} data-test="lpl-thumb">
-                {planThumbWords(saved?.thumbnail ?? draft.thumbnail, thumb)}
-              </span>
-              <span className="lpl-thumb-btns">
-                <button type="button" className="small" disabled={!saved || busy.planThumb || thumb === 'making'} title={!saved ? 'Save the planned stream first' : thumb === 'making' ? 'Already asked for: it is attached when it is saved' : 'Request artwork from Codex'} onClick={() => act('planThumb', () => api.liveShow(pid, { op: 'thumbnail', planId: draft.id }))} data-test="lpl-make-thumb">
-                  🖼 Make thumbnail
-                </button>
-                <button type="button" className="small" disabled={!saved || busy.planBrowse} title={saved ? 'Pick a PNG or JPEG on this computer: it is made 1280x720 and attached' : 'Save the planned stream first'} onClick={() => act('planBrowse', () => api.liveShow(pid, { op: 'browseThumb', planId: draft.id }))} data-test="lpl-browse-thumb">
-                  📁 Browse…
-                </button>
-              </span>
-            </span>
+            <div className="lpl-thumb-wrap">
+              {preview && <PlanImage key={preview} src={preview} title={draft.title} mode="editor" />}
+              <div className="lpl-thumb-line">
+                <span className="small ellipsis" title={(saved?.thumbnail ?? draft.thumbnail) || ''} data-test="lpl-thumb">
+                  {planThumbWords(saved?.thumbnail ?? draft.thumbnail, thumb)}
+                </span>
+                <span className="lpl-thumb-btns">
+                  <button type="button" className="small" disabled={!saved || busy.planThumb || thumb === 'making'} title={!saved ? 'Save the planned stream first' : thumb === 'making' ? 'Already asked for: it is attached when it is saved' : 'Request artwork from Codex'} onClick={() => act('planThumb', () => api.liveShow(pid, { op: 'thumbnail', planId: draft.id }))} data-test="lpl-make-thumb">
+                    🖼 Make thumbnail
+                  </button>
+                  <button type="button" className="small" disabled={!saved || busy.planBrowse} title={saved ? 'Pick a PNG or JPEG on this computer: it is made 1280x720 and attached' : 'Save the planned stream first'} onClick={() => act('planBrowse', () => api.liveShow(pid, { op: 'browseThumb', planId: draft.id }))} data-test="lpl-browse-thumb">
+                    📁 Browse…
+                  </button>
+                </span>
+              </div>
+            </div>
           </div>
           <label className="lsu-row">
             <span className="lsu-label">Who can watch</span>
@@ -420,6 +465,8 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
                   <dd>
                     {r.test === 'when' && ask.again ? (
                       <input type="datetime-local" value={localInput(ask.again.at)} onChange={(e) => e.target.value && setAsk({ ...ask, again: { at: new Date(e.target.value).getTime() } })} aria-label="Starts" data-test="lpl-review-at" />
+                    ) : r.test === 'thumbnail' && preview ? (
+                      <PlanImage key={preview} src={preview} title={draft.title} mode="review" />
                     ) : r.test === 'privacy' ? (
                       <span className="lpl-review-privacy">
                         <select value={ask.privacy} onChange={(e) => setAsk({ ...ask, privacy: e.target.value as PlanPrivacy })} aria-label="Who can watch" data-test="lpl-review-privacy-pick">

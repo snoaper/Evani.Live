@@ -89,8 +89,8 @@ export function controlTools(p: Project): StudioTool[] {
   const show = () => studio.showOf(p.id)
   const settings = (a: object) => ok(studio.setOptions(p, a))
   const update = async (a: object) => (await studio.showOp(p, a)) as Result
-  const review = (question: string, detail: string[], run: Operation) =>
-    done(studio.reviewControl(p, question, detail, run))
+  const review = (question: string, detail: string[], run: Operation, image?: string) =>
+    done(studio.reviewControl(p, question, detail, run, image))
   const visual = async (question: string, changes: unknown, run: Operation) =>
     studio.liveStreamOnAir() ? review(question, [JSON.stringify(changes)], run) : done(await run())
   const checkScene = (value?: string | null, allowIntro = false) => {
@@ -826,8 +826,10 @@ export function controlTools(p: Project): StudioTool[] {
         if (a.op === 'unschedule') detail.push('This removes the scheduled event on YouTube. The local plan stays.')
         else detail.push(plan?.description ?? v.meta.description, plan?.thumbnail ?? '')
         if (a.op === 'reschedule') detail.push('Creates a new event and leaves the previous event on YouTube.')
-        return review('Apply “' + a.op + '” on YouTube?', detail, () =>
-          update({ op: operation, value: { planId: plan?.id, at, privacy: visibility, confirmed: true } }),
+        return review(
+          'Apply “' + a.op + '” on YouTube?', detail,
+          () => update({ op: operation, value: { planId: plan?.id, at, privacy: visibility, confirmed: true } }),
+          plan && a.op !== 'unschedule' ? v.show?.thumbUrls[plan.id] : undefined,
         )
       },
     ),

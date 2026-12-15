@@ -433,10 +433,58 @@
 .lpl-saved button { flex: none; }
 /* the thumbnail row: its status, then Make thumbnail (AI) and Browse…, which wrap under it when the column is narrow */
 .lpl-edit .lpl-thumb-row { grid-template-columns: 112px minmax(0, 1fr); }
-.lpl-thumb-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.lpl-art-calendar, .lpl-art-editor, .lpl-art-review {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #101013;
+  border-radius: 6px;
+}
+.lpl-art-calendar { margin: 2px 0 5px; border-radius: 4px; }
+.lpl-art-review { max-width: 260px; }
+.lpl-thumb-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-width: 0; }
+.lpl-thumb-line { display: flex; flex: 1 1 212px; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
 .lpl-thumb-line > .ellipsis { flex: 1 1 180px; min-width: 0; }
 .lpl-thumb-btns { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .lpl-thumb-btns button { white-space: nowrap; }
+.lpl-thumb-wrap .lpl-zoom {
+  display: block;
+  padding: 0;
+  position: relative;
+  flex: 0 1 clamp(160px, 42%, 288px);
+  min-width: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: #101013;
+  border: 1px solid var(--ls-line);
+  border-radius: 7px;
+}
+.lpl-thumb-wrap .lpl-zoom:is(:hover, :focus-visible) { border-color: var(--ls-accent); }
+.lpl-zoom svg {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  padding: 5px;
+  box-sizing: content-box;
+  border-radius: 5px;
+  color: white;
+  background: rgb(0 0 0 / 72%);
+}
+.lpl-viewer {
+  width: min(1280px, 92vw, calc((90vh - 52px) * 16 / 9));
+  max-width: 92vw;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ls-line);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--ls-card);
+  box-shadow: 0 16px 70px rgb(0 0 0 / 55%);
+}
+.lpl-viewer::backdrop { background: rgb(0 0 0 / 78%); }
+.lpl-viewer .lpl-cal-head { padding: 8px 10px 8px 16px; justify-content: space-between; }
+.lpl-viewer img { display: block; width: 100%; max-height: calc(90vh - 52px); object-fit: contain; }
 /* the planned stream's YouTube event */
 .lpl-yt { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; align-items: start; min-width: 0; padding: 8px; border-radius: 10px; border: 1px solid var(--ls-line); }
 .lpl-yt.sched { border-color: color-mix(in srgb, var(--c-2da44e) 55%, var(--ls-line)); background: color-mix(in srgb, var(--c-2da44e) 6%, transparent); }

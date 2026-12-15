@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate } from './liveStream'
+import { registerLive, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -51,6 +51,7 @@ async function start() {
     return
   }
   registerMedia()
+  registerPlanThumbnails(project)
   session.defaultSession.setPermissionRequestHandler((_contents, permission, done) =>
     done(permission === 'clipboard-sanitized-write'),
   )

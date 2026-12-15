@@ -220,6 +220,7 @@ import { cleanOwnNumbers, fieldOfKey, numberBindings, numberSlotsView, numberSou
 import type { LiveEncodeTestView } from '../shared/liveGpu'
 import { brbFrameArgs, lastFrameArgs, introStopCommands, introVolume, introVolumeCommand, type IntroInput } from './liveStreamCore'
 import { addAssetHostHandler } from './assetProtocol'
+import { checkRelPath, resolveInProject } from './assetGuard'
 import { serveMediaFile } from './assetServe'
 import { ASSET_SCHEME } from '../shared/viewer'
 import { pollVotesWords } from './livePollCore'
@@ -6219,6 +6220,7 @@ function showOf(projectId: string): LiveShow {
 
 function saveShow(projectId: string, next: LiveShow): void {
   const clean = cleanShow(next)
+  thumbSeen.delete(projectId)
   shows.set(projectId, clean)
   try {
     fs.mkdirSync(dataDir(), { recursive: true })
@@ -6573,7 +6575,7 @@ async function browsePlanThumbnail(project: Project, planId: string): Promise<Li
   if (!showOf(project.id).plans.some((p) => p.id === planId)) return { ok: false, error: 'Save the planned stream first.' }
   const r = await dialog.showOpenDialog(win, { title: 'Pick a thumbnail (PNG or JPEG)', properties: ['openFile'], filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg'] }] })
   const from = r.filePaths[0]
-  if (r.canceled || !from) return { ok: false, error: 'No picture picked.' }
+  if (r.canceled || !from) return { ok: true }
   if (!/\.(png|jpe?g)$/i.test(from)) return { ok: false, error: 'Pick a PNG or JPEG picture.' }
   try {
     if (fs.statSync(from).size > 50 * 1024 * 1024) return { ok: false, error: 'That picture is too big to use (over 50 MB).' }
@@ -6993,7 +6995,34 @@ async function showOp(project: Project, raw: unknown): Promise<unknown> {
   }
 }
 
-const thumbSeen = new Map<string, { at: number; thumbs: Record<string, 'ready' | 'making'> }>()
+// Frequent studio updates only carry references. Resolve the saved plan ID
+// here, never a renderer-supplied path, and read the artwork only on demand.
+const planThumbHost = 'plan-art-' + randomUUID()
+const planPictureTypes = new Set(['png', 'jpeg', 'jpg'])
+const thumbSeen = new Map<string, { at: number; thumbs: Record<string, 'ready' | 'making'>; urls: Record<string, string> }>()
+export function registerPlanThumbnails(project: Project): void {
+  addAssetHostHandler((request) => {
+    const url = new URL(request.url)
+    if (url.host !== planThumbHost) return null
+    const id = url.pathname.slice(1)
+    const file = showOf(project.id).plans.find((p) => p.id === id)?.thumbnail
+    const missing = () => new Response('Thumbnail unavailable', { status: 404 })
+    if (!file) return Promise.resolve(missing())
+    return (async () => {
+      try {
+        const { full } = await resolveInProject(project.path, checkRelPath(file, planPictureTypes), PLAN_THUMB_MAX_BYTES)
+        const bytes = await fs.promises.readFile(full)
+        const type = imageType(bytes)
+        if (!type || bytes.length > PLAN_THUMB_MAX_BYTES) return missing()
+        return new Response(bytes, {
+          headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' },
+        })
+      } catch {
+        return missing()
+      }
+    })()
+  })
+}
 function showViewOf(project: Project): LiveShowView {
   let show = showOf(project.id)
   const l = liveHere(project)
@@ -7007,12 +7036,16 @@ function showViewOf(project: Project): LiveShowView {
       show = showOf(project.id)
     }
     const thumbs: Record<string, 'ready' | 'making'> = {}
+    const urls: Record<string, string> = {}
     for (const p of show.plans) {
       if (!p.thumbnail) continue
-      if (inProject(project, p.thumbnail)) thumbs[p.id] = 'ready'
-      else if (thumbAsked.get(project.id)?.has(p.id)) thumbs[p.id] = 'making'
+      const stamp = planThumbStamp(project, p.thumbnail, true)
+      if (stamp) {
+        thumbs[p.id] = 'ready'
+        urls[p.id] = `${ASSET_SCHEME}://${planThumbHost}/${p.id}?v=${pathKey(stamp)}`
+      } else if (thumbAsked.get(project.id)?.has(p.id)) thumbs[p.id] = 'making'
     }
-    t = { at: Date.now(), thumbs }
+    t = { at: Date.now(), thumbs, urls }
     thumbSeen.set(project.id, t)
   }
   return {
@@ -7022,6 +7055,7 @@ function showViewOf(project: Project): LiveShowView {
     running: run ? { scriptId: run.scriptId, name: run.name, step: run.step, words: run.words } : null,
     drafting: [...(drafting.get(project.id) ?? [])],
     thumbs: t.thumbs,
+    thumbUrls: t.urls,
     upcoming: upcomingCache.get(project.id) ?? null,
     yt: planYtViews(project, show.plans)
   }

@@ -1053,6 +1053,7 @@ export interface LiveShowView extends LiveShow {
   running: { scriptId: string; name: string; step: number; words: string } | null // a script running now
   drafting: string[] // plan ids "Draft with AI" is writing for
   thumbs: Record<string, 'ready' | 'making'> // planned streams' thumbnails: on disk, or asked for
+  thumbUrls: Record<string, string> // versioned, studio-only image URLs, never saved with a plan
   upcoming: UseBroadcast[] | null // the channel's upcoming broadcasts (null: not looked up yet)
   yt?: Record<string, PlanYtView> // scheduled plans: how their YouTube events stand (by plan id)
 }

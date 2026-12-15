@@ -79,6 +79,43 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
       return false
     })()`)
     if (!found) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Navigation failed for '+page+'\n')
+    if (page === 'planner' && process.env.EVANI_TEST_REQUESTS === '1') {
+      const ready = await js(`(async () => {
+            const get = name => document.querySelector('[data-test="lpl-'+name+'"]')
+            for(let i=0; i<80 && !get('art-calendar')?.naturalWidth; i++) await new Promise(r=>setTimeout(r,50))
+            get('art-calendar')?.closest('button')?.click()
+            for(let i=0; i<80 && !get('art-editor')?.naturalWidth; i++) await new Promise(r=>setTimeout(r,50))
+            return !!get('art-calendar')?.naturalWidth && !!get('art-editor')?.naturalWidth
+              && get('art-editor').src === get('art-calendar').src && get('save')?.disabled
+          })()`)
+      if (!ready) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Expected saved thumbnail in calendar and editor\n')
+      else {
+        for (const width of [700, 1280, 2560]) {
+          win.setContentSize(width, Math.max(800, width / 2))
+          await wait(120)
+          const fits = await js(`(() => {
+                const image=document.querySelector('[data-test=lpl-art-editor]')
+                image.scrollIntoView({block:'center'})
+                const row=image.closest('.lpl-thumb-row')
+                return image.clientWidth >= 140 && row.scrollWidth <= row.clientWidth + 1
+                  && document.querySelector('.lpl').scrollWidth <= document.querySelector('.lpl').clientWidth + 1
+              })()`)
+          if (!fits) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Thumbnail layout at ' + width + '\n')
+          await wait(120)
+          fs.writeFileSync(path.join(dir, 'planner-' + width + '.png'), (await win.webContents.capturePage()).toPNG())
+        }
+        const enlarged = await js(`(async () => {
+              document.querySelector('[data-test=lpl-zoom]').click()
+              const d = document.querySelector('[data-test=lpl-viewer]')
+              const big = d.querySelector('img')
+              await big.decode().catch(()=>{})
+              const ok = d.open && big.naturalWidth > 0 && big.clientWidth > document.querySelector('[data-test=lpl-art-editor]').clientWidth
+              d.querySelector('button').click()
+              return ok && !d.open
+            })()`)
+        if (!enlarged) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Could not enlarge or dismiss thumbnail\n')
+      }
+    }
   }
   if (process.env.EVANI_TEST_REQUESTS === '1')
     await js(
