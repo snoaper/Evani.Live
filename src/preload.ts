@@ -9,6 +9,8 @@ export const bridge = {
   project: () => invoke('studio:project'),
   guide: () => invoke('studio:guide'),
   onRequests: (fn:Function) => listen('studio:requests',fn),
+  onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
+  onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),
 
   liveView: (projectId: string): Promise<import('./shared/liveStream').LiveView> => invoke('live:view', projectId),
   liveVisible: (projectId: string, on: boolean): Promise<void> => invoke('live:visible', projectId, on),
@@ -35,7 +37,7 @@ export const bridge = {
   liveMusic: (projectId: string, op: Record<string, unknown>): Promise<import('./shared/liveMusicPlayer').MusicPlayerView | { ok: false; error: string }> => invoke('live:music', projectId, op),
   liveMusicState: (projectId: string, state: import('./shared/liveMusicPlayer').MusicPlayState): Promise<{ ok: true }> => invoke('live:musicState', projectId, state),
   liveMusicPcm: (projectId: string, pcm: ArrayBuffer): void => ipcRenderer.send('live:musicPcm', projectId, pcm),
-  onLiveMusicCmd: (cb: (projectId: string, kind: 'play' | 'stop') => void) => listen('live:musicCmd', cb),
+  onLiveMusicCmd: (cb: (projectId: string, kind: 'play' | 'stop' | 'reset') => void) => listen('live:musicCmd', cb),
   livePickThumbnail: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:pickThumbnail', projectId),
   liveGoLive: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:goLive', projectId),
   liveStop: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:stop', projectId),

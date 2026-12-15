@@ -4,9 +4,6 @@ import {
   startGoogleConnection,
   googleConnectionStatus,
   liveView,
-  liveStreamOnAir,
-  sceneOp,
-  setLayout,
   showOp,
   showOf,
   testEncode,
@@ -22,8 +19,6 @@ const text = (value: unknown, isError = false) => ({
 })
 const wrap = (r: any) => (r.ok ? text(r.words ?? 'Saved.') : text(r.error, true))
 export function extraTools(p: Project) {
-  const offline = (fn: (a: any) => Promise<any>) => async (args: any) =>
-    liveStreamOnAir() ? text('Use the studio controls to make this change on air.', true) : fn(args)
   return [
     tool(
       'live_connect_google',
@@ -73,26 +68,6 @@ export function extraTools(p: Project) {
         })
       },
     ),
-    tool(
-      'live_scene',
-      'Create, rename or select a scene offline. Use live_studio for IDs. To switch on air, use the studio.',
-      {
-        op: z.enum(['add', 'rename', 'pick']),
-        id: z.string().optional(),
-        name: z.string().trim().min(1).max(60).optional(),
-      },
-      offline(async (a) => {
-        if ((a.op !== 'add' && !a.id) || (a.op !== 'pick' && !a.name))
-          return text('Select by ID, add by name, or rename with both.', true)
-        return wrap(await sceneOp(p, a))
-      }),
-    ),
-    tool(
-      'live_layout',
-      'Apply a layout preset to the current scene offline.',
-      { preset: z.enum(['full', 'cameraLeft', 'cameraRight']) },
-      offline(async (a) => wrap(await setLayout(p, a))),
-    ),
     tool('live_test_encoder', 'Test the video encoder locally using a test pattern. No upload.', {}, async () => {
       const result = await testEncode(p)
       if (!result.ok) return wrap(result)
@@ -101,7 +76,7 @@ export function extraTools(p: Project) {
     }),
     tool(
       'live_plan',
-      'Save a new local show in the planner. Scheduling on YouTube is a separate action in the studio.',
+      'Save a new local show. Use live_planner for edits and live_youtube for YouTube scheduling review.',
       {
         start: z.iso.datetime({ offset: true }),
         title: z.string().trim().min(1).max(100),
@@ -123,7 +98,7 @@ export function extraTools(p: Project) {
     ),
     tool(
       'live_poll',
-      'Prepare a poll locally. Launch the poll from the studio when ready.',
+      'Prepare a poll locally. Use live_polls to edit, launch or end it.',
       { question: z.string().trim().min(1).max(100), options: z.array(z.string().trim().min(1).max(35)).min(2).max(5) },
       async (a) => {
         const polls = showOf(p.id).polls

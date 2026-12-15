@@ -33,7 +33,7 @@ function call(method, params) {
 }
 try {
   await call('initialize', {
-    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.1.0' },
+    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.3.0' },
     capabilities: { experimentalApi: true },
   })
   host.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n')
@@ -49,12 +49,19 @@ try {
   )
   assert.ok(plugin.skills.some((s) => s.name.split(':').pop() === 'evani-live'))
   assert.ok(plugin.mcpServers.includes('evani_live'))
+  const { composerIcon, logo, logoDark } = plugin.summary.interface
+  assert.ok(composerIcon && logo && logoDark)
+  assert.equal(composerIcon, logo)
+  assert.equal(logoDark, logo)
+  console.log('Composer and light/dark logos', logo)
   const status = await call('mcpServerStatus/list', { serverName: 'evani_live' })
   const result = status.data.find((s) => s.name === 'evani_live')
   console.log('Codex MCP', result?.name, result?.pluginId, result?.toolsError, Object.keys(result?.tools ?? {}))
   assert.ok(result?.tools?.live_open && result?.tools?.live_status)
   assert.ok(result.tools.live_connect_google && result.tools.live_google_status)
-  assert.equal(Object.keys(result.tools).length, 26)
+  assert.ok(result.tools.live_inspect && result.tools.live_mixer && result.tools.live_youtube && result.tools.live_deck_press)
+  assert.ok(result.tools.live_control)
+  assert.equal(Object.keys(result.tools).length, 47)
 } finally {
   host.stdin.end()
   const timer = setTimeout(() => host.kill(), 3000)

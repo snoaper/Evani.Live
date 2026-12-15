@@ -119,7 +119,7 @@ const SETUP_VIEWS: { id: SetupView; label: string }[] = [
 ]
 const setupViews = new Map<string, SetupView>() // per project, kept while the tab is switched
 
-export function ProjectSetup(p: { view: LiveView; pid: string; projectName: string; visible: boolean; busy: Busy; act: Act; setTab: (t: LiveTab) => void; sub?: SetupView; sheet?: 'branding' | 'deck' }) {
+export function ProjectSetup(p: { view: LiveView; pid: string; projectName: string; visible: boolean; busy: Busy; act: Act; setTab: (t: LiveTab) => void; sub?: SetupView; sheet?: 'branding' | 'deck' | 'scenes' | 'intro' }) {
   const [sub, setSubState] = useState<SetupView>(() => p.sub ?? setupViews.get(p.pid) ?? 'setup')
   useEffect(() => setSubState(p.sub ?? setupViews.get(p.pid) ?? 'setup'), [p.pid, p.sub])
   const setSub = (v: SetupView) => (setupViews.set(p.pid, v), setSubState(v))
@@ -147,7 +147,7 @@ export function ProjectSetup(p: { view: LiveView; pid: string; projectName: stri
   )
 }
 
-function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet: openSheet }: { view: LiveView; pid: string; projectName: string; visible: boolean; busy: Busy; act: Act; setTab: (t: LiveTab) => void; sheet?: 'branding' | 'deck' }) {
+function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet: openSheet }: { view: LiveView; pid: string; projectName: string; visible: boolean; busy: Busy; act: Act; setTab: (t: LiveTab) => void; sheet?: 'branding' | 'deck' | 'scenes' | 'intro' }) {
   const base = useMemo(() => projectDraftOf(view), [view])
   const [draft, setDraftState] = useState<ProjectDraft>(() => projectDrafts.get(pid) ?? base)
   const [sheet, setSheet] = useState<null | 'scenes' | 'branding' | 'deck' | 'intro'>(openSheet ?? null)

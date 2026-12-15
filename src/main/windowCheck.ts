@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { studioWindow } from './liveStream'
 const wait = (n: number) => new Promise((resolve) => setTimeout(resolve, n))
 export async function checkWindow(win: BrowserWindow, dir: string) {
   const js = (s: string) => win.webContents.executeJavaScript(s)
@@ -59,6 +60,25 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
         fs.writeFileSync(path.join(dir, 'google-' + width + '.png'), (await win.webContents.capturePage()).toPNG())
       }
     }
+  }
+  // Exercise the same navigation messages as live_window, including changing
+  // pages within a single tab. There is no generic DOM control exposed to MCP.
+  for (const [page, target] of [
+    ['planner', 'lpl-planner'], ['scripts', 'lsc-scripts'], ['branding','lsu-branding-sheet'],
+    ['deck','lsu-deck-sheet'], ['scenes','lsu-scenes-sheet'], ['intro','lsu-intro-sheet'],
+    ['apiKey','public-key-panel'], ['mixer','ls-mixer-body'], ['fullPreview','live-stage-big-view'],
+    ['studio','live-studio'], ['computer','live-body-computer']
+  ]) {
+    studioWindow(page)
+    const found = await js(`(async () => {
+      for (let i=0; i<40; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        const el=document.querySelector('[data-test="${target}"]')
+        if (el && el.checkVisibility() && (el.tagName !== 'DETAILS' || el.open)) return true
+      }
+      return false
+    })()`)
+    if (!found) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Navigation failed for '+page+'\n')
   }
   if (process.env.EVANI_TEST_REQUESTS === '1')
     await js(

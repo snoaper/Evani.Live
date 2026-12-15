@@ -9,6 +9,24 @@ Ask Codex **“Open Evani Live for this project.”** The standalone studio open
 3. Ask Codex to test the encoder or measure local delay. The delay test sends the picture to a receiver on this computer.
 4. Save scenes, add music, edit the layout and prepare your show. To use a planner or banner draft button, ask Codex **“Handle pending Evani Live requests.”** Drafts wait for up to 15 minutes. You review the banner preview in the studio.
 
+## Direct the studio from Codex
+
+For quick changes, ask for several actions together. For example, “Switch to Screen only, mute my microphone, and set desktop volume to 50%.” Codex can send up to 16 controls in one call and read back the result. If a step needs your review or fails, subsequent steps wait for a new request. Earlier changes stay in effect. Keep the studio open for the fastest response.
+
+Ask Codex to read the current settings first, then make the changes you want. Try these requests.
+
+- “Open the mixer, lower desktop sound to 60%, and dip it by 12 dB while I talk.”
+- “Move my camera to the upper right, put the banner along the bottom, and show me the full preview.”
+- “List my microphones and check which graphics card handles encoding.”
+- “Add the tracks in this project to my playlist and route them to viewers only.”
+- “Write a show script that switches to my opening scene, waits ten seconds, then cuts to screen only.”
+- “Check the schedule and prepare tomorrow’s show for review on YouTube.”
+- “Show me the current poll results and check the stream for dropped frames.”
+
+Codex can also manage the stream deck, shortcuts, dynamic display, break card, camera tests, local defaults, branding, interactive banners, chat moderation and lost sources. Computer Setup defaults apply to all projects. This stream’s device overrides end with the broadcast. For project media, use a relative path or the studio’s file picker.
+
+Some actions open a review in Evani Live. The review shows the proposed action and waits for your decision. A queued request has no effect until you apply it. New production reviews expire after five minutes or if the reviewed setup changes. Codex can check the result after you respond.
+
 ## Connect Google
 
 Ask **“Connect Google to Evani Live.”** Codex opens the studio and starts sign-in. If the studio already has a working connection, it checks the channel and skips the browser.

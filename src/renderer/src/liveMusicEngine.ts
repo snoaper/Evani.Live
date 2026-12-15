@@ -111,7 +111,15 @@ class MusicEngine {
       this.failed.clear()
       this.set({ pid, tracks: [], index: -1, name: null, time: 0, duration: 0, error: null })
       this.off.push(api.onLiveStreamUpdate((v) => v.projectId === this.snap.pid && this.follow(v)))
-      this.off.push(api.onLiveMusicCmd?.((p, kind) => p === this.snap.pid && (kind === 'play' ? void this.play() : this.stop())) ?? (() => undefined))
+      this.off.push(api.onLiveMusicCmd(async (p, kind) => {
+        if (p !== this.snap.pid) return
+        if (kind === 'stop') return this.stop()
+        // A command can arrive before the next debounced studio update.
+        this.follow(await api.liveView(p))
+        await this.refreshTracks()
+        if (kind === 'reset') await this.reset()
+        else await this.play()
+      }))
     }
     if (view) this.follow(view)
   }

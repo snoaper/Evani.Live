@@ -13,6 +13,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { userData, testing, readEndpoint, pipePrefix } from './paths'
+import { studioChannel } from './studioChannel'
 
 const plugin = path.resolve(__dirname, '..')
 const tools = [
@@ -29,7 +30,8 @@ const tools = [
   },
   ...JSON.parse(fs.readFileSync(path.join(__dirname, 'tools.json'), 'utf8')),
 ]
-let connection: string | undefined
+let connection: { id: string; folder: string; channel?: ReturnType<typeof studioChannel> } | undefined
+process.stdin.once('end', () => connection?.channel?.close())
 function invoke(address: { id: string; token: string }, message: object): Promise<any> {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(pipePrefix + address.id)
@@ -51,16 +53,40 @@ function invoke(address: { id: string; token: string }, message: object): Promis
     })
   })
 }
+let opening: { folder: unknown; task: Promise<any> } | undefined
 async function open(folder: unknown) {
+  if (opening) {
+    if (folder === opening.folder) return opening.task
+    throw Error('A different project is opening. Wait for it before switching projects.')
+  }
+  const task = attachStudio(folder)
+  opening = { folder, task }
+  try {
+    return await task
+  } finally {
+    opening = undefined
+  }
+}
+async function attachStudio(folder: unknown) {
   if (process.platform !== 'win32') throw Error('Evani Live requires Windows.')
   if (typeof folder !== 'string' || !/^[a-z]:[\\/]/i.test(folder) || !fs.statSync(folder).isDirectory())
     throw Error('Supply an existing local project folder, including its drive letter.')
   const dir = fs.realpathSync.native(folder)
-  const attach = async (address: NonNullable<ReturnType<typeof readEndpoint>>) => {
-    const result = await invoke(address, { name: 'live_open', folder: dir })
-    if (!result.isError) connection = address.id
+  if (dir === connection?.folder && connection.channel?.connected()) {
+    const { pipeVersion, ...result } = await connection.channel.send({ name: 'live_open', folder: dir })
     return result
   }
+  const attach = async (address: NonNullable<ReturnType<typeof readEndpoint>>) => {
+    const { pipeVersion, ...result } = await invoke(address, { name: 'live_open', folder: dir })
+    if (!result.isError)
+      connection = {
+        id: address.id,
+        folder: dir,
+        channel: pipeVersion === 2 ? studioChannel(pipePrefix + address.id, address.token) : undefined,
+      }
+    return result
+  }
+  connection?.channel?.close()
   connection = undefined
   const old = readEndpoint()
   if (old) {
@@ -93,14 +119,16 @@ async function open(folder: unknown) {
   }
   throw Error('Could not start Evani Live. Check the runtime and startup-error.txt in ' + userData)
 }
-const server = new Server({ name: 'evani-live', version: '1.1.0' }, { capabilities: { tools: {}, resources: {} } })
+const server = new Server({ name: 'evani-live', version: '1.3.0' }, { capabilities: { tools: {}, resources: {} } })
 const guide = { uri: 'evani-live://studio/guide', name: 'Evani Live setup and rehearsal', mimeType: 'text/markdown' }
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [guide] }))
 server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))
 server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
   if (params.uri !== guide.uri) throw Error('Unknown resource')
   return {
-    contents: [{ uri: guide.uri, mimeType: guide.mimeType, text: fs.readFileSync(path.join(plugin, 'README.md'), 'utf8') }],
+    contents: [
+      { uri: guide.uri, mimeType: guide.mimeType, text: fs.readFileSync(path.join(plugin, 'README.md'), 'utf8') },
+    ],
   }
 })
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
@@ -108,14 +136,25 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, argumen
   try {
     if (!tools.some((t) => t.name === name)) throw Error('Unknown Evani Live tool.')
     if (name === 'live_open') return await open(args.folder)
-    const address = readEndpoint()
-    if (!connection || address?.id !== connection)
-      throw Error('Call live_open with this project folder before using studio controls.')
-    const result = await invoke(address, { name, args })
-    if (name.startsWith('live_google_') || name === 'live_connect_google') {
-      if (result.isError && result.content?.[0]?.text === 'Unknown studio tool.')
-        throw Error('An older Evani Live window is open. When you are offline, close it and ask Codex to open Evani Live again.')
+    if (
+      name === 'live_control' &&
+      args.folder !== undefined &&
+      (args.folder !== connection?.folder || !connection?.channel?.connected())
+    ) {
+      const attached = await open(args.folder)
+      if (attached.isError) return attached
     }
+    if (!connection) throw Error('Call live_open with this project folder before using studio controls.')
+    const address = connection.channel ? undefined : readEndpoint()
+    if (!connection.channel && address?.id !== connection.id)
+      throw Error('Call live_open again to reconnect this project.')
+    const result = connection.channel
+      ? await connection.channel.send({ name, args })
+      : await invoke(address!, { name, args })
+    if (result.isError && result.content?.[0]?.text === 'Unknown studio tool.')
+      throw Error(
+        'An older Evani Live window is open. When you are offline, close it and ask Codex to open Evani Live again.',
+      )
     return result
   } catch (e: any) {
     return { isError: true, content: [{ type: 'text', text: String(e.message).slice(0, 600) }] }

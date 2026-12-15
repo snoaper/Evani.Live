@@ -26,6 +26,7 @@ import { app, dialog, globalShortcut, ipcMain, nativeImage, safeStorage, shell, 
 import { MAC_CAMERA_SETTINGS_URL, cleanMacAccess, type MacCameraState } from '../shared/macCamera'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -186,6 +187,8 @@ import { headless, parseProjectId } from './store'
 import { tool, type StudioTool } from './tool'
 import { requestThumbnail } from './requests'
 import { extraTools } from './extraTools'
+import { controlTools } from './studioControls'
+import { quickControl } from './quickControl'
 import { cameraAvailable, cameraCapture, cameraCaptureDiagnostics, cameraSettingsChanged, cameraTitle, cameraView, controlCamera, initPhoneCam, pcMicNames, phoneMicChoices, previewCamera, recheckPhone, recordTest, refreshCamera, rescanWebcams, startPhoneMic, stopPhoneCam, watchCameras } from './phoneCam'
 import { cameraHolderOf, cameraLockOf, createStaleGuard, lockedNoteOf, type CameraLock, type StaleGuard } from './camFeedCore'
 import { isCameraSourceId, phoneMicSerial, setHotkey, TEST_ACTION, MIC_DEFAULT_ACTION, MIC_MUTE_ACTION } from '../shared/phoneCam'
@@ -504,7 +507,32 @@ function shareComputer(from: Studio): void {
   }
 }
 
+// A burst of changes in a single MCP request needs just one project file
+// replacement. Flush on reply (including partial failure) or before waiting
+// on longer work. UI, timers and other clients keep their own save behavior.
+const groupedSaves = new AsyncLocalStorage<{ studio: Studio; dirty: boolean; active: boolean }>()
+export async function groupSaves<T>(project: Project, run: () => Promise<T>): Promise<T> {
+  const scope = { studio: studioOf(project.id), dirty: false, active: true }
+  const flush = () => {
+    if (!scope.active) return
+    scope.active = false
+    if (scope.dirty) save(scope.studio)
+  }
+  const fallback = setImmediate(flush)
+  try {
+    return await groupedSaves.run(scope, run)
+  } finally {
+    clearImmediate(fallback)
+    flush()
+  }
+}
+
 function save(s: Studio): void {
+  const scope = groupedSaves.getStore()
+  if (scope?.active && scope.studio === s) {
+    scope.dirty = true
+    return
+  }
   try {
     fs.mkdirSync(dataDir(), { recursive: true })
     const file = savedFile(s.projectId)
@@ -3421,7 +3449,7 @@ function musicReport(project: Project, raw: unknown): { ok: true } {
 }
 
 // The panels or the phone's stream deck switch the music: the window's player does it.
-function musicCommand(projectId: string, kind: 'play' | 'stop'): void {
+function musicCommand(projectId: string, kind: 'play' | 'stop' | 'reset'): void {
   if (win && !win.isDestroyed()) win.webContents.send('live:musicCmd', projectId, kind)
 }
 
@@ -4019,6 +4047,7 @@ function startChat(l: Live): void {
 // ---- The owner's Yes ----
 
 function ask(s: Studio, view: LiveConfirm, runIt: () => Promise<void>): void {
+  if (s.confirm && view.kind !== 'endStream') throw Error('Finish the current review in Evani Live first.')
   s.confirm = { view, run: runIt }
   emit(s.projectId)
 }
@@ -4045,7 +4074,7 @@ async function answer(rawProjectId: unknown, rawId: unknown, yes: unknown): Prom
 
 // ---- Details, thumbnail, source, settings (the window and the AI both use these) ----
 
-function readPicture(file: string): Uint8Array {
+export function readPicture(file: string): Uint8Array {
   const st = fs.statSync(file)
   if (st.size > THUMBNAIL_MAX_BYTES) throw new Error('The picture is bigger than YouTube’s 2 MB limit.')
   const data = new Uint8Array(fs.readFileSync(file))
@@ -5508,6 +5537,7 @@ async function importBanner(project: Project): Promise<{ ok: true; words: string
   if (r.canceled || !file) return { ok: false, error: 'No template picked.' }
   const res = bannerStore().importFile(project.path, file)
   if (!res.ok) return { ok: false, error: `That template can’t be used: ${res.problems.slice(0, 3).join(' ')}` }
+  templateLists.delete(project.id)
   const out = await setLayout(project, { banner: { on: true, templateId: res.id } })
   return out.ok ? { ok: true, words: res.warnings.length ? `Loaded. Advice: ${res.warnings[0].message}` : 'Loaded.' } : out
 }
@@ -5776,7 +5806,8 @@ const result = (r: { ok: true; words?: string } | { ok: false; error: string }, 
 function sourcesText(): string {
   const word = { screen: 'screen', window: 'window', game: 'game', test: 'test picture', camera: 'camera' } as const
   const cams = cameraView(null, cleanLiveSettings({}).cam).choices.map((c) => ({ id: c.id, kind: 'camera' as const, title: `${c.title} (${c.group})`, app: undefined }))
-  const list = [...sources.slice(0, 40), ...cams].map((x) => `- ${x.id}: ${word[x.kind]} “${x.title}”${x.app ? ` (${x.app})` : ''}`)
+  const list = [...sources, ...cams].map((x) => `- ${x.id}: ${word[x.kind]} “${x.title}”${x.app ? ` (${x.app})` : ''}`)
+  for (const screen of linkViewFor(null).sources) list.push(`- ${screen.id}: linked screen “${screen.name}”`)
   return list.length ? list.join('\n') : 'Nothing found to share yet.'
 }
 
@@ -5797,6 +5828,16 @@ type Words = { ok: true; words: string } | { ok: false; error: string }
 // once (the Go live question shows it).
 async function aiSetSource(project: Project, raw: string): Promise<Words> {
   const s = studioOf(project.id)
+  if (isCameraSourceId(raw)) {
+    if (!cameraAvailable(raw)) return {ok:false,error:'That camera is unavailable.'}
+    if (liveHere(project)) return reviewControl(project,'Show this camera on air?', [shareTitle(raw)], () => setCamera(project,raw))
+    const r = await setCamera(project,raw)
+    return r.ok ? {ok:true,words:'Camera on: '+shareTitle(raw)} : r
+  }
+  if (isLinkSourceId(raw) && liveHere(project)) {
+    if (!linkHasSource(raw)) return {ok:false,error:'The linked screen is no longer available.'}
+    return reviewControl(project, 'Share the linked screen on air?', [raw], () => setSource(project, raw))
+  }
   if (!aiStepNeedsYes({ kind: 'source', from: s.saved.sourceId, to: raw }, !!liveHere(project))) {
     const r = await setSource(project, raw)
     return r.ok ? { ok: true, words: `Now sharing ${sourceTitle(sources, raw)}.` } : r
@@ -5849,7 +5890,8 @@ async function aiSetOptions(project: Project, raw: Record<string, unknown>): Pro
       said.push('Making the live stream Public waits for the owner’s Yes in the tab.')
     } else {
       const r = await setPrivacy(project, to)
-      said.push(r.ok ? r.words : r.error)
+      if (!r.ok) throw Error(r.error)
+      said.push(r.words)
     }
     if (!Object.keys(a).length) return said.join(' ')
   }
@@ -5901,7 +5943,7 @@ export function setLiveDeckTools(fn: (project: Project) => StudioTool[]): void {
 }
 
 export function studioTools(project: Project): StudioTool[] {
-  return [
+  const tools: StudioTool[] = [
       tool('live_status', 'The studio now: what is shared, the details, the settings, the stream, YouTube and the latest notes.', {}, async () => text(statusText(project))),
       tool('live_sources', 'What can be shared: each screen, game and window with its id (refreshed now).', {}, async () => {
         await refreshSources().catch(() => undefined)
@@ -5944,8 +5986,8 @@ export function studioTools(project: Project): StudioTool[] {
         },
         async (a) => text(await aiSetOptions(project, a))
       ),
-      tool('live_go_live', 'Ask the owner to go live: a Yes/No question in the tab with what is shared, the title, who can watch and the delay. Nothing streams until they press Go live.', {}, async () => {
-        const r = await askGoLive(project)
+      tool('live_go_live', 'Prepare the opening scene or intro and ask the owner to go live. Nothing streams until they press Go live in the studio.', {}, async () => {
+        const r = await requestOpening(project)
         return r.ok ? text('The question is in the tab: tell the owner to press “Go live” when ready.') : text(r.error, true)
       }),
       tool('live_stop', 'Open the End stream confirmation in Evani Live.', {}, async () => result(askEnd(project, 'Codex'), 'Press End stream in the studio to confirm.')),
@@ -5962,8 +6004,53 @@ export function studioTools(project: Project): StudioTool[] {
       }),
       // The phone stream deck's live_deck_read and live_deck_edit (src/main/streamDeck.ts).
       ...extraTools(project),
+      ...controlTools(project),
       ...(deckTools ? deckTools(project) : [])
     ]
+  return [quickControl(project, tools), ...tools]
+}
+
+// Keep frequent control reads independent of thumbnail generation, GPU probes,
+// banner rendering, and the full window's device and YouTube views.
+export function controlState(project: Project) {
+  const s = studioOf(project.id)
+  const l = liveHere(project)
+  const scene = sceneOf(s.saved)
+  const { settings, sourceId, meta } = s.saved
+  const { mic, desktop, music } = settings.mixer
+  return {
+    phase: l?.phase ?? s.last?.phase ?? 'idle',
+    confirmation: s.confirm?.view.kind ?? null,
+    sceneId: scene.id,
+    sceneName: scene.name,
+    sourceId,
+    camera: scene.layout.camera.on,
+    cameraId: scene.layout.camera.sourceId,
+    banner: scene.layout.banner.on,
+    templateId: scene.layout.banner.templateId,
+    mic: settings.mic,
+    micMuted: mic.muted,
+    micVolume: mic.volume,
+    desktopAudio: settings.desktopAudio,
+    desktopMuted: desktop.muted,
+    desktopVolume: desktop.volume,
+    musicVolume: music.volume,
+    musicRoute: music.route,
+    musicPlaying: musicPlays.get(project.id)?.playing ?? false,
+    onBreak: breaks.has(project.id),
+    title: meta.title,
+    tagline: meta.tagline,
+    privacy: settings.privacy,
+    clock: settings.clock,
+    showTagline: settings.showTagline,
+    height: settings.height,
+    fps: settings.fps,
+    kbps: settings.kbps
+  }
+}
+
+export function controlScenes(project: Project) {
+  return studioOf(project.id).saved.scenes
 }
 
 // ---- The phone stream deck (src/main/streamDeck.ts, docs/phone-stream-deck.md) ----
@@ -6073,7 +6160,7 @@ export const liveDeckActions = {
     if (liveFor(p)) return { ok: true, words: 'You’re live already.' }
     if (live && !live.ended) return { ok: false, error: 'Another project is streaming right now.' }
     if (s.confirm?.view.kind === 'goLive') return { ok: true, words: 'Review stream is waiting on your PC.' }
-    const r = await askGoLive(p)
+    const r = await requestOpening(p)
     emit(p.id)
     return r.ok ? { ok: true, words: 'Review stream is open on your PC: press Go live there to start.' } : r
   },
@@ -6319,6 +6406,7 @@ async function applyBranding(project: Project, raw: unknown): Promise<{ ok: true
   }
   const saved = bannerStore().save(project.path, brandingTemplate(b, { logoAsset }), { files })
   if (!saved.ok) return { ok: false, error: saved.problems[0] ?? 'The branding couldn’t be made into a banner.' }
+  templateLists.delete(project.id)
   saveShow(project.id, { ...show, branding: b })
   // the banner's own parts card, numbers and opt-ins follow the branding
   const locks: Record<string, string> = { bar: b.banner.lock, logo: b.logo.lock, tagline: b.tagline.lock }
@@ -6346,6 +6434,7 @@ async function applyBranding(project: Project, raw: unknown): Promise<{ ok: true
 
 async function pickLogo(project: Project): Promise<{ ok: true; file: string } | { ok: false; error: string }> {
   const parent = win && !win.isDestroyed() ? win : undefined
+  if (headless) return { ok: false, error: NOT_HERE }
   const opts = { title: 'Pick your logo', properties: ['openFile' as const], filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] }
   const r = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
   const file = r.canceled ? null : r.filePaths[0]
@@ -7009,41 +7098,55 @@ export function liveView(rawProjectId: unknown): LiveView {
 
 const dirty = new Set<string>()
 let emitTimer: NodeJS.Timeout | null = null
+let lastWindowUpdate = 0
+let expedited = false
+// Wake the renderer promptly after an interactive command. Retain the normal
+// coalescing for background telemetry and cap bursts at one update per frame.
+export function expediteControlUpdate() {
+  if (!emitTimer || expedited) return
+  expedited = true
+  clearTimeout(emitTimer)
+  const wait = Math.max(0, 16 - (performance.now() - lastWindowUpdate))
+  emitTimer = setTimeout(flushStudioUpdates, wait)
+}
 function emit(projectId: string): void {
   dirty.add(projectId)
   if (emitTimer) return
-  emitTimer = setTimeout(() => {
-    emitTimer = null
-    const ids = [...dirty]
-    dirty.clear()
+  emitTimer = setTimeout(flushStudioUpdates, 30)
+}
+function flushStudioUpdates(): void {
+  expedited = false
+  lastWindowUpdate = performance.now()
+  emitTimer = null
+  const ids = [...dirty]
+  dirty.clear()
+  try {
+    syncLock() // which project's Live tab may use the cameras
+  } catch (e) {
+    log(`camera lock: ${errText(e)}`)
+  }
+  try {
+    syncSceneKeys() // the scene keys follow the open tab, going live and the scenes' keys
+  } catch (e) {
+    log(`scene keys: ${errText(e)}`)
+  }
+  try {
+    syncDeviceKeys() // the camera and microphone keys: only while live
+  } catch (e) {
+    log(`device keys: ${errText(e)}`)
+  }
+  // the moving preview follows what changed (the source, the camera spot, going live)
+  for (const id of ids) if (stageOn.has(id)) void syncStage(id).catch((e) => log(`stage preview: ${errText(e)}`))
+  if (live && ids.includes(live.projectId)) pushStrip() // the panels: chat, mentions, the deck
+  for (const fn of deckListeners) {
     try {
-      syncLock() // which project's Live tab may use the cameras
+      fn() // the phone stream deck's state (src/main/streamDeck.ts): sent on only when it changed
     } catch (e) {
-      log(`camera lock: ${errText(e)}`)
+      log(`phone deck: ${errText(e)}`)
     }
-    try {
-      syncSceneKeys() // the scene keys follow the open tab, going live and the scenes' keys
-    } catch (e) {
-      log(`scene keys: ${errText(e)}`)
-    }
-    try {
-      syncDeviceKeys() // the camera and microphone keys: only while live
-    } catch (e) {
-      log(`device keys: ${errText(e)}`)
-    }
-    // the moving preview follows what changed (the source, the camera spot, going live)
-    for (const id of ids) if (stageOn.has(id)) void syncStage(id).catch((e) => log(`stage preview: ${errText(e)}`))
-    if (live && ids.includes(live.projectId)) pushStrip() // the panels: chat, mentions, the deck
-    for (const fn of deckListeners) {
-      try {
-        fn() // the phone stream deck's state (src/main/streamDeck.ts): sent on only when it changed
-      } catch (e) {
-        log(`phone deck: ${errText(e)}`)
-      }
-    }
-    if (!win || win.isDestroyed()) return
-    for (const id of ids) win.webContents.send(LIVE_UPDATE, liveView(id))
-  }, 30)
+  }
+  if (!win || win.isDestroyed()) return
+  for (const id of ids) win.webContents.send(LIVE_UPDATE, liveView(id))
 }
 function emitAll(): void {
   for (const id of new Set([...studios.keys(), ...visible])) emit(id)
@@ -7078,6 +7181,37 @@ async function macCamera(action: unknown): Promise<MacCameraState> {
 const withProject = <T>(rawProjectId: unknown, fn: (p: Project) => Promise<T> | T): Promise<T | { ok: false; error: string }> => {
   const project = projectOf(rawProjectId)
   return Promise.resolve(project ? fn(project) : { ok: false as const, error: 'No project.' })
+}
+
+export function cameraPreview(p: Project, on: unknown) {
+  if (on === true) camOn.add(p.id)
+  else camOn.delete(p.id)
+  camWish.delete(p.id) // asked again (Try again): always passed on
+  syncCamPreview(p.id)
+  return { ok: true as const }
+}
+
+export async function cameraTest(p: Project, seconds: unknown, sourceId?: unknown) {
+  if (lockOf(p.id)) return { ok: false as const, error: LOCKED_ERROR }
+  const s = studioOf(p.id)
+  const st = s.saved.settings
+  const asked = typeof sourceId === 'string' && sourceId.length <= 400 && cameraAvailable(sourceId) ? sourceId : null
+  // this project holds the cameras while it records (other projects' Live tabs switch off)
+  testProjectId = p.id
+  emitAll()
+  try {
+    return await recordTest({ sourceId: asked ?? camPickOf(s), settings: st.cam, seconds: typeof seconds === 'number' ? seconds : 10, micId: st.micId, mic: st.mic, pcMicName: testMicName(s) })
+  } finally {
+    if (testProjectId === p.id) testProjectId = null
+    emitAll()
+  }
+}
+
+export function cameraControl(p: Project, patch: unknown) {
+  if (lockOf(p.id)) return { ok: true as const } // switched off: never touches the camera in use
+  const r = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {}
+  controlCamera(camPickOf(studioOf(p.id)), { awb: r.awb, focus: r.focus })
+  return { ok: true as const }
 }
 
 export function registerLive(handle: Handle): void {
@@ -7167,15 +7301,7 @@ export function registerLive(handle: Handle): void {
     encoderArgs: () => (encoder ? encoderArgs(encoder, { fps: 30, kbps: 8000, keyframeS: 2 }) : ['-c:v', 'libopenh264', '-b:v', '8000k']),
     emit: () => emitAll()
   })
-  handle('live:camPreview', (projectId: unknown, on: unknown) =>
-    withProject(projectId, (p) => {
-      if (on === true) camOn.add(p.id)
-      else camOn.delete(p.id)
-      camWish.delete(p.id) // asked again (Try again): always passed on
-      syncCamPreview(p.id)
-      return { ok: true as const }
-    })
-  )
+  handle('live:camPreview', (id: unknown, on: unknown) => withProject(id, p => cameraPreview(p, on)))
   // Cameras on a Mac (src/shared/macCamera.ts): macOS's access state, asking for it, and System
   // Settings' Camera page. Every other computer answers mac: false and the panel works as before.
   handle('live:macCamera', async (action: unknown) => macCamera(action))
@@ -7184,31 +7310,8 @@ export function registerLive(handle: Handle): void {
   handle('live:camRecheck', (serial: unknown) => recheckPhone(serial))
   // sourceId (Computer Setup's Test recording): the camera picked there, before it is saved; only a
   // camera plugged in now (cameraAvailable), otherwise the saved pick.
-  handle('live:camTest', (projectId: unknown, seconds: unknown, sourceId?: unknown) =>
-    withProject(projectId, async (p) => {
-      if (lockOf(p.id)) return { ok: false as const, error: LOCKED_ERROR }
-      const s = studioOf(p.id)
-      const st = s.saved.settings
-      const asked = typeof sourceId === 'string' && sourceId.length <= 400 && cameraAvailable(sourceId) ? sourceId : null
-      // this project holds the cameras while it records (other projects' Live tabs switch off)
-      testProjectId = p.id
-      emitAll()
-      try {
-        return await recordTest({ sourceId: asked ?? camPickOf(s), settings: st.cam, seconds: typeof seconds === 'number' ? seconds : 10, micId: st.micId, mic: st.mic, pcMicName: testMicName(s) })
-      } finally {
-        if (testProjectId === p.id) testProjectId = null
-        emitAll()
-      }
-    })
-  )
-  handle('live:camControl', (projectId: unknown, patch: unknown) =>
-    withProject(projectId, (p) => {
-      if (lockOf(p.id)) return { ok: true as const } // switched off: never touches the camera in use
-      const r = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {}
-      controlCamera(camPickOf(studioOf(p.id)), { awb: r.awb, focus: r.focus })
-      return { ok: true as const }
-    })
-  )
+  handle('live:camTest', (id: unknown, seconds: unknown, sourceId?: unknown) => withProject(id, p => cameraTest(p, seconds, sourceId)))
+  handle('live:camControl', (id: unknown, patch: unknown) => withProject(id, p => cameraControl(p, patch)))
   handle('live:hotkey', (projectId: unknown, action: unknown, combo: unknown) => withProject(projectId, (p) => setHotkeyFor(p, action, combo)))
   // A text box in the window has the keyboard (or no longer): the camera and microphone keys wait.
   handle('live:typing', (on: unknown) => {
@@ -7311,4 +7414,208 @@ export function stopLive(): void {
   emitTimer = null
 }
 
-export { sceneOp, setLayout, showOp, testEncode, chatLogForChat, showOf }
+export {
+  sceneOp,
+  setLayout,
+  showOp,
+  testEncode,
+  chatLogForChat,
+  showOf,
+  setOptions,
+  setBanner,
+  chatOp,
+  saveDefaults,
+  resetDefaults,
+  setHotkeyFor,
+  setStagePreview,
+  importBanner,
+  aiUndo,
+  aiCancel,
+  pickLogo,
+  openPage,
+  lookForTool,
+  downloadTool,
+  signOut,
+  removeApiKey,
+  apiKeyGuide,
+  pickThumbnail,
+  takeBreak,
+  recover,
+  resetStripNow,
+  restoreStripNow,
+  musicOp,
+  musicCommand,
+  introOp,
+  linkAction,
+  recheckPhone,
+}
+
+// Codex uses the same one-at-a-time review card as the studio. A review is bound
+// to this broadcast and the saved input it describes, never the next broadcast.
+type ControlResult = { ok: true; words?: string; refused?: string[] } | { ok: false; error: string }
+export function reviewControl(
+  p: Project,
+  question: string,
+  detail: string[],
+  execute: () => Promise<ControlResult>,
+  image?: string,
+  stillValid: () => boolean = () => true,
+): Words {
+  const s = studioOf(p.id)
+  if (s.confirm) return { ok: false, error: 'Finish the current review in Evani Live first.' }
+  const current = liveHere(p)
+  const snapshot = () =>
+    JSON.stringify([
+      channelId,
+      { ...s.saved, banner: { ...s.saved.banner, gameStore: undefined } },
+      showOf(p.id),
+      introKept(),
+      introArmed,
+      current?.ytPoll?.id,
+    ])
+  const before = snapshot()
+  const until = Date.now() + 300000
+  const id = randomUUID()
+  ask(s, { kind: 'studioAction', id, question, detail, yes: 'Apply', no: 'Cancel', image }, async () => {
+    if (Date.now() > until || current !== liveHere(p) || snapshot() !== before || !stillValid()) {
+      note(s, 'The request expired or the studio changed. Ask Codex to prepare it again.')
+      return
+    }
+    const result = await execute()
+    note(s, result.ok ? [result.words || 'Applied.', ...(result.refused ?? [])].join(' ') : result.error)
+  })
+  setTimeout(() => {
+    if (s.confirm?.view.id !== id) return
+    s.confirm = null
+    note(s, 'The Codex request expired without a decision.')
+  }, 300000).unref()
+  return { ok: true, words: 'Awaiting your review in Evani Live. No change has been applied yet.' }
+}
+
+export function productionState(p: Project) {
+  const s = studioOf(p.id)
+  const { name, volume, armed, playing, startedAt } = introView()
+  return {
+    scenes: s.saved.scenes,
+    cameraPreview: camOn.has(p.id),
+    stage: stageOn.get(p.id) ?? null,
+    intro: { name, volume, armed, playing, startedAt },
+    playback: musicPlays.get(p.id) ?? { playing: false, track: null },
+    readiness: goLiveProblem(p, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout)),
+  }
+}
+
+// Match the studio's Review button when Codex prepares the broadcast. Scripts
+// already choose their own scenes, so they continue to call askGoLive directly.
+async function requestOpening(p: Project): Promise<LiveResult> {
+  const s = studioOf(p.id)
+  if (headless || live) return askGoLive(p)
+  if (s.confirm) return { ok: false, error: 'Finish the current review in Evani Live first.' }
+  const show = showOf(p.id)
+  const first = show.plans.find((plan) => plan.id === show.extras.planId)?.scene ?? s.saved.settings.startScene
+  if (first === 'intro') {
+    const r = await introOp({ kind: 'play' })
+    if (!r.ok) return r
+    refreshIntro()
+  } else if (first && first !== s.saved.sceneId) {
+    const r = await sceneOp(p, { op: 'pick', id: first })
+    if (!r.ok) return r
+  }
+  return askGoLive(p)
+}
+
+export function clearOffline(p: Project, what: 'clearSource' | 'clearThumbnail'): ControlResult {
+  const s = studioOf(p.id)
+  if (liveStreamOnAir() || s.confirm) return { ok: false, error: 'Clear a source or thumbnail offline before review.' }
+  if (what === 'clearSource') {
+    s.saved.sourceId = null
+    sceneOf(s.saved).share = null
+    syncCamPreview(p.id)
+  } else {
+    s.saved.meta.thumbnail = null
+    s.preview = null
+  }
+  save(s)
+  emit(p.id)
+  return { ok: true }
+}
+
+export function selectIntro(file: string | null): ControlResult {
+  if (introArmed || introPlaying(live)) return { ok: false, error: 'Stop the intro first.' }
+  if (file && !INTRO_TYPES.test(file)) return { ok: false, error: 'Choose an MP4, MOV, MKV, WebM or M4V video.' }
+  introServe()
+  introKept().file = file
+  introStamp++
+  introKeep()
+  refreshIntro()
+  return { ok: true }
+}
+export function refreshIntro() {
+  if (win && !win.isDestroyed()) win.webContents.send('live:introChanged')
+}
+export function cancelConnection() {
+  google.cancel()
+  return { ok: true as const }
+}
+export function studioWindow(page: string): ControlResult {
+  if (!win || win.isDestroyed()) return { ok: false, error: 'Open Evani Live first.' }
+  if (page === 'close') {
+    if (liveStreamOnAir() || ytBusy || aiWork.size || scriptRuns.size || [...studios.values()].some((s) => s.confirm))
+      return { ok: false, error: 'Finish the stream, pending review or active task before closing.' }
+    const currentWindow = win
+    setTimeout(() => {
+      if (!currentWindow.isDestroyed() && !liveStreamOnAir()) currentWindow.close()
+    }, 150)
+    return { ok: true, words: 'Requested window close.' }
+  }
+  if (!headless) {
+    if (page === 'minimize') {
+      win.minimize()
+      return { ok: true }
+    }
+    if (win.isMinimized()) win.restore()
+    if (page === 'maximize') win.maximize()
+    if (page === 'restore') win.unmaximize()
+    win.show()
+    win.focus()
+  }
+  win.webContents.send('live:navigate', page)
+  return { ok: true, words: 'Requested ' + page + ' in Evani Live.' }
+}
+
+// Draft creation waits for a separate live_reply call, so do not block
+// the MCP connection on that call. Only the owner can apply the preview.
+export function beginBannerDraft(
+  p: Project,
+  req: { request: string; changeOf?: string; copyOf?: string },
+): ControlResult {
+  if (aiWork.has(p.id) || studioOf(p.id).confirm)
+    return { ok: false, error: 'Finish the current draft or review first.' }
+  const s = studioOf(p.id)
+  void aiMake(p, req)
+    .then((res) => {
+      if (!res.ok) return note(s, res.error)
+      const d = res.draft
+      const reviewed = reviewControl(
+        p,
+        'Save and show “' + d.name + '”?',
+        [
+          d.summary,
+          ...d.warnings,
+          ...(d.refused ?? []),
+          ...(d.interactive ? ['Interactive banner. Chat posting requires a separate opt-in.'] : []),
+        ],
+        () => aiApprove(p, { draftId: d.draftId }),
+        d.preview,
+      )
+      if (!reviewed.ok) {
+        aiCancel(p, { draftId: d.draftId })
+        note(s, reviewed.error)
+      }
+    })
+    .catch((e) => note(s, errText(e)))
+  return {
+    ok: true,
+    words: 'Draft requested. Read live_requests and use live_reply. Review the rendered preview in Evani Live.',
+  }
+}

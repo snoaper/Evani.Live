@@ -28,7 +28,15 @@ In **Computer Setup**, download the streaming tool if prompted. You can rehearse
 - “Draft a plan for Friday at 7 pm and prepare a poll with three options.”
 - “Check the stream health and summarise the latest chat messages.”
 
-The plugin exposes 26 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Use **End stream** in the studio to stop broadcasting. Read the [studio guide](plugins/evani-live/README.md) for recording, banner drafts, permissions and storage.
+The plugin exposes 47 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Ask Codex to end the stream or use **End stream** in the studio, then confirm in the window. Read the [studio guide](plugins/evani-live/README.md) for controls, banner drafts, permissions and storage.
+
+## Control latency
+
+Codex talks to a local MCP server over standard input and output. The server reuses an authenticated Windows named pipe to the studio. Each request has its own reply ID, so a slow request can stay open while a faster control returns. The server never retries a dropped action automatically.
+
+Use `live_control` for several changes in one call. It validates the argument shapes first and returns a compact summary of the new settings. A runtime error or a studio review stops later steps. Earlier changes stay in effect. Use the dedicated tools for actions such as signing in, going live and posting chat messages.
+
+After building, run `npm run bench:controls` to measure the local MCP round trip. It opens a hidden test studio, warms it up and reports the median and tail latency over 100 samples per operation. Startup is measured separately. Results exclude model time, screen repaint, hardware response and viewer delay.
 
 ## Build from source
 
@@ -54,6 +62,7 @@ The integration suite starts the real MCP server and a hidden, muted studio with
 | Location | Purpose |
 | --- | --- |
 | [src/server.ts](src/server.ts) | Codex MCP server and project connection |
+| [src/main/studioControls.ts](src/main/studioControls.ts) | Production controls, scoped inspection and review requests |
 | [src/main](src/main) | Desktop host, stream engine, YouTube, camera, audio and banner services |
 | [src/renderer/src/components](src/renderer/src/components) | React studio, project setup and computer setup |
 | [src/shared](src/shared) | Data models, checks and scene geometry |

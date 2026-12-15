@@ -1,7 +1,7 @@
 {
   "name": "evani-live",
-  "version": "1.1.0",
-  "description": "Operate the Evani Live desktop studio from Codex. Prepare YouTube streams, switch scenes, draft shows and check your encoder locally.",
+  "version": "1.3.0",
+  "description": "Control the Evani Live studio from Codex, from computer setup and rehearsal through YouTube scheduling and live production.",
   "author": {
     "name": "Evani"
   },
@@ -10,16 +10,17 @@
   "interface": {
     "displayName": "Evani Live",
     "shortDescription": "Prepare and run YouTube Live streams on Windows.",
-    "longDescription": "Open the standalone Evani Live studio, compose scenes, mix audio, prepare banners and polls, and monitor stream health from Codex. Review the broadcast in the studio before going live.",
+    "longDescription": "Direct Evani Live from Codex. Switch scenes, mix audio and adjust overlays in one request. Choose devices, cue music, run scripts, schedule shows, manage polls and chat, and monitor stream health. Review public actions in the studio.",
     "developerName": "Evani",
     "category": "Productivity",
-    "brandColor": "#339cff",
+    "brandColor": "#252630",
     "capabilities": [
       "Read",
       "Write"
     ],
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png",
+    "logoDark": "./assets/icon.png",
     "defaultPrompt": [
       "Open Evani Live for this project.",
       "Set up a private test stream with the test picture and check my encoder.",

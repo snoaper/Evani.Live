@@ -19,7 +19,7 @@ import { z } from 'zod'
 import { tool, type StudioTool } from './tool'
 import { DECK_ACTION_IDS, DECK_ICON_NAMES, DECK_MAX_COLS, DECK_MAX_ROWS, DECK_STATE_KEYS, imageHash, type Deck, type DeckPressResult, type DeckState, type DeckSync } from '../shared/streamDeck'
 import { applyDeckEdit, checkImage, createDeckDispatch, createDeckStore, createReplayGuard, deckStateOf, deckText, imageMime, sameState, type DeckEdit, type DeckHandlers } from './streamDeckCore'
-import { liveDeckActions, liveDeckIn, liveDeckProject, onLiveDeckChange, setLiveDeckTools } from './liveStream'
+import { liveDeckActions, liveDeckIn, liveDeckProject, onLiveDeckChange, setLiveDeckTools, liveStreamOnAir, reviewControl, studioTools } from './liveStream'
 import { headless } from './store'
 import type { Project } from '../shared/types'
 
@@ -225,7 +225,25 @@ function lookOf(project: Project, l: z.infer<typeof lookShape> | undefined): { o
 
 export function deckTools(project: Project): StudioTool[] {
   return [
-    tool('live_deck_read', 'The owner’s local stream deck: its grid, each button (id, place, action, look) and the actions and icons a button can use.', {}, async () => text(deckText(store.get()))),
+    tool('live_deck_read', 'Read the deck and button IDs. Request structured data for live state, actions and revision.', { structured: z.boolean().optional() }, async ({structured}) => text(structured ? JSON.stringify({deck:store.get(), ...currentState()}) : deckText(store.get()))),
+    tool('live_deck_press', 'Run a saved local deck button by ID and revision from live_deck_read structured. Stream and public actions still require review.', {
+      id: z.string().min(1).max(40), revision: z.number().int().nonnegative()
+    }, async ({id, revision}) => {
+      const deck = store.get()
+      if (revision !== deck.revision) return text('The deck changed. Read it again.', true)
+      const button = deck.buttons.find(b => b.id === id)
+      if (!button || liveDeckProject()?.id !== project.id) return text('No such button in the active project.', true)
+      const {id: action, args = {}} = button.action
+      const handler = handlers[action]
+      if (!handler || action === 'workflow.run') return text('That action requires Evani.App.', true)
+      // A deck shortcut cannot bypass the script review or the broadcast prompts.
+      if (action === 'live.script.run') return studioTools(project).find(t => t.name === 'live_script')!.call({action:{op:'run', id:args.scriptId}})
+      const run = () => handler(args, {deviceId:'codex', button})
+      const changesLive = liveStreamOnAir() && !action.startsWith('live.stream.') && action !== 'live.mic.toggle'
+      const r = changesLive ? reviewControl(project, 'Use this button on air?', [action, JSON.stringify(args)], run,
+        undefined, () => store.get().revision === revision) : await run()
+      return r.ok ? text(r.words || 'Done.') : text(r.error, true)
+    }),
     tool(
       'live_deck_edit',
       `Change the owner’s local stream deck. op: grid (rows 1-${DECK_MAX_ROWS}, cols 1-${DECK_MAX_COLS}), add (a button: action and optional look, row and col; the first free cell when left out), edit (a button by id: any of row, col, action, look, states), remove (by id) or reset (the starting 2×3). action.id is one of: ${DECK_ACTION_IDS.join(', ')}; action.args as that action needs (live.poll.toggle: question and 2-4 options; live.scene.pick: sceneId; workflow.run: workflowId of a saved workflow). look: label (up to 24), a built-in icon, or picture (a file in the project), color, detail (a state key shown as a second line). states: looks chosen by the PC's state (key equals value), first match wins. Only these actions exist: never invent another.`,

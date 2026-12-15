@@ -386,7 +386,7 @@ export const EMPTY_STATS: LiveStats = { encoder: null, fps: 0, kbps: 0, dropped:
 // broadcast always wait for one; so do the AI's public steps while live (switching what is shared,
 // a new tagline on the stream, a chat post as the channel). Only the owner's click answers it.
 // endStream: the phone deck's or a script's End stream, shown on the PC as the same End stream confirm.
-export type LiveConfirmKind = 'goLive' | 'details' | 'thumbnail' | 'source' | 'tagline' | 'chat' | 'privacy' | 'endStream'
+export type LiveConfirmKind = 'goLive' | 'details' | 'thumbnail' | 'source' | 'tagline' | 'chat' | 'privacy' | 'endStream' | 'studioAction'
 
 export interface LiveConfirm {
   id: string

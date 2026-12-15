@@ -46,6 +46,7 @@ const goToProject = () => window.focus()
 import LiveStudio, { EditDetails, EndConfirm, ReviewModal, clockWords, type Act, type Busy, type LiveTab } from './LiveStudio'
 import { ComputerSetup, ProjectSetup } from './LiveSetup'
 import { introCall } from './LiveIntroVideo'
+import { musicEngine } from '../liveMusicEngine'
 import '../evaniDev.css'
 import '../live.css'
 import '../liveStudio.css'
@@ -103,6 +104,16 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
 
   // Both the chat tool and the readiness button lead to the same controls.
   const [locateGoogle, setLocateGoogle] = useState(false)
+  const [locateKey, setLocateKey] = useState(false)
+  useEffect(() => {
+    if (!locateKey || !view || tab !== 'computer') return
+    const panel = document.querySelector<HTMLDetailsElement>('[data-test="public-key-panel"]')
+    if (panel) {
+      panel.open = true
+      panel.scrollIntoView({block:'center'})
+      setLocateKey(false)
+    }
+  }, [locateKey, view, tab])
   useEffect(() => api.onGoogleSetup(() => {
     setTab('computer')
     setLocateGoogle(true)
@@ -120,7 +131,42 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
   const [ending, setEnding] = useState(false)
   const [details, setDetails] = useState(false)
   const [previewBreak, setPreviewBreak] = useState(false)
-  const [ask, setAsk] = useState<{ what: 'share' | 'mic'; n: number } | undefined>(undefined)
+  const [ask, setAsk] = useState<{ what: 'share' | 'mic' | 'camera' | 'mixer' | 'health' | 'chat' | 'studio' | 'fullPreview'; n: number } | undefined>(undefined)
+  const [projectPage, setProjectPage] = useState<{n:number; sub:'setup'|'planner'|'scripts'; sheet?:'branding'|'scenes'|'deck'|'intro'}>()
+  useEffect(() => {
+    musicEngine.attach(pid)
+    return api.onIntroChanged(() => { void introCall({kind:'get'}) })
+  }, [pid])
+  useEffect(() => api.onNavigate(page => {
+    if (page === 'help') { void startTour(); return }
+    if (['focus','minimize','maximize','restore'].includes(page)) return
+    if (page === 'apiKey') setLocateKey(true)
+    if (page === 'computer' || page === 'youtube' || page === 'apiKey') {
+      setTab('computer')
+      setLocateGoogle(page === 'youtube')
+      return
+    }
+    if (page === 'details') { setDetails(true); return }
+    if (page === 'project' || page === 'planner' || page === 'scripts' || page === 'branding' || page === 'scenes' || page === 'deck' || page === 'intro') {
+      setProjectPage(prev => ({n:(prev?.n ?? 0)+1, sub:page === 'planner' || page === 'scripts' ? page : 'setup',
+        sheet:page === 'branding' || page === 'scenes' || page === 'deck' || page === 'intro' ? page : undefined}))
+      setTab('project')
+      return
+    }
+    if (page === 'breakPreview' || page === 'endPreview') {
+      setTab('studio')
+      setPreviewBreak(page === 'breakPreview')
+      return
+    }
+    if (page === 'studio' || page === 'fullPreview' || page === 'share' || page === 'mic' || page === 'camera' || page === 'mixer' || page === 'health' || page === 'chat') {
+      setTab('studio')
+      setAsk(prev => ({what:page, n:(prev?.n ?? 0)+1}))
+    }
+  }), [])
+  useEffect(() => {
+    if (tab !== 'project') setProjectPage(undefined)
+    if (tab !== 'studio') setAsk(undefined)
+  }, [tab])
   const [narrow, setNarrow] = useState(false)
   // The sticky bar's own height, handed to the panel as --live-head-h (live.css scroll-padding-top / scroll-margin-top): on a
   // narrow panel the bar wraps to several rows, and a button focused or scrolled to must come out from under it, not
@@ -448,7 +494,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
               ask={ask}
             />
           ))}
-        {tab === 'project' && <ProjectSetup view={view} pid={pid} projectName={project.name} visible={visible} busy={busy} act={act} setTab={setTab} />}
+        {tab === 'project' && <ProjectSetup key={projectPage?.n} sub={projectPage?.sub} sheet={projectPage?.sheet} view={view} pid={pid} projectName={project.name} visible={visible} busy={busy} act={act} setTab={setTab} />}
         {tab === 'computer' && <ComputerSetup view={view} pid={pid} visible={visible && tab === 'computer'} busy={busy} act={act} savePower={null} />}
       </div>
 
@@ -478,7 +524,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
 export function ConfirmCard({ confirm, busy, onAnswer }: { confirm: LiveConfirm; busy: boolean; onAnswer: (yes: boolean) => void }) {
   return (
     <section className="live-confirm" role="alertdialog" aria-labelledby="live-confirm-q" data-test="live-confirm" data-kind={confirm.kind}>
-      {confirm.image && <img className="live-confirm-img" src={confirm.image} alt="The thumbnail" />}
+      {confirm.image && <img className="live-confirm-img" src={confirm.image} alt="Preview" />}
       <div className="live-confirm-body">
         <h3 id="live-confirm-q">{confirm.question}</h3>
         {confirm.detail.length > 0 && (
@@ -859,7 +905,7 @@ export function YouTubeConnect({ view, pid, busy, act }: { view: LiveView; pid: 
           </div>
         </details>
       )}
-      <details>
+      <details data-test="public-key-panel">
         <summary>Optional API key for public chat and viewer counts</summary>
         <YouTubeKey view={view} pid={pid} />
       </details>

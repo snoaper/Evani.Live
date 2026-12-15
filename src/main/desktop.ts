@@ -4,13 +4,14 @@ import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, studioTools, setLiveUi, stopLive, liveStreamOnAir } from './liveStream'
+import { registerLive, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
 import { ASSET_SCHEME } from '../shared/viewer'
 import { redactSecrets } from './secretRedact'
 import { onRequests } from './requests'
+import { createLineFrames } from './lineFramesCore'
 
 const plugin = path.resolve(__dirname, '..')
 fs.mkdirSync(userData, { recursive: true })
@@ -43,7 +44,7 @@ async function start() {
   await app.whenReady()
   const project = selectProject(process.env.EVANI_LIVE_PROJECT || userData)
   initStreamDeck({ send, paired: () => false })
-  const tools = studioTools(project)
+  const tools = new Map(studioTools(project).map((t) => [t.name, t]))
   locked = app.requestSingleInstanceLock()
   if (!locked) {
     app.quit()
@@ -125,7 +126,6 @@ async function start() {
   await win.loadFile(path.join(__dirname, 'index.html'))
   if (!headless) win.show()
   const execute = async (msg: any) => {
-    if (msg.token !== address.token) return errorResult('Invalid studio connection.')
     if (msg.name === 'live_open') {
       if (msg.folder !== project.path)
         return errorResult(
@@ -136,44 +136,65 @@ async function start() {
         win.show()
         win.focus()
       }
-      return { content: [{ type: 'text', text: 'Evani Live opened for ' + project.path + '. No broadcast started.' }] }
+      return {
+        pipeVersion: 2,
+        content: [{ type: 'text', text: 'Evani Live opened for ' + project.path + '. No broadcast started.' }],
+      }
     }
     if (headless && msg.name === 'test_close') {
       setTimeout(() => app.quit(), 100)
       return { ok: true }
     }
-    const selected = tools.find((t) => t.name === msg.name)
+    const selected = tools.get(msg.name)
     if (!selected) return errorResult('Unknown studio tool.')
     try {
       const result = await selected.call(msg.args)
       return { ...result, content: result.content.map((c: any) => ({ ...c, text: redactSecrets(c.text) })) }
     } catch (e) {
       return errorResult(redactSecrets(e instanceof Error ? e.message : 'Studio request failed.'))
+    } finally {
+      expediteControlUpdate()
     }
   }
   listener = net.createServer((socket) => {
-    socket.setEncoding('utf8')
     socket.setTimeout(90000, () => socket.destroy())
     socket.on('error', () => socket.destroy())
-    let line = ''
-    const receive = (chunk: string) => {
-      line += chunk
-      if (line.length > 300000) {
-        socket.destroy()
-        return
-      }
-      if (!line.includes('\n')) return
-      socket.off('data', receive)
-      try {
-        const msg = JSON.parse(line)
-        void execute(msg)
-          .then((r) => socket.end(JSON.stringify(r) + '\n'))
-          .catch(() => socket.destroy())
-      } catch {
-        socket.destroy()
-      }
+    let active = 0
+    let last = 0
+    let single = false
+    const discard = () => {
+      socket.destroy()
     }
-    socket.on('data', receive)
+    const frames = createLineFrames(
+      300000,
+      (line) => {
+        if (single || socket.destroyed) return
+        try {
+          const msg = JSON.parse(line)
+          const id = msg.requestId
+          if (id === undefined && last === 0)
+            single = true // legacy clients and initial attach
+          else if (!Number.isSafeInteger(id) || id <= last || active >= 32) return discard()
+          if (msg.token !== address.token) return discard()
+          last = id
+          active++
+          void execute(msg)
+            .then((result) => {
+              if (socket.destroyed) return
+              if (single) socket.end(JSON.stringify(result) + '\n')
+              else socket.write(JSON.stringify({ id, result }) + '\n')
+            })
+            .catch(discard)
+            .finally(() => {
+              active--
+            })
+        } catch {
+          discard()
+        }
+      },
+      discard,
+    )
+    socket.on('data', frames.feed)
   })
   listener.listen(pipePrefix + address.id, () => {
     const tmp = endpoint + '.' + address.id

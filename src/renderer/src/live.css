@@ -141,6 +141,15 @@
   border-radius: 8px;
   background: rgba(var(--accent-rgb), 0.08);
 }
+.live-confirm[data-kind="studioAction"] {
+  max-height: 48vh;
+  overflow: auto;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+.live-confirm[data-kind="studioAction"] .live-confirm-img {
+  object-fit: contain;
+}
 .live-confirm-img {
   flex: none;
   align-self: flex-start; /* keep 16:9, not stretched to the card's height */

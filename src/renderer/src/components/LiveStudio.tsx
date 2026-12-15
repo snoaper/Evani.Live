@@ -167,7 +167,7 @@ export interface StudioProps {
   onEnd: () => void
   setTab: (t: LiveTab) => void
   onEditDetails: () => void
-  ask?: { what: 'share' | 'mic'; n: number } // a fix elsewhere (the review's checks) opens a picker here
+  ask?: { what: 'share' | 'mic' | 'camera' | 'mixer' | 'health' | 'chat' | 'studio' | 'fullPreview'; n: number }
 }
 
 export default function LiveStudio(p: StudioProps) {
@@ -198,7 +198,12 @@ export default function LiveStudio(p: StudioProps) {
   const sc = view.scene
   const layout = sc?.layout
   useEffect(() => {
-    if (p.ask) setPop(p.ask.what)
+    if (!p.ask) return
+    const page = p.ask.what
+    setFull(page === 'fullPreview')
+    setDrawer(narrow && (page === 'chat' || page === 'health'))
+    if (page === 'chat' || page === 'health') setSide(page)
+    setPop(page === 'chat' || page === 'health' || page === 'studio' || page === 'fullPreview' ? null : page)
   }, [p.ask?.n]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // the three standard scenes are made once, from the layout on show (the owner's own scenes stay)
