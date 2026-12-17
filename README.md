@@ -86,3 +86,9 @@ codex plugin marketplace remove evani-live-local
 ## License
 
 Snoaper publishes the original Evani Live code under the [MIT License](LICENSE). This release covers the standalone plugin. The parent Evani.App project has its own license. Third-party components retain their [licenses and attributions](plugins/evani-live/THIRD_PARTY_NOTICES.md).
+
+## Project governance
+
+[Chris Pearson (@snoaper)](https://github.com/snoaper) is the sole maintainer of this official repository. He sets the project's direction, decides which contributions to merge, appoints maintainers and publishes official releases.
+
+Community contributions are welcome. You can fork this project, maintain your own version and share it under the [MIT License](LICENSE). Independent forks are unofficial unless Chris explicitly endorses them.
