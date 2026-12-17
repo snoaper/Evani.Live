@@ -188,6 +188,8 @@ import { tool, type StudioTool } from './tool'
 import { requestThumbnail } from './requests'
 import { extraTools } from './extraTools'
 import { controlTools } from './studioControls'
+import { isRoomSource, roomSource } from '../shared/liveRoom'
+import { beginRoomAudio, pauseRoomProgram, roomPresenter, roomProgramReady, startRoomCapture, stopRoomProgram } from './liveRoomFeed'
 import { quickControl } from './quickControl'
 import { cameraAvailable, cameraCapture, cameraCaptureDiagnostics, cameraSettingsChanged, cameraTitle, cameraView, controlCamera, initPhoneCam, pcMicNames, phoneMicChoices, previewCamera, recheckPhone, recordTest, refreshCamera, rescanWebcams, startPhoneMic, stopPhoneCam, watchCameras } from './phoneCam'
 import { cameraHolderOf, cameraLockOf, createStaleGuard, lockedNoteOf, type CameraLock, type StaleGuard } from './camFeedCore'
@@ -2201,6 +2203,12 @@ async function startCapture(l: Live, sourceId: string): Promise<void> {
     return startCameraCapture(l, sourceId)
   }
   const video = l.video
+  if (cap.kind === 'room') {
+    l.capture = track(startRoomCapture(sourceId, ffmpegPath, video.in, video.width, video.height, l.fps, (reason) => {
+      if (!l.ended) sourceLost(l, 'screen', reason)
+    }))
+    return
+  }
   // the layout's place and tilt for this source (none: the picture fills the frame, as always)
   if (l.layout) l.layer = captureLayerOf(livePixels(l, l.layout), l.layout, sourceId, !!l.screen)
   const layer = l.layer
@@ -2396,6 +2404,7 @@ async function takeBreak(project: Project, on: unknown): Promise<LiveResult> {
   if (on === true) {
     if (breaks.has(project.id)) return { ok: true }
     breaks.add(project.id)
+    if (isRoomSource(l.sourceId)) pauseRoomProgram()
     const old = l.capture
     l.capture = null // its exit is ours, not a lost source
     const camStop = l.camStop
@@ -2425,7 +2434,7 @@ async function recover(project: Project, raw: unknown): Promise<LiveResult> {
     const id = l.sourceId
     if (!id) return { ok: false, error: 'Pick something to share.' }
     await refreshSources().catch(() => undefined)
-    const there = isCameraSourceId(id) ? cameraAvailable(id) : isLinkSourceId(id) ? linkHasSource(id) : id === TEST_SOURCE.id || sources.some((x) => x.id === id)
+    const there = isRoomSource(id) ? !roomProgramReady(id) : isCameraSourceId(id) ? cameraAvailable(id) : isLinkSourceId(id) ? linkHasSource(id) : id === TEST_SOURCE.id || sources.some((x) => x.id === id)
     if (!there) return { ok: false, error: `${l.lost.what === 'camera' ? 'The camera still isn’t there' : l.lost.what === 'network' ? 'The other PC still isn’t sending' : 'It’s still closed'}. Pick something else to share, or show the last picture.` }
     await switchSource(l, id)
     return { ok: true }
@@ -2598,6 +2607,7 @@ function goLiveProblem(project: Project, sourceId: string | null): string | null
   if (!y.signedIn) return 'Sign in to YouTube first (Go live › Get ready).'
   if (ytExpired) return 'The YouTube sign-in has run out. Press Sign in again (Go live › Get ready), then Go live.'
   if (!sourceId || !captureOf(sourceId)) return 'Pick a screen or window to share, or a camera, first.'
+  if (isRoomSource(sourceId)) return roomProgramReady(sourceId)
   if (isCameraSourceId(sourceId)) {
     if (!cameraAvailable(sourceId)) return 'The picked camera isn’t plugged in. Plug it in, or pick something else to share.'
   } else if (isLinkSourceId(sourceId)) {
@@ -2634,6 +2644,43 @@ async function askGoLive(project: Project): Promise<LiveResult> {
   return { ok: true }
 }
 
+export async function askGroupGoLive(project: Project, roomId: string, preview?: unknown): Promise<LiveResult> {
+  const sourceId = roomSource(roomId)
+  const problem = goLiveProblem(project, sourceId)
+  if (problem) return { ok: false, error: problem }
+  const s = studioOf(project.id)
+  if (s.confirm) return { ok: false, error: 'Finish the existing review first.' }
+  const settings = { ...withStreamDevices(project.id, effectiveQuality(s.saved.settings, sourceId)), desktopAudio: false, mic: false }
+  let thumbnail: Uint8Array | null = null
+  if (s.saved.meta.thumbnail) {
+    try { thumbnail = readPicture(s.saved.meta.thumbnail) } catch (e) { note(s, errText(e)) }
+  }
+  const plan = goLivePlan({ settings, meta: s.saved.meta, sourceId }, thumbnail)
+  if (!plan) return { ok: false, error: 'Could not prepare the group picture.' }
+  const presenter = roomPresenter(sourceId)
+  if (!presenter) return { ok: false, error: 'The shared screen is unavailable.' }
+  const q = goLivePlanQuestion({ id: randomUUID(), plan, source: `Group studio · ${presenter.name}’s screen`, channel })
+  q.groupPresenter = presenter.name
+  q.group = true
+  q.detail = q.detail.map((row) => row.startsWith('Sound:') ? 'Sound: microphones from the group studio' : row)
+  if (typeof preview === 'string' && preview.length < 330000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(preview)) q.image = preview
+  ask(s, q, async () => {
+    if (roomPresenter(sourceId)?.id !== presenter.id) {
+      note(s, 'The presenter changed. Review the group stream again before going live.')
+      return
+    }
+    await goLiveNow(project, plan)
+  })
+  return { ok: true }
+}
+
+export function groupConnectionLost(roomId: string): void {
+  const active = live
+  if (active?.sourceId === roomSource(roomId) && !active.ended) {
+    void endLive(active, 'The group studio lost its connection to the room service.')
+  }
+}
+
 async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
   const s = studioOf(project.id)
   const problem = goLiveProblem(project, plan.sourceId)
@@ -2643,6 +2690,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
     return
   }
   const { settings, meta, sourceId } = plan
+  const groupProgram = isRoomSource(sourceId)
   log(`go live (${project.id}): ${sourceId ?? 'nothing'} ${settings.height}p${settings.fps} ${settings.kbps} kb/s, ${settings.privacy}, ${settings.latency}; layout ${JSON.stringify(plan.layout ?? null)}`)
   const { width, height } = canvasSize(settings.height)
   const group = newGroup()
@@ -2724,6 +2772,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
   let ingestUrl = ''
   let video: VideoRelayInfo | null = null
   let desktop: AudioStart = null
+  let groupSound: AudioStart = null
   let mic: AudioStart = null
   try {
     // A Stop (endLive) can land during any of these waits: runGoLive then starts nothing more,
@@ -2791,6 +2840,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         l.helper = helper
         raise(l, helper.proc.pid)
         await helper.rpc.ready
+        if (groupProgram) return
         // The panels' strip (on by default): the screen keeps its size and only its 16:9 part is
         // streamed. With it off, the old "Screen size while live" switch applies instead.
         if (stripWanted(settings)) {
@@ -2809,6 +2859,12 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         await startLayoutRelays(l, s, helper, group)
       },
       audio: async () => {
+        if (groupProgram) {
+          groupSound = await beginRoomAudio()
+          if (l.ended) stopRoomProgram()
+          writeTagline(l.taglineFile, settings.showTagline ? meta.tagline : '')
+          return
+        }
         const helper = l.helper as Helper
         // Both of this PC's sounds always get a pipe; one that is off carries silence and keeps its
         // device closed until it is ticked while live (liveSoundCore.ts).
@@ -2866,7 +2922,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         startCameraGuard(l)
         startSoundWatch(l)
       },
-      encoder: () => startEncoder(l, { settings, video: video as VideoRelayInfo, desktop, mic, output: ingestUrl }),
+      encoder: () => startEncoder(l, { settings, video: video as VideoRelayInfo, desktop, mic, source: groupSound, output: ingestUrl }),
       protect: () => {
         protectOn(l)
         l.poll = setTimeout(() => void pollYouTube(l), YT_START_POLL_MS)
@@ -2908,7 +2964,7 @@ function startEncoder(l: Live, o: { settings: Readonly<LiveSettings>; video: Vid
     }
   })
   l.keeper = keeper
-  introStartOn(l)
+  if (!isRoomSource(l.sourceId)) introStartOn(l)
   keeper.begin()
   zoomSync(l)
 }
@@ -3740,6 +3796,7 @@ async function pollYouTube(l: Live): Promise<void> {
 async function endLive(l: Live, error: string | null, words?: string): Promise<void> {
   if (l.ended) return
   l.ended = true
+  if (isRoomSource(l.sourceId)) stopRoomProgram()
   l.keeper?.dispose()
   const uptimeS = l.sendingSince !== null ? Math.round((Date.now() - l.sendingSince) / 1000) : 0
   l.phase = 'stopping'
@@ -4254,6 +4311,7 @@ function stageFeedWant(): StageFeedWant | null {
   if (!id || !ffmpegPath || toolView.state !== 'ready') return null
   const sourceId = studioOf(id).saved.sourceId
   const cap = captureOf(sourceId)
+  if (cap?.kind === 'room') return null
   if (cap?.kind === 'link') return linkStageWant(cap.id, stageFeedSize(16 / 9, stageOn.get(id)?.big === true), live && !live.ended ? STAGE_FPS_LIVE : STAGE_FPS_IDLE, linkSharpOn())
   if (!cap || cap.kind === 'camera' || (cap.kind !== 'test' && process.platform !== 'win32')) return null
   // Only what is in the current list (screens and windows get new numbers after a restart): before
@@ -4534,6 +4592,7 @@ async function frameThumbnail(project: Project, withTagline: boolean): Promise<{
   const s = studioOf(project.id)
   if (!ffmpegPath || toolView.state !== 'ready') return { ok: false, error: 'The streaming tool isn’t ready yet.' }
   const cap = captureOf(s.saved.sourceId)
+  if (cap?.kind === 'room') return { ok: false, error: 'Use the group studio preview for this thumbnail.' }
   if (!cap) return { ok: false, error: 'Pick what to share first.' }
   if (cap.kind === 'camera') return { ok: false, error: 'A thumbnail can’t be taken from a camera yet: pick a picture, or share a screen for a moment.' }
   if (cap.kind === 'link') return { ok: false, error: 'A thumbnail can’t be taken from another PC’s screen yet: pick a picture, or share a screen on this PC for a moment.' }
@@ -4986,6 +5045,7 @@ function gameViewOf(project: Project, s: Studio, t: BannerTemplate | null): Live
 
 // At go-live: the camera spot's and the banner's relays (the same clock as the picture's).
 async function startLayoutRelays(l: Live, s: Studio, helper: Helper, group: string): Promise<void> {
+  if (isRoomSource(l.sourceId)) return
   const layout = l.layout
   if (!layout || l.ended) return
   const px = livePixels(l, layout)
@@ -5247,6 +5307,7 @@ const sameSize = (a: Rect, b: Rect) => a.w === b.w && a.h === b.h
 // `main`: what the picture is now (a screen or window, or with nothing shared the camera); it is
 // switched first, so the camera spot and the banner stay on with the new picture.
 async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main?: string | null): Promise<string[]> {
+  if (isRoomSource(l.sourceId)) return []
   const s = studioOf(project.id)
   const later: string[] = []
   const send = (cmd: string) => {
@@ -7081,7 +7142,7 @@ export function liveView(rawProjectId: unknown): LiveView {
     tool: toolView,
     youtube: { hasClient: y.hasClient, signedIn: y.signedIn, expired: y.signedIn && ytExpired, channel, busy: ytBusy, connectionState: youtubeConnectionState, note: ytNote, apiKey: y.apiKey, keyBusy, keyStatus: apiKeyStatusWords(!!y.apiKey, y.signedIn) },
     sources: sources.map((x) => (thumbs[x.id] ? { ...x, thumb: thumbs[x.id] } : x)),
-    sourceId: s?.saved.sourceId ?? null,
+    sourceId: l && isRoomSource(l.sourceId) ? l.sourceId : s?.saved.sourceId ?? null,
     mics: [...mics, ...phoneMicChoices()],
     settings,
     meta,
@@ -7401,6 +7462,7 @@ export function setLiveUi(window: BrowserWindow): void {
 // The app quitting: the stream and every child process this tab started end (by PID), protection
 // goes off (jobFreeze resumes a paused clip at quit too), the AI sessions close.
 export function stopLive(): void {
+  stopRoomProgram()
   google.cancel()
   const l = live
   // the chat log first: written whole before anything else here can fail or the process ends

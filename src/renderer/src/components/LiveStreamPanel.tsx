@@ -44,6 +44,7 @@ import { isLiveStep } from '../../../shared/liveGoLive'
 import { isTypingTarget } from '../../../shared/liveDevices'
 const goToProject = () => window.focus()
 import LiveStudio, { EditDetails, EndConfirm, ReviewModal, clockWords, type Act, type Busy, type LiveTab } from './LiveStudio'
+import LiveGroup from './LiveGroup'
 import { ComputerSetup, ProjectSetup } from './LiveSetup'
 import { introCall } from './LiveIntroVideo'
 import { musicEngine } from '../liveMusicEngine'
@@ -84,7 +85,8 @@ let lastTab: LiveTab = 'studio' // the tab on show stays on show as projects are
 const TABS: { id: LiveTab; label: string; icon: string }[] = [
   { id: 'studio', label: 'Live Studio', icon: '((•))' },
   { id: 'project', label: 'Project Setup', icon: '⚙' },
-  { id: 'computer', label: 'Computer Setup', icon: '🖥' }
+  { id: 'computer', label: 'Computer Setup', icon: '🖥' },
+  { id: 'group', label: 'Group Studio', icon: '◉' }
 ]
 
 export default function LiveStreamPanel({ project, visible }: { project: Project; visible: boolean }) {
@@ -412,7 +414,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
             <span className="live-v3-end-sq" aria-hidden="true" />
             End stream
           </button>
-        ) : (
+        ) : tab !== 'group' && (
           <button type="button" className="primary live-v3-go" disabled={!!locked || busy.review} onClick={() => openReview()} data-test="live-head-go" data-tour="live-go">
             <span aria-hidden="true">▶</span> Review &amp; go live
           </button>
@@ -496,6 +498,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
           ))}
         {tab === 'project' && <ProjectSetup key={projectPage?.n} sub={projectPage?.sub} sheet={projectPage?.sheet} view={view} pid={pid} projectName={project.name} visible={visible} busy={busy} act={act} setTab={setTab} />}
         {tab === 'computer' && <ComputerSetup view={view} pid={pid} visible={visible && tab === 'computer'} busy={busy} act={act} savePower={null} />}
+        <LiveGroup visible={tab === 'group'} onAir={streaming || phase === 'stopping'} act={act} />
       </div>
 
       {reviewOpen && <ReviewModal view={view} pid={pid} act={act} busy={busy} onClose={() => setReview(false)} onFix={onFix} startScene={startScene} />}

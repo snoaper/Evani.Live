@@ -41,7 +41,7 @@ const opts = {
 }
 await build({
   ...opts,
-  entryPoints: { desktop: 'src/main/desktop.ts', server: 'src/server.ts', preload: 'src/preload.ts' },
+  entryPoints: { desktop: 'src/main/desktop.ts', server: 'src/server.ts', preload: 'src/preload.ts', roomService: 'src/roomService.ts' },
   platform: 'node',
   external: ['electron', 'bufferutil', 'utf-8-validate'],
   format: 'cjs',

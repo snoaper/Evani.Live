@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate } from './liveStream'
+import { registerLive, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -12,6 +12,11 @@ import { ASSET_SCHEME } from '../shared/viewer'
 import { redactSecrets } from './secretRedact'
 import { onRequests } from './requests'
 import { createLineFrames } from './lineFramesCore'
+import { createRoomClient } from './liveRoomClient'
+import { createRoomFiles } from './liveRoomFiles'
+import { connectRoomProgram, updateRoomProgram, writeRoomProgram } from './liveRoomFeed'
+import { roomId, type RoomPermission } from '../shared/liveRoom'
+import { startRoomServer } from './liveRoomServer'
 
 const plugin = path.resolve(__dirname, '..')
 fs.mkdirSync(userData, { recursive: true })
@@ -52,9 +57,6 @@ async function start() {
   }
   registerMedia()
   registerPlanThumbnails(project)
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, done) =>
-    done(permission === 'clipboard-sanitized-write'),
-  )
   win = new BrowserWindow({
     title: 'Evani Live',
     icon: path.join(plugin, 'assets/icon.png'),
@@ -116,6 +118,132 @@ async function start() {
   )
   registerLive(handle)
   registerStreamDeck(handle)
+  let room: ReturnType<typeof createRoomClient>
+  let activeGroup: string | null = null
+  const files = createRoomFiles(win, () => room.state())
+  room = createRoomClient(
+    userData,
+    (event) => send('room:event', event),
+    (state) => {
+      updateRoomProgram(state)
+      if (activeGroup && activeGroup !== state?.room?.id) groupConnectionLost(activeGroup)
+      activeGroup = state?.room?.id ?? null
+      files.prune()
+    },
+    {
+      seal: (text) => safeStorage.encryptString(text).toString('base64'),
+      open: (text) => safeStorage.decryptString(Buffer.from(text, 'base64')),
+    },
+  )
+  connectRoomProgram((event) => send('room:event', event), (id, on) => {
+    const state = room.state()
+    if (state?.room?.id === id && state.room.owner === state.profile.id) {
+      try { room.command({ type: 'broadcasting', room: id, on }) } catch { /* The service disconnected. */ }
+    }
+  })
+  const mayUse = (kind: RoomPermission) => {
+    const state = room.state()
+    return !!state?.room?.members.find((m) => m.id === state.profile.id)?.permissions[kind]
+  }
+  const grants = { camera: 0, microphone: 0 }
+  const fromStudio = (url: string) => url === win.webContents.getURL() && url.startsWith('file:')
+  const allowMedia = (types: readonly string[]) => types.length > 0 && types.every((track) => {
+    const kind = track === 'video' ? 'camera' : track === 'audio' ? 'microphone' : null
+    return !!kind && mayUse(kind) && grants[kind] > Date.now()
+  })
+  session.defaultSession.setPermissionRequestHandler((contents, permission, done, details) => {
+    const valid = contents === win.webContents && details.isMainFrame && fromStudio(details.requestingUrl)
+    done(valid && (permission === 'clipboard-sanitized-write' ||
+      permission === 'media' && 'mediaTypes' in details && allowMedia(details.mediaTypes ?? []) ||
+      permission === 'display-capture' && mayUse('screen')))
+  })
+  session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) => {
+    const valid = contents === win.webContents && details.isMainFrame && (!details.requestingUrl || fromStudio(details.requestingUrl))
+    return valid && (permission === 'clipboard-sanitized-write' ||
+      permission === 'media' && allowMedia([String(details.mediaType)]) ||
+      permission === 'display-capture' && mayUse('screen'))
+  })
+  let selectedDisplay: { source: DesktopCapturerSource; expires: number } | null = null
+  session.defaultSession.setDisplayMediaRequestHandler((request, respond) => {
+    const selected = selectedDisplay
+    selectedDisplay = null
+    if (headless || request.frame !== win.webContents.mainFrame || !request.videoRequested || request.audioRequested ||
+      !mayUse('screen') || !selected || selected.expires < Date.now()) return respond({})
+    respond({ video: selected.source })
+  })
+  const captureChoices = () => desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+  let localService: ReturnType<typeof startRoomServer> | null = null
+  let localServiceUrl = ''
+  let startingLocal: Promise<{ url: string }> | null = null
+  handle('room:localService', () => {
+    if (localService) return { url: localServiceUrl }
+    if (startingLocal) return startingLocal
+    startingLocal = new Promise<{ url: string }>((resolve, reject) => {
+      const service = startRoomServer({ host: '127.0.0.1', port: headless ? 0 : 7926, file: path.join(userData, 'local-room-friends.json') })
+      service.server.once('error', (err) => {
+        localService = null
+        reject(Error('Could not start the local room service. ' + err.message))
+      })
+      service.server.once('listening', () => {
+        const address = service.server.address()
+        if (!address || typeof address === 'string') return reject(Error('Room service address unavailable.'))
+        localServiceUrl = 'ws://127.0.0.1:' + address.port
+        localService = service
+        resolve({ url: localServiceUrl })
+      })
+    }).finally(() => { startingLocal = null })
+    return startingLocal
+  })
+  const hostedRoom = !headless && process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, 'EvaniLive', 'GroupRoomService')
+    : null
+  const hostingHere = () => !!hostedRoom &&
+    fs.existsSync(path.join(hostedRoom, 'service.url')) && fs.existsSync(path.join(hostedRoom, 'access.code'))
+  handle('room:settings', () => ({ ...room.settings(), hostingHere: hostingHere() }))
+  handle('room:state', () => room.state())
+  handle('room:connect', (data) => room.connect(data))
+  handle('room:connectHosted', (name: unknown) => {
+    if (!hostedRoom || !hostingHere()) throw Error('A shared room service is not configured on this PC.')
+    const url = fs.readFileSync(path.join(hostedRoom, 'service.url'), 'utf8').trim()
+    if (!url.startsWith('wss://') || url.includes('#')) throw Error('Check the hosted room service address.')
+    const access = fs.readFileSync(path.join(hostedRoom, 'access.code'), 'utf8').trim()
+    room.connect({ url: url + '#' + access, name })
+    return { url }
+  })
+  handle('room:disconnect', () => room.disconnect())
+  handle('room:copyLink', () => {
+    const link = room.link()
+    if (!link.startsWith('wss://')) throw Error('Connect to a shared room service first.')
+    clipboard.writeText(link)
+  })
+  handle('room:command', (command) => room.command(command))
+  handle('room:allowMedia', (kind: unknown) => {
+    if (kind !== 'camera' && kind !== 'microphone' || !mayUse(kind)) throw Error('This device is disabled for this room.')
+    grants[kind] = Date.now() + 10_000
+    return { ok: true }
+  })
+  handle('room:screens', async () => {
+    if (!mayUse('screen')) throw Error('Screen sharing is disabled for this room.')
+    return (await captureChoices()).filter((source) => source.name !== win.getTitle()).map(({ id, name }) => ({ id, name }))
+  })
+  handle('room:chooseDisplay', async (id) => {
+    if (!mayUse('screen') || typeof id !== 'string') throw Error('Screen sharing is disabled for this room.')
+    const source = (await captureChoices()).find((item) => item.id === id && item.name !== win.getTitle())
+    if (!source) throw Error('This screen or window is no longer available.')
+    selectedDisplay = { source, expires: Date.now() + 10_000 }
+    return { ok: true }
+  })
+  handle('room:goLive', (id, preview) => askGroupGoLive(project, roomId.parse(id), preview))
+  handle('room:fileAccept', files.accept)
+  handle('room:fileChunk', files.chunk)
+  handle('room:fileFinish', files.finish)
+  handle('room:fileCancel', files.cancel)
+  ipcMain.on('room:program', (event, kind, data) => {
+    if (!win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame)
+      writeRoomProgram(kind, data)
+  })
+  win.webContents.on('render-process-gone', () => { if (activeGroup) groupConnectionLost(activeGroup) })
+  app.on('before-quit', () => { files.close(); room.disconnect(); localService?.close() })
   setLiveUi(win)
   onRequests((n) => send('studio:requests', n))
   if (headless) {

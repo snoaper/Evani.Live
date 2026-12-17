@@ -33,7 +33,7 @@ function call(method, params) {
 }
 try {
   await call('initialize', {
-    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.3.1' },
+    clientInfo: { name: 'evani_live_check', title: 'Evani Live installation check', version: '1.4.1' },
     capabilities: { experimentalApi: true },
   })
   host.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n')

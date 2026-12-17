@@ -30,6 +30,10 @@ In **Computer Setup**, download the streaming tool if prompted. You can rehearse
 
 The plugin exposes 47 tools over MCP. Each chat connects to a specific project. The studio stays open if the chat disconnects. Ask Codex to end the stream or use **End stream** in the studio, then confirm in the window. Read the [studio guide](plugins/evani-live/README.md) for controls, banner drafts, permissions and storage.
 
+## Stream with friends
+
+Open **Group Studio** to bring up to four people into one YouTube broadcast with four cameras and one shared screen. The owner selects the screen and controls guest permissions. Group members can also offer files directly to each other. [Set up Group Studio](plugins/evani-live/README.md#stream-together).
+
 ## Control latency
 
 Codex talks to a local MCP server over standard input and output. The server reuses an authenticated Windows named pipe to the studio. Each request has its own reply ID, so a slow request can stay open while a faster control returns. The server never retries a dropped action automatically.

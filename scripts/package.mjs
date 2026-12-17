@@ -25,6 +25,7 @@ const files = [
     'dist/desktop.cjs',
     'dist/index.html',
     'dist/linkLane.cjs',
+    'dist/roomService.cjs',
     'dist/live-music-tap.js',
     'dist/preload.cjs',
     'dist/server.cjs',

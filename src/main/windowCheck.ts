@@ -61,6 +61,35 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
       }
     }
   }
+  const group = await js(`(async () => {
+    const wait = () => new Promise(resolve => setTimeout(resolve, 70))
+    const until = async check => {
+      for (let i=0; i<35; i++) {
+        if (check()) return true
+        await wait()
+      }
+      return false
+    }
+    document.querySelector('[data-test=live-tab-group]')?.click()
+    if (!await until(() => document.querySelector('[data-test=live-group]')?.checkVisibility())) return 'opening the Group Studio tab'
+    const panel = document.querySelector('[data-test=live-group]')
+    const name=panel.querySelector('input')
+    if (!name || !panel.textContent.includes('Start local rehearsal')) return 'finding the Connect form'
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Group test')
+    name.dispatchEvent(new Event('input',{bubbles:true}))
+    const button = text => [...panel.querySelectorAll('button')].find(el => el.textContent === text)
+    if (!await until(() => button('Start local rehearsal')?.disabled === false)) return 'enabling local rehearsal'
+    button('Start local rehearsal').click()
+    if (!await until(() => button('Create room'))) return 'connecting to local rehearsal'
+    button('Create room').click()
+    if (!await until(() => panel.querySelector('canvas')?.checkVisibility())) return 'creating the room preview'
+    if (panel.querySelector('.live-group-count')?.textContent !== '1 / 4') return 'checking room size'
+    button('Leave room').click()
+    if (!await until(() => button('Create room'))) return 'leaving the room'
+    button('Disconnect').click()
+    return ''
+  })()`)
+  if (group) fs.appendFileSync(path.join(dir, 'ui-errors.txt'), 'Group studio failed while ' + group + '.\n')
   // Exercise the same navigation messages as live_window, including changing
   // pages within a single tab. There is no generic DOM control exposed to MCP.
   for (const [page, target] of [

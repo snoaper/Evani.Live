@@ -16,6 +16,7 @@
 // Our own code.
 
 import { cleanPartLocks } from '../shared/liveParts'
+import { isRoomSource } from '../shared/liveRoom'
 import { DEFAULT_OWN, cleanOwnNumbers, cleanSlotChoices } from '../shared/liveNumbers'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -112,9 +113,10 @@ export const LIVE_FONTS = { mono: 'C:/Windows/Fonts/consola.ttf', text: 'C:/Wind
 
 // A camera (a phone over USB or a webcam: src/main/phoneCam.ts) is shared through its own capture.
 // An Evani.Link source: another PC's screen through Evani.Link (src/main/liveLinkCore.ts).
-export type ShareSource = CaptureSource | { kind: 'camera'; id: string } | { kind: 'link'; id: string; name: string }
+export type ShareSource = CaptureSource | { kind: 'camera'; id: string } | { kind: 'link'; id: string; name: string } | { kind: 'room'; id: string }
 
 export function captureOf(id: unknown): ShareSource | null {
+  if (isRoomSource(id)) return { kind: 'room', id }
   if (!isSourceId(id)) return null
   if (id === 'test:bars') return { kind: 'test' }
   if (isCameraSourceId(id)) return { kind: 'camera', id }
@@ -125,6 +127,7 @@ export function captureOf(id: unknown): ShareSource | null {
 
 export const sourceTitle = (sources: readonly LiveSource[], id: string | null): string => {
   if (!id) return 'nothing picked yet'
+  if (isRoomSource(id)) return 'Group studio'
   if (id === 'test:bars') return 'a test picture'
   if (isLinkSourceId(id)) return linkNameOf(id) ? `the screen of ${linkNameOf(id)}` : 'the other PC’s screen'
   return sources.find((s) => s.id === id)?.title ?? (isCameraSourceId(id) ? 'the picked camera' : 'the picked screen or window')

@@ -119,7 +119,7 @@ async function attachStudio(folder: unknown) {
   }
   throw Error('Could not start Evani Live. Check the runtime and startup-error.txt in ' + userData)
 }
-const server = new Server({ name: 'evani-live', version: '1.3.1' }, { capabilities: { tools: {}, resources: {} } })
+const server = new Server({ name: 'evani-live', version: '1.4.0' }, { capabilities: { tools: {}, resources: {} } })
 const guide = { uri: 'evani-live://studio/guide', name: 'Evani Live setup and rehearsal', mimeType: 'text/markdown' }
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [guide] }))
 server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }))

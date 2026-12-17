@@ -41,6 +41,21 @@ Evani Live keeps the client and sign-in encrypted on this PC. Select the file on
 
 Verify the title, visibility, source, sound and camera before you click **Go live**. The initial setting is Unlisted, which means anyone with the link can watch. Pick Private for a private broadcast. The final confirmation is in the studio window. Use **End stream** there to stop. Closing a Codex conversation does not end a broadcast.
 
+## Stream together
+
+Open **Group Studio** and connect each Evani Live installation to the same room service. Use **Start local rehearsal** to try the controls on this PC. For friends on separate computers, paste the private room service link supplied by the host. Once connected, **Copy service link** copies the full link for other guests.
+
+1. Copy your friend code, enter a friend's code, and have them accept your request. The room owner creates a room and invites up to three friends. Each friend accepts the room invitation.
+2. Switch on your camera or microphone in Group Studio. Anyone with screen permission can choose a screen or window. The owner chooses which shared screen goes into the broadcast. Use **Listen to room** with headphones to hear other participants.
+3. Use **Review & go live** inside Group Studio to broadcast the group preview. The owner confirms on their connected YouTube channel. The broadcast shows one screen and up to four cameras, with audio from the group microphones.
+4. The owner can mute or remove a guest and turn off camera, microphone, screen and file permissions individually. Drop a file of up to 256 MiB onto a friend's card, or choose it there. The recipient selects **Accept & save** and chooses where to save it before transfer begins.
+
+Run the bundled room service from the plugin directory with `node dist/roomService.cjs`. It listens on `127.0.0.1:7926` by default. For remote use, keep the service on loopback behind a trusted TLS proxy or tunnel that forwards WebSocket upgrades and authorization headers. Generate a random 64-character lowercase hex access code, save it in a private file, and set `EVANI_ROOM_ACCESS_FILE` to that file's path before launching the service. Give guests a link in the form `wss://your-room-host.example/#ACCESS_CODE`. The app uses that code at sign-in and keeps the saved copy in the operating system's credential protection. Share the link privately and replace the code file and restart the service if the link needs to be revoked.
+
+The service stores friend relationships and relays connection information. Camera, screen, microphone and file data use direct WebRTC connections. A shared private network can help if a guest's network blocks direct connections. The service accepts `EVANI_ROOM_PORT`, `EVANI_ROOM_BIND`, and `EVANI_ROOM_DATA` as environment variables. Keep the service and its proxy online while guests are connected.
+
+On the Windows host, save the public `wss://` address in `%LOCALAPPDATA%/EvaniLive/GroupRoomService/service.url` and place that service's access code in `access.code` in the same folder. **Connect to my room service** in Group Studio uses those files. Guests connect with the link the host copies from the app.
+
 ## What stays local
 
 The plugin keeps settings and the encrypted YouTube connection under `%APPDATA%\Evani Live Codex`. Saved artwork, thumbnails and chat logs use the selected project. Source lists and chat text can be returned to Codex when you ask for them. The plugin does not migrate Evani.App secrets or sessions.

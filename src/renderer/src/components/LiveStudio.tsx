@@ -26,7 +26,7 @@ import { LiveMusicPlayer } from './LiveMusicPlayer'
 
 export type Act = (key: string, fn: () => Promise<LiveResult | { ok: boolean }>, ok?: string) => void
 export type Busy = Record<string, boolean>
-export type LiveTab = 'studio' | 'project' | 'computer'
+export type LiveTab = 'studio' | 'project' | 'computer' | 'group'
 
 const TEST_ID = 'test:bars'
 const PRIV_ORDER: LivePrivacy[] = ['public', 'unlisted', 'private']
@@ -1006,15 +1006,16 @@ export function ReviewModal({ view, pid, act, busy, onClose, onFix, startScene }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirm?.id])
   const lines = readinessOf(view, pid, act, { share: () => (close(), onFix('share')), mic: () => (close(), onFix('mic')), youtube: () => (close(), onFix('youtube')) })
+    .filter((line) => !confirm?.group || line.id === 'youtube' || line.id === 'encoder')
   const ok = lines.every((l) => l.state === 'ok' || l.state === 'off')
   const sc = view.scene
-  const opening = startScene === 'intro' ? 'Intro' : (sc?.scenes.find((x) => x.id === startScene)?.name ?? sc?.scenes.find((x) => x.id === sc.sceneId)?.name ?? 'The scene on show')
-  const src = view.sourceId ? (view.sources.find((s) => s.id === view.sourceId)?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? 'Picked') : 'Nothing picked'
+  const opening = confirm?.group ? 'Group studio' : startScene === 'intro' ? 'Intro' : (sc?.scenes.find((x) => x.id === startScene)?.name ?? sc?.scenes.find((x) => x.id === sc.sceneId)?.name ?? 'The scene on show')
+  const src = confirm?.group ? `${confirm.groupPresenter}’s screen and group cameras` : view.sourceId ? (view.sources.find((s) => s.id === view.sourceId)?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? 'Picked') : 'Nothing picked'
   // going live on a planned stream scheduled on YouTube: that same event (main binds it), with the privacy it was scheduled with
   const schedPlan = view.show ? scheduledPlanOf(view.show) : null
   const useEvent = view.show?.extras.useBroadcast ?? null
   const priv = schedPlan?.yt?.privacy ?? view.settings.privacy
-  const thumb = sc?.screenThumb ?? view.thumbPreview
+  const thumb = confirm?.group ? confirm.image : sc?.screenThumb ?? view.thumbPreview
   return (
     <div className="ls-modal-back" data-test="ls-review-back" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="ls-modal" role="dialog" aria-modal="true" aria-labelledby="ls-review-title" data-test="ls-review">
@@ -1071,7 +1072,7 @@ export function ReviewModal({ view, pid, act, busy, onClose, onFix, startScene }
             <div data-test="ls-review-checks">
               <dt>Checks</dt>
               <dd>
-                {ok && !refused ? <span className="ls-checks-ok">✓ Screen, microphone and encoder ready.</span> : <ReadyList lines={lines.filter((l) => l.state === 'bad' || l.state === 'run')} test="ls-review-ready" />}
+                {ok && !refused ? <span className="ls-checks-ok">✓ {confirm?.group ? 'Group studio and encoder ready.' : 'Screen, microphone and encoder ready.'}</span> : <ReadyList lines={lines.filter((l) => l.state === 'bad' || l.state === 'run')} test="ls-review-ready" />}
                 {refused && (
                   <p className="error-line small" role="alert" data-test="ls-review-refused">
                     {refused}

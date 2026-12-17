@@ -389,6 +389,8 @@ export const EMPTY_STATS: LiveStats = { encoder: null, fps: 0, kbps: 0, dropped:
 export type LiveConfirmKind = 'goLive' | 'details' | 'thumbnail' | 'source' | 'tagline' | 'chat' | 'privacy' | 'endStream' | 'studioAction'
 
 export interface LiveConfirm {
+  group?: boolean
+  groupPresenter?: string
   id: string
   kind: LiveConfirmKind
   question: string
