@@ -1,3 +1,5 @@
+import { paintScreen, type PortraitLayout } from './portrait'
+import { publishVertical } from './verticalUpload'
 import { VerticalPreview } from './VerticalPreview'
 import { Replays } from './Replays'
 import type { Vertical } from './preferences'
@@ -27,7 +29,7 @@ import { useLink } from './link'
 import { useLinkSound } from './linkSound'
 import { createMix, isLinkMicrophone, microphoneInput, missingSamples } from './audio'
 import { chunks } from './recovery'
-import { read, readDefaults, saveDefaults, saveDraft } from './preferences'
+import { read, readDefaults, saveDefaults, saveDraft, saveVerticalLayout } from './preferences'
 import type { LivePrivacy } from '../src/shared/liveStream'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -53,7 +55,7 @@ function Studio() {
   const [info, setInfo] = useState(read)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [replayOpen, setReplayOpen] = useState(false)
-  // Review can opt out for a single show without changing saved defaults.
+  // Keep the planned format while moving between studio panels.
   const [reviewFormat, setReviewFormat] = useState<Vertical>()
   function reviewEvent(event: CalendarEvent) {
     if (!yt?.accountRevision || !event.canUse || locked) return
@@ -79,7 +81,26 @@ function Studio() {
   useEffect(() => {
     if (yt?.pending || yt?.channel) setPanel((current) => (current === 'connect' ? '' : current))
   }, [yt?.pending, yt?.channel])
-  const format = (panel === 'review' ? reviewFormat : undefined) ?? info.vertical
+  const [activeFormat, setActiveFormat] = useState<Vertical>()
+  const format = activeFormat ?? reviewFormat ?? info.vertical
+  const lastVertical = useRef<Exclude<Vertical, 'off'>>(info.vertical === 'off' ? 'custom' : info.vertical)
+  useEffect(() => {
+    if (format !== 'off') lastVertical.current = format
+  }, [format])
+  const custom = format === 'custom' || format === 'portrait'
+  const [portraitCanvas] = useState(() => document.createElement('canvas'))
+  const portraitRef = useRef(portraitCanvas)
+  const screenAspect = useRef(16 / 9)
+  const [movingPortrait, setMovingPortrait] = useState<PortraitLayout>()
+  const portrait = movingPortrait ?? info.portrait
+  const portraitFrame = useRef(portrait)
+  portraitFrame.current = portrait
+  function changePortrait(value: PortraitLayout, commit: boolean) {
+    if (!commit) return setMovingPortrait(value)
+    setMovingPortrait(undefined)
+    setInfo((old) => ({ ...old, portrait: value }))
+  }
+
   const panelRef = useRef<HTMLElement>(null)
   useEffect(() => {
     panelRef.current?.scrollIntoView({ block: 'nearest' })
@@ -89,7 +110,6 @@ function Studio() {
   const reviewedAccount = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (panel !== 'review') {
-      setReviewFormat(undefined)
       reviewedAccount.current = undefined
       return
     }
@@ -162,6 +182,20 @@ function Studio() {
   const device = info.device
   const setDevice = (id: string) => setInfo((old) => ({ ...old, device: id }))
   const [saved, setSaved] = useState(readDefaults)
+  const verticalSaved = saved?.vertical === format && JSON.stringify(saved.portrait) === JSON.stringify(portrait)
+  function savePortrait() {
+    const next = { ...info, vertical: format, portrait }
+    try {
+      setSaved(saveVerticalLayout(next))
+      setInfo(next)
+      setReviewFormat(undefined)
+      setNotice('')
+      return true
+    } catch {
+      setNotice('Could not save the vertical layout. Check available browser storage.')
+      return false
+    }
+  }
   useEffect(() => {
     const refresh = () => setSaved(readDefaults())
     window.addEventListener('storage', refresh)
@@ -457,6 +491,11 @@ function Studio() {
       ctx = el.getContext('2d')!,
       w = el.width,
       h = el.height
+    const vertical = custom ? portraitCanvas.getContext('2d', { alpha: false }) : null
+    if (vertical && (portraitCanvas.width !== h || portraitCanvas.height !== w)) {
+      portraitCanvas.width = h
+      portraitCanvas.height = w
+    }
     function draw(media: HTMLVideoElement | HTMLImageElement | ScreenFrame, box: LayoutBox | null) {
       const { width: vw, height: vh } =
         media instanceof HTMLVideoElement
@@ -465,6 +504,9 @@ function Studio() {
             ? { width: media.naturalWidth, height: media.naturalHeight }
             : screenSize(media)
       if (!vw || !vh) return
+      screenAspect.current = vw / vh
+      // Render from the raw screen, before it is letterboxed or overlaid with the wide camera.
+      if (vertical && !player.video) paintScreen(vertical, media, screenAspect.current, portraitFrame.current)
       const { x, y, w: bw, h: bh } = box ?? { x: 0, y: 0, w: 1, h: 1 }
       const scale = Math.min((bw * w) / vw, (bh * h) / vh)
       ctx.drawImage(media, x * w + (bw * w - vw * scale) / 2, y * h + (bh * h - vh * scale) / 2, vw * scale, vh * scale)
@@ -472,12 +514,20 @@ function Studio() {
     function composite() {
       ctx.fillStyle = '#101821'
       ctx.fillRect(0, 0, w, h)
+      if (vertical) {
+        vertical.fillStyle = '#101821'
+        vertical.fillRect(0, 0, h, w)
+      }
       const video = player.video
       if (video) {
         drawVideo(video, (ready) => draw(ready, null))
+        if (vertical) paintScreen(vertical, el, w / h, { ...portraitFrame.current, crop: 0, x: 0.5, y: 0.5 })
         return
       }
-      if (drawClosedScene(ctx, mode, sources.camera?.video, w, h)) return
+      if (drawClosedScene(ctx, mode, sources.camera?.video, w, h)) {
+        if (vertical) drawClosedScene(vertical, mode, sources.camera?.video, h, w)
+        return
+      }
       if (active.startsWith('link:')) {
         const latest = link.frame.current
         if (latest && latest.id === active.slice(5) && performance.now() - latest.at < frameHoldMs)
@@ -487,11 +537,20 @@ function Studio() {
           ctx.textAlign = 'center'
           ctx.font = '500 ' + h / 20 + 'px system-ui'
           ctx.fillText('Screen paused', w / 2, h / 2)
+          if (vertical) paintScreen(vertical, el, w / h, { ...portraitFrame.current, crop: 0, x: 0.5, y: 0.5 })
         }
       } else if (macSource) {
         drawVideo(macSource.video, (ready) => draw(ready, layout.screen.box))
       } else draw((active === 'image' ? picture : null) ?? sample, layout.screen.box)
       drawCamera(ctx, sources.camera?.video, cameraFrame.current, w, h)
+      if (vertical)
+        drawCamera(
+          vertical,
+          sources.camera?.video,
+          { box: portraitFrame.current.camera, crop: cameraFrame.current.crop },
+          h,
+          w,
+        )
     }
     function frame() {
       composite()
@@ -501,12 +560,12 @@ function Studio() {
     // Hide the last desktop frame before the browser paints the new
     // Camera only or Break label. The encoder still follows its 30 fps clock.
     if (mode !== 'normal' && !player.video) composite()
-  }, [layout, sources, picture, mode, info.height, active, macSource, player, painted, sample])
+  }, [layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
   useLayoutEffect(() => {
     clock.start()
     return () => clock.stop()
   }, [clock])
-  async function goLive(listing: StreamListing, playIntro: boolean) {
+  async function goLive(listing: StreamListing, playIntro: boolean, verticalStreamId?: string) {
     if (
       !yt?.channel ||
       yt.pending ||
@@ -523,7 +582,10 @@ function Studio() {
     setNotice('')
     player.stop()
     let stream: MediaStream | undefined,
+      secondary: MediaRecorder | undefined,
+      stopVertical: (() => void) | undefined,
       id = ''
+    setActiveFormat(format)
     try {
       const mimeType = ['video/webm;codecs=vp8,opus', 'video/mp4'].find((t) => window.MediaRecorder?.isTypeSupported(t))
       if (!mimeType) throw Error('This browser cannot encode video for YouTube.')
@@ -536,11 +598,23 @@ function Studio() {
         })
         player.prepare(video, mixer)
       }
-      stream = clock.capture(canvas.current!)
-      stream.addTrack(mixer.out.stream.getAudioTracks()[0])
-      const r = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 })
+      if (custom && !portraitCanvas.getContext('2d'))
+        throw Error('Vertical canvas unavailable. Check your output format.')
+      repaint.current()
+      stream = clock.capture(format === 'portrait' ? portraitCanvas : canvas.current!)
+      const sound = mixer.out.stream.getAudioTracks()[0]
+      stream.addTrack(sound)
+      const settings = { mimeType, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 }
+      const r = new MediaRecorder(stream, settings)
+      if (format === 'custom') {
+        if (!verticalStreamId || !scheduled) throw Error('Review your vertical encoder assignment before going live.')
+        const second = clock.capturePortrait(portraitCanvas)
+        second.addTrack(sound)
+        secondary = new MediaRecorder(second, settings)
+      }
       const result = await request('start', {
         confirm: 'GO LIVE',
+        ...(secondary && { verticalStreamId, confirmVertical: 'USE VERTICAL ENCODER' }),
         senderName: senderName(),
         latency: info.latency,
         rate: info.rate,
@@ -560,27 +634,38 @@ function Studio() {
         openingPoll: wantsOpeningPoll(startWithPoll, audience !== 'general'),
       })
       id = result.id
+      if (secondary && !result.vertical)
+        throw Error('Vertical encoder unavailable. Check your assignment in YouTube Studio.')
       publish(
         r,
         id,
         (error) => {
+          stopVertical?.()
+          setActiveFormat(undefined)
           player.stop()
           if (stream) clock.release(stream)
           changePoll(true)
           setSending(false)
           setPublished(undefined)
           if (scheduled) detach()
+          setReviewFormat(undefined)
           setNotice(error)
         },
         setQueue,
         openingBufferMs,
       )
+      if (secondary) {
+        stopVertical = publishVertical(secondary, id, setNotice, openingBufferMs)
+        r.addEventListener('stop', stopVertical, { once: true })
+      }
       player.encoding()
       recorder.current = r
       setPublished(listing)
       setSending(true)
       setPanel('')
     } catch (e) {
+      stopVertical?.()
+      setActiveFormat(undefined)
       player.stop()
       if (stream) clock.release(stream)
       if (id) void request('stop', { id }).catch(() => {})
@@ -595,7 +680,10 @@ function Studio() {
     setNotice('')
     let take: MediaStream | undefined
     try {
-      const stream = (take = clock.capture(canvas.current!))
+      if (custom && !portraitCanvas.getContext('2d'))
+        throw Error('Vertical canvas unavailable. Check your output format.')
+      repaint.current()
+      const stream = (take = clock.capture(custom ? portraitCanvas : canvas.current!))
       stream.addTrack(audio().out.stream.getAudioTracks()[0])
       const type = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find((t) =>
         MediaRecorder.isTypeSupported(t),
@@ -618,11 +706,13 @@ function Studio() {
       r.onstop = () => {
         clock.release(stream)
         void restore().catch(() => setNotice('Could not restore the recording.'))
+        setActiveFormat(undefined)
         setRecording(false)
       }
       r.onerror = () => setNotice('Recording interrupted. Check browser support.')
       r.start(1000)
       recorder.current = r
+      setActiveFormat(format)
       setRecording(true)
     } catch (e) {
       if (take) clock.release(take)
@@ -698,6 +788,11 @@ function Studio() {
         </span>
       )}
       {sending && yt?.phase === 'Live' && yt.dvr != null && <span> · DVR {yt.dvr ? 'on' : 'off'}</span>}
+      {activeFormat === 'portrait' && <span> · 9:16 only</span>}
+      {activeFormat === 'custom' && (
+        <span> · {recording ? '9:16 recording' : yt?.verticalIssue ? 'Wide only' : 'Wide + 9:16'}</span>
+      )}
+      {yt?.verticalIssue && <span role="alert"> · {yt.verticalIssue}</span>}
       {queue && <span role="status"> · {queue}</span>}
       {yt?.phase === 'Live' && yt.deliveryIssue && <span role="alert"> · {yt.deliveryIssue}</span>}
       {sending && !onProgram && noStreamAudio && (
@@ -838,8 +933,11 @@ function Studio() {
           saved: !!saved,
           save: () => {
             try {
-              saveDefaults(info)
-              setSaved(info)
+              const next = { ...info, vertical: format }
+              saveDefaults(next)
+              setInfo(next)
+              setReviewFormat(undefined)
+              setSaved(next)
               setNotice('Defaults saved for new studio tabs.')
             } catch {
               setNotice('Could not save defaults. Check available browser storage.')
@@ -850,16 +948,50 @@ function Studio() {
             if (!next) return setNotice('Saved defaults are unavailable.')
             const keepMic = mic && next.device !== device
             setBypass(false)
+            setReviewFormat(undefined)
             setInfo(keepMic ? { ...next, device } : next)
             setNotice(keepMic ? 'Defaults restored. Your active microphone was kept.' : 'Defaults restored.')
           },
         }}
         local={{
           banner,
-          verticalPreview: format !== 'off' &&
-            !calendarOpen &&
-            !replayOpen &&
-            (panel === 'review' || panel === 'settings') && <VerticalPreview canvas={canvas} mode={format} />,
+          verticalToggle: (
+            <button
+              type="button"
+              className="ev-vertical-toggle"
+              aria-pressed={format !== 'off'}
+              disabled={locked || recording || calendarOpen || replayOpen}
+              title={
+                format === 'off'
+                  ? 'Activate a vertical layout'
+                  : 'Vertical layout selected. Confirm YouTube setup in Review. Click to turn it off.'
+              }
+              onClick={() => setReviewFormat(format === 'off' ? lastVertical.current : 'off')}
+            >
+              {format === 'off' ? 'Activate vertical' : 'Vertical on'}
+            </button>
+          ),
+          verticalPreview: format !== 'off' && !calendarOpen && !replayOpen && (
+            <VerticalPreview
+              canvas={custom ? portraitRef : canvas}
+              mode={format === 'center' ? 'center' : 'fit'}
+              customize={!custom && !locked && !recording ? () => setReviewFormat('custom') : undefined}
+              editor={
+                custom
+                  ? {
+                      layout: portrait,
+                      aspect: screenAspect,
+                      camera,
+                      enabled: !opening && mode === 'normal',
+                      change: changePortrait,
+                      save: locked || recording ? undefined : savePortrait,
+                      saveDisabled: !!movingPortrait,
+                      saved: verticalSaved,
+                    }
+                  : undefined
+              }
+            />
+          ),
           scheduled: !!scheduled,
           scheduleButton: !live && (
             <>
@@ -959,8 +1091,11 @@ function Studio() {
             ),
           output: panel === 'settings' && (
             <OutputSettings
-              options={info}
-              update={(patch) => setInfo((old) => ({ ...old, ...patch }))}
+              options={{ ...info, vertical: format }}
+              update={(patch) => {
+                if (patch.vertical !== undefined) setReviewFormat(undefined)
+                setInfo((old) => ({ ...old, ...patch }))
+              }}
               disabled={recording || locked}
               channel={yt}
               cadence={cadence}
@@ -1055,7 +1190,7 @@ function Studio() {
                   onEdit={() => setPanel('details')}
                   onConnect={() => setPanel('connect')}
                   onRecord={record}
-                  onGoLive={(listing, first) => void goLive(listing, first)}
+                  onGoLive={(listing, first, verticalStreamId) => void goLive(listing, first, verticalStreamId)}
                 />
               )
             ),

@@ -27,7 +27,7 @@ export function drawClosedScene(
   if (mode === 'cameraOnly' && drawCamera(ctx, camera, fullCamera, w, h)) return true
   ctx.fillStyle = 'white'
   ctx.textAlign = 'center'
-  ctx.font = 'bold ' + h / 12 + 'px system-ui'
+  ctx.font = 'bold ' + Math.min(h / 12, w / 12) + 'px system-ui'
   ctx.fillText(mode === 'break' ? 'Be right back' : 'Camera unavailable', w / 2, h / 2)
   return true
 }

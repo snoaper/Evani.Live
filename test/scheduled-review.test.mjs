@@ -194,3 +194,37 @@ test('a Studio stream needs an explicit assignment and Vertical canvas confirmat
   assert.ok(timed.live.disabled)
   assert.equal(fixture({ discovery: { ...discovery, mode: 'off' } }).live.disabled, false)
 })
+
+test('custom dual delivery blocks go live without an event and a confirmed separate encoder key', () => {
+  const discovery = { mode: 'custom', channelId: 'UC_TEST', accountRevision: 'example', change() {}, select() {} }
+  const fresh = fixture({ scheduled: undefined, discovery })
+  assert.match(fresh.html, /Find stream/)
+  assert.doesNotMatch(fresh.html, /Vertical stream key/)
+  assert.ok(fresh.live.disabled)
+  for (const scheduled of [event, { ...event, instant: true, bound: true, start: '' }]) {
+    const { html, live, calls } = fixture({ scheduled, discovery })
+    assert.match(html, /Encoder. Assign a second key/)
+    assert.match(html, /Choose by name/)
+    assert.match(html, /I assigned this separate key .*<strong>example1234/)
+    if (scheduled.bound) assert.match(html, /assigned main key for widescreen/)
+    assert.doesNotMatch(html, /type="password"/)
+    assert.match(html, /Start local recording · 9:16 only/)
+    assert.ok(live.disabled)
+    live.onClick()
+    assert.deepEqual(calls, [])
+  }
+  assert.doesNotMatch(fixture({ scheduled: { ...event, canUse: false }, discovery }).html, /Vertical stream key/)
+})
+
+test('custom portrait sends a single feed and retains the normal assigned-key consent', () => {
+  const discovery = { mode: 'portrait', change() {}, select() {} }
+  const { html, live, calls } = fixture({ discovery })
+  assert.match(html, /Only your 9:16 layout goes live/)
+  assert.match(html, /Turn off Vertical canvas/)
+  assert.match(html, /Start local recording · 9:16 only/)
+  assert.doesNotMatch(html, /Find stream|Vertical stream key|assigned main key/)
+  assert.equal(live.disabled, false)
+  live.onClick()
+  assert.deepEqual(calls, [['go live', { title: event.title, description: event.description, tags: [] }, true]])
+  assert.ok(fixture({ scheduled: { ...event, bound: true }, discovery }).live.disabled)
+})

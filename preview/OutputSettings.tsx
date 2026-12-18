@@ -60,8 +60,16 @@ export function OutputSettings({ options, update, disabled, channel, cadence, li
         </select>
       </label>
       <FormatPicker mode={options.vertical} disabled={disabled} change={(vertical) => update({ vertical })} />
-      {options.vertical !== 'off' && (
-        <span>Match the 9:16 guide in YouTube Studio before going live. Open Review for setup.</span>
+      {options.vertical === 'custom' ? (
+        <span>
+          Send widescreen and your 9:16 layout together. Assign a second key in YouTube Studio, then open Review.
+        </span>
+      ) : options.vertical === 'portrait' ? (
+        <span>Only your 9:16 layout is sent. Turn off Vertical canvas in YouTube Studio.</span>
+      ) : (
+        options.vertical !== 'off' && (
+          <span>Match the 9:16 guide in YouTube Studio before going live. Open Review for setup.</span>
+        )
       )}
       <span>{[cadence.camera, cadence.screen, link, cadence.paint].filter(Boolean).join(' · ')}</span>
       {live ? (

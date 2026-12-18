@@ -22,6 +22,7 @@ function openOutput(canvas: HTMLCanvasElement): ProgramOutput {
 
 export function createProgramClock(draw: () => void) {
   let output: ProgramOutput | undefined
+  let portrait: ProgramOutput | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let deadline = 0
   let running = false
@@ -37,6 +38,8 @@ export function createProgramClock(draw: () => void) {
       draw()
       const track = output?.manual
       if (track?.readyState === 'live') track.requestFrame()
+      const secondary = portrait?.manual
+      if (secondary?.readyState === 'live') secondary.requestFrame()
     } catch (error) {
       // An expired video frame can invalidate a draw. Never publish that
       // partial canvas, but keep the next scheduled frame alive.
@@ -49,7 +52,11 @@ export function createProgramClock(draw: () => void) {
   }
 
   function release(stream = output?.stream) {
-    if (output?.stream === stream) output = undefined
+    if (portrait?.stream === stream) portrait = undefined
+    if (output?.stream === stream) {
+      output = undefined
+      if (portrait) release(portrait.stream)
+    }
     // The audio track belongs to the mixer and may be reused next time.
     stream?.getVideoTracks().forEach((track) => track.stop())
   }
@@ -71,6 +78,11 @@ export function createProgramClock(draw: () => void) {
       if (output) throw Error('A capture is already in progress.')
       output = openOutput(canvas)
       return output.stream
+    },
+    capturePortrait(canvas: HTMLCanvasElement) {
+      if (!output || portrait) throw Error('A second canvas requires one active widescreen output.')
+      portrait = openOutput(canvas)
+      return portrait.stream
     },
     release,
   }

@@ -1,4 +1,4 @@
-import { Discovery, type DiscoveryOptions } from './Discovery'
+import { Discovery, isDual, type DiscoveryOptions } from './Discovery'
 import { studioHeaders } from './windowId'
 import { OpeningPoll } from '../src/renderer/src/components/BroadcastControls'
 import { LevelMeter } from '../src/renderer/src/components/LevelMeter'
@@ -41,7 +41,7 @@ interface Props {
   onEdit: () => void
   onConnect: () => void
   onRecord: () => void
-  onGoLive: (listing: StreamListing, playIntro: boolean) => void
+  onGoLive: (listing: StreamListing, playIntro: boolean, verticalStreamId?: string) => void
 }
 const writeOnMac: ListingWriter = async (brief, signal) => {
   const res = await fetch('/seo', {
@@ -100,7 +100,17 @@ function ScheduledDetails({ event, busy, onDetach }: { event: CalendarEvent } & 
 // Keep scheduled events out of the draft editor entirely. Even mounting the
 // listing hook would generate suggestions for a different, unscheduled stream.
 export function Review(p: Props) {
-  return p.scheduled ? <ReviewPanel key={p.scheduled.version} {...p} /> : <NewStreamReview {...p} />
+  const event = p.scheduled
+  const key = JSON.stringify([
+    p.discovery?.accountRevision,
+    p.discovery?.channelId,
+    p.channel,
+    event?.id,
+    event?.version,
+    event?.bound,
+    event?.canUse,
+  ])
+  return event ? <ReviewPanel key={key} {...p} /> : <NewStreamReview key={key} {...p} />
 }
 
 function NewStreamReview(p: Props) {
@@ -111,9 +121,16 @@ function NewStreamReview(p: Props) {
 function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }) {
   const { scheduled, review } = p
   const panel = useRef<HTMLElement>(null)
-  const [confirmed, setConfirmed] = useState(false)
-  const dual = !!p.discovery && p.discovery.mode !== 'off'
-  const formatReady = scheduled ? !(dual || scheduled.bound) || confirmed : !dual
+  const mode = p.discovery?.mode ?? 'off'
+  const dual = isDual(mode)
+  const custom = mode === 'custom'
+  const portrait = mode === 'portrait'
+  const [assignment, setAssignment] = useState<{ mode: typeof mode; confirmed: boolean; id?: string }>()
+  // A format can also change outside Review. Never reuse consent after switching back.
+  if (assignment && assignment.mode !== mode) setAssignment(undefined)
+  const confirmed = assignment?.mode === mode && assignment.confirmed
+  const verticalStreamId = custom && assignment?.mode === mode ? assignment.id : undefined
+  const formatReady = scheduled ? !(dual || scheduled.bound) || (confirmed && (!custom || !!verticalStreamId)) : !dual
   const [skipId, setSkipId] = useState<string>()
   const playIntro = !!p.intro?.enabled && p.intro.id !== skipId
   useEffect(() => {
@@ -260,11 +277,10 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                     event={scheduled}
                     privacy={privacy}
                     confirmed={confirmed}
-                    confirm={setConfirmed}
-                    change={(value) => {
-                      setConfirmed(false)
-                      p.discovery?.change(value)
-                    }}
+                    confirm={(value) => setAssignment({ mode, confirmed: value, id: verticalStreamId })}
+                    verticalStreamId={verticalStreamId}
+                    chooseVertical={(id) => setAssignment({ mode, confirmed: false, id })}
+                    eligible={!!eligible}
                   />
                 )}
                 <OpeningPoll checked={p.startWithPoll} onChange={p.changePoll} kids={kids !== false} busy={p.busy} />
@@ -276,7 +292,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
               </button>
             )}
             <button className="ev-record-local" disabled={p.busy} onClick={p.onRecord}>
-              Start local recording
+              {custom || portrait ? 'Start local recording · 9:16 only' : 'Start local recording'}
             </button>
             <small>Keep this tab visible. Break keeps audio on.</small>
           </>
@@ -293,13 +309,17 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
             <strong data-privacy={privacy}>{PRIVACY_NAME[privacy]}</strong>
           </div>
           {scheduled && eligible && <small>Go live starts this event now.</small>}
-          {dual && !scheduled && <small>Select a Studio event above or choose Widescreen only.</small>}
+          {dual && !scheduled && <small>Select a YouTube Studio event above to send both formats.</small>}
+          {portrait && <small className="ev-output-summary">Vertical only · 9:16</small>}
+          {custom && scheduled && <small className="ev-output-summary">Widescreen + custom 9:16</small>}
           <GoLiveButton
             disabled={!ready}
             aria-busy={p.starting}
             aria-describedby={scheduled ? 'ev-scheduled-summary ev-destination' : 'ev-destination'}
             onClick={() => {
-              if (ready && listing) p.onGoLive(listing, playIntro)
+              if (!ready || !listing) return
+              if (verticalStreamId) p.onGoLive(listing, playIntro, verticalStreamId)
+              else p.onGoLive(listing, playIntro)
             }}
           />
         </div>

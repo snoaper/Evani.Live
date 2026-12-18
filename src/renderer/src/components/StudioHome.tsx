@@ -78,6 +78,7 @@ interface Props {
   local?: {
     banner: ReactNode
     verticalPreview?: ReactNode
+    verticalToggle?: ReactNode
     schedules?: ReactNode
     scheduleButton?: ReactNode
     scheduled?: boolean
@@ -209,6 +210,7 @@ export function StudioHome(p: Props) {
                 {p.onAir ? 'Program' : 'Preview'} · {p.source}
               </span>
               <hr />
+              {p.local?.verticalToggle}
               <button onClick={() => setSheet('Scenes')}>
                 <Icon name="scenes" />
                 Scenes

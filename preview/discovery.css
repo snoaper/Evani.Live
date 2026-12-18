@@ -150,3 +150,25 @@
     padding-block: 6px;
   }
 }
+
+.ev-vertical-key {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.ev-vertical-key select {
+  color-scheme: dark;
+  color: #edf2f7;
+  background: #202630;
+  border: 1px solid #384451;
+  padding: 6px;
+  border-radius: 6px;
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+  font: inherit;
+}
+.ev-output-summary {
+  color: var(--mint);
+  font-weight: 650;
+}

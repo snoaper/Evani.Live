@@ -1,6 +1,7 @@
 import { createReplayQueue } from './replayQueue'
 import { createCalendar } from './calendar'
 import { startCalendarBridge } from './calendarBridge'
+import { sameDestination, startVerticalEncoder, verticalStreams } from './verticalEncoder'
 import { encoderArgs, observeEncoder } from './encoder'
 export { encoderArgs } from './encoder'
 import { openingPoll, wantsOpeningPoll } from '../src/shared/openingPoll'
@@ -32,6 +33,7 @@ function initial() {
     health: 'pending' as StreamHealth,
     healthCheckedAt: null as number | null,
     deliveryIssue: '',
+    verticalIssue: '',
     pollPending: false,
     pollError: '',
     channel: '',
@@ -60,6 +62,7 @@ let scheduledSession = false
 let assignedSession = false
 let activeStreamId = ''
 let reusable: yt.YtStream | undefined
+let vertical: ReturnType<typeof startVerticalEncoder> | undefined
 let session = '',
   broadcast: yt.YtBroadcast | null = null,
   processOut: ReturnType<typeof spawn> | undefined
@@ -137,6 +140,8 @@ async function stop(error = '') {
   const sawLive = state.phase === 'Live'
   const confirmedLive = sawLive && state.encoderLastProgressAt !== null
   state.phase = 'Ending'
+  vertical?.stop()
+  vertical = undefined
   automaticPoll = false
   state.pollPending = false
   state.watchUrl = ''
@@ -201,13 +206,13 @@ async function idleStream(c: yt.YtClient, id: string) {
 
 // A single YouTube ingest can be bound to multiple broadcasts, including ones
 // that never appear on the calendar. Do not send to any shared assignment.
-async function checkAssignment(c: yt.YtClient, eventId: string, streamId: string) {
+async function checkAssignment(c: yt.YtClient, eventId: string, streamId: string, verticalId?: string, bound = true) {
   const [upcoming, active] = await Promise.all([yt.listUpcomingCalendar(c), yt.listUpcomingCalendar(c, 'active')])
   const owners = upcoming.filter((b) => b.boundStreamId === streamId)
   if (
-    owners.length !== 1 ||
-    owners[0].id !== eventId ||
-    active.some((b) => b.id === eventId || b.boundStreamId === streamId)
+    (bound ? owners.length !== 1 || owners[0].id !== eventId : owners.length !== 0) ||
+    active.some((b) => b.id === eventId || b.boundStreamId === streamId) ||
+    (verticalId && [...upcoming, ...active].some((b) => b.boundStreamId === verticalId))
   )
     throw new AssignmentError(
       'This event needs its own stream key. Check active and upcoming events in YouTube Studio.',
@@ -215,6 +220,15 @@ async function checkAssignment(c: yt.YtClient, eventId: string, streamId: string
 }
 
 async function start(c: yt.YtClient, data: any) {
+  const wantsVertical = data.verticalStreamId !== undefined || data.confirmVertical !== undefined
+  if (
+    wantsVertical &&
+    (!data.scheduled ||
+      data.confirmVertical !== 'USE VERTICAL ENCODER' ||
+      typeof data.verticalStreamId !== 'string' ||
+      !/^[\w-]{1,128}$/.test(data.verticalStreamId))
+  )
+    throw Error()
   if (
     session ||
     calendar.writing() ||
@@ -250,16 +264,45 @@ async function start(c: yt.YtClient, data: any) {
     const review = () => calendar.forStart(data.scheduled, data.privacy, data.madeForKids, data.useAssignedStream)
     const saved = scheduledSession ? await review() : null
     if (saved && (saved.title !== data.title || saved.description !== data.description)) throw Error()
+    let portrait: yt.YtStream | undefined
+    if (wantsVertical) {
+      if (!saved || saved.channelId !== channelId || saved.boundStreamId === data.verticalStreamId) throw Error()
+      const available = await verticalStreams(c, channelId)
+      const chosen = available.find((candidate) => candidate.id === data.verticalStreamId)
+      if (!chosen) throw new AssignmentError('Select a separate idle vertical encoder in YouTube Studio.')
+      // Never retain a key now dedicated to vertical as the default wide encoder.
+      if (reusable && sameDestination(reusable, chosen)) reusable = undefined
+      if (available.some((item) => item.id !== chosen.id && item.title === chosen.title))
+        throw new AssignmentError('Give the vertical key a unique name in YouTube Studio.')
+      portrait = await idleStream(c, chosen.id)
+      if (
+        portrait.ingestUrl !== chosen.ingestUrl ||
+        client !== c ||
+        account.view().accountRevision !== data.accountRevision
+      )
+        throw Error()
+    }
+    const checkVertical = async (wide: yt.YtStream) => {
+      if (!portrait) return
+      if (sameDestination(wide, portrait)) throw new AssignmentError('The vertical and widescreen keys must differ.')
+      const current = await idleStream(c, portrait.id)
+      if (
+        client !== c ||
+        account.view().accountRevision !== data.accountRevision ||
+        current.ingestUrl !== portrait.ingestUrl
+      )
+        throw Error()
+    }
     let stream: yt.YtStream
     if (saved?.boundStreamId) {
       assignedSession = true
       const streamId = saved.boundStreamId
       if (reusable?.id === streamId) reusable = undefined
       const first = await idleStream(c, streamId)
-      await checkAssignment(c, saved.id, streamId)
+      await checkAssignment(c, saved.id, streamId, portrait?.id)
       // Pagination may take time. Revalidate consent, binding and the actual
       // idle destination immediately before handing it to this encoder only.
-      const [current, checked] = await Promise.all([review(), idleStream(c, streamId)])
+      const [current, checked] = await Promise.all([review(), idleStream(c, streamId), checkVertical(first)])
       if (
         client !== c ||
         account.view().accountRevision !== data.accountRevision ||
@@ -272,6 +315,11 @@ async function start(c: yt.YtClient, data: any) {
     } else {
       reusable ??= await yt.createStream(c)
       stream = reusable
+      if (portrait && saved) {
+        if (sameDestination(stream, portrait)) reusable = undefined
+        await checkAssignment(c, saved.id, stream.id, portrait.id, false)
+        await Promise.all([review(), checkVertical(stream)])
+      }
       activeStreamId = stream.id
       broadcast =
         saved ??
@@ -333,13 +381,25 @@ async function start(c: yt.YtClient, data: any) {
         if (session === id && processOut === proc) state.encoderLastProgressAt = lastOutput = Date.now()
       },
     )
+    if (portrait) {
+      try {
+        vertical = startVerticalEncoder(encoder, portrait.ingestUrl, data, (issue) => {
+          if (session === id && processOut === proc) {
+            vertical = undefined
+            state.verticalIssue = issue
+          }
+        })
+      } catch {
+        state.verticalIssue = 'The vertical encoder could not start. Check YouTube Studio.'
+      }
+    }
     state.phase = 'Starting'
     lastOutput = lastChunk = Date.now()
     automaticPoll = wantsOpeningPoll(data.openingPoll, data.madeForKids)
     chatClosed = data.madeForKids
     if (chatClosed) state.chatError = 'Live chat is unavailable on made-for-kids streams.'
     state.pollPending = automaticPoll
-    return { id, handlesOpeningPoll: true }
+    return { id, handlesOpeningPoll: true, ...(vertical && { vertical: true }) }
   } catch (error) {
     await stop(
       error instanceof AssignmentError
@@ -369,6 +429,7 @@ async function update() {
   const c = client,
     s = state,
     now = Date.now()
+  vertical?.check(now)
   if (broadcast && processOut && now - lastChunk > 15000)
     return stop('No video received for 15 seconds. Encoder stopped.')
   if (!c) return
@@ -553,9 +614,27 @@ export async function youtube(path: string, body: Buffer) {
   }
   // A background window may still show an earlier login. Bind consent and
   // Review to the exact account the user saw, even when titles are identical.
-  if (['start', 'upgradeCaptions', 'replays', 'disconnect', 'connect', 'reconnect', 'cancel', 'retry'].includes(path)) {
+  if (
+    [
+      'start',
+      'verticalOptions',
+      'upgradeCaptions',
+      'replays',
+      'disconnect',
+      'connect',
+      'reconnect',
+      'cancel',
+      'retry',
+    ].includes(path)
+  ) {
     if (calendar.writing()) throw Error()
     if (JSON.parse(body.toString())?.accountRevision !== account.view().accountRevision) throw new StaleAccount()
+  }
+  if (path === 'verticalOptions' && !session && client && !account.view().pending) {
+    const revision = account.view().accountRevision
+    const options = (await verticalStreams(client, channelId)).map(({ id, title }) => ({ id, title }))
+    if (revision !== account.view().accountRevision) throw new StaleAccount()
+    return { options }
   }
   if (path === 'upgradeCaptions' && !session && client && !account.view().pending) {
     account.upgradeCaptions()
@@ -593,6 +672,15 @@ export async function youtube(path: string, body: Buffer) {
     const requestId = JSON.parse(body.toString()).id
     if (!session || requestId !== session) throw Error()
     await stop()
+    return {}
+  }
+  if (path === 'verticalStop' && session && processOut) {
+    if (JSON.parse(body.toString()).id !== session) throw Error()
+    vertical?.stop('Vertical output stopped. Check YouTube Studio.')
+    return {}
+  }
+  if (path === 'verticalChunk/' + session && session && vertical) {
+    await vertical.write(body)
     return {}
   }
   if (path === 'chunk/' + session && session && processOut?.stdin) {

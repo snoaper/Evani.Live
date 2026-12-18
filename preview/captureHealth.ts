@@ -35,7 +35,7 @@ export function drawCamera(
 ) {
   return drawVideo(camera, (video) => {
     const { box: b, crop } = frame
-    const media = cameraGeometry(frame, video.videoWidth / video.videoHeight)
+    const media = cameraGeometry(frame, video.videoWidth / video.videoHeight, w / h)
     const radius = (Math.min(b.w * w, b.h * h) * crop.radius) / 100
     ctx.save()
     try {

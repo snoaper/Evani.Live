@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PRIVACY_NAME, type LivePrivacy } from '../src/shared/liveStream'
 import type { CalendarEvent, CalendarResponse } from './calendarTypes'
 import { request } from './channel'
 import type { Vertical } from './preferences'
 import './discovery.css'
+
+export const isDual = (mode: Vertical) => mode === 'fit' || mode === 'center' || mode === 'custom'
 
 type Picker = { mode: Vertical; change: (value: Vertical) => void; disabled: boolean }
 export function FormatPicker({ mode, change, disabled }: Picker) {
@@ -13,6 +15,8 @@ export function FormatPicker({ mode, change, disabled }: Picker) {
       <select value={mode} disabled={disabled} onChange={(e) => change(e.currentTarget.value as Vertical)}>
         <option value="fit">Wide + vertical · Fit</option>
         <option value="center">Wide + vertical · Crop</option>
+        <option value="custom">Wide + custom 9:16</option>
+        <option value="portrait">Vertical only · Custom</option>
         <option value="off">Widescreen only</option>
       </select>
     </label>
@@ -29,6 +33,76 @@ type Props = DiscoveryOptions & {
   privacy: LivePrivacy
   confirmed: boolean
   confirm: (value: boolean) => void
+  eligible: boolean
+  verticalStreamId?: string
+  chooseVertical: (id?: string) => void
+}
+
+type StreamOption = { id: string; title: string }
+
+function VerticalKey({
+  accountRevision,
+  disabled,
+  verticalStreamId,
+  chooseVertical,
+}: Pick<Props, 'accountRevision' | 'disabled' | 'verticalStreamId' | 'chooseVertical'>) {
+  const [reload, setReload] = useState(0)
+  const [options, setOptions] = useState<StreamOption[]>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (!accountRevision) return
+    let stale = false
+    request('verticalOptions', { accountRevision })
+      .then(({ options }: { options: StreamOption[] }) => {
+        if (!stale) setOptions(options.filter((item) => item.id && item.title.trim()))
+      })
+      .catch(() => {
+        if (!stale) setError(true)
+      })
+    return () => {
+      stale = true
+    }
+  }, [accountRevision, reload])
+
+  if (!accountRevision) return <p role="alert">Check your YouTube connection to load stream keys.</p>
+  const loading = !options && !error
+  const titles = options?.map((item) => item.title.trim())
+  const duplicate = (title: string) => titles?.indexOf(title.trim()) !== titles?.lastIndexOf(title.trim())
+  return (
+    <div className="ev-vertical-key">
+      <div className="ev-find">
+        <label htmlFor="ev-vertical-choice">Vertical stream key</label>
+        <button
+          type="button"
+          disabled={disabled || loading}
+          onClick={() => {
+            chooseVertical()
+            setOptions(undefined)
+            setError(false)
+            setReload((count) => count + 1)
+          }}
+        >
+          {loading ? 'Loading…' : 'Refresh keys'}
+        </button>
+      </div>
+      <select
+        id="ev-vertical-choice"
+        value={verticalStreamId ?? ''}
+        disabled={disabled || !options?.length}
+        onChange={(e) => chooseVertical(options?.find((item) => item.id === e.currentTarget.value)?.id)}
+      >
+        <option value="">Choose by name</option>
+        {options?.map(({ id, title }) => (
+          <option value={id} key={id} disabled={duplicate(title)}>
+            {title}
+          </option>
+        ))}
+      </select>
+      {error && <p role="alert">Couldn’t load keys. Check the channel and refresh.</p>}
+      {options?.length === 0 && <p role="status">Create a separate key in Studio, then refresh keys.</p>}
+      {titles?.some(duplicate) && <p role="status">Give duplicate keys unique names in Studio, then refresh keys.</p>}
+    </div>
+  )
 }
 
 export function Discovery({
@@ -42,11 +116,16 @@ export function Discovery({
   select,
   confirmed,
   confirm,
+  eligible,
+  verticalStreamId,
+  chooseVertical,
 }: Props) {
   const [results, setResults] = useState<CalendarEvent[]>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const dual = mode !== 'off'
+  const dual = isDual(mode)
+  const custom = mode === 'custom'
+  const portrait = mode === 'portrait'
   const studio = event
     ? 'https://studio.youtube.com/video/' + encodeURIComponent(event.id) + '/livestreaming'
     : channelId
@@ -86,6 +165,11 @@ export function Discovery({
             : 'YouTube handles recommendations and subscriber notifications.'}
         </p>
       )}
+      {portrait && (
+        <p>
+          <strong>Only your 9:16 layout goes live.</strong> Turn off Vertical canvas in YouTube Studio.
+        </p>
+      )}
       {dual && (
         <>
           <div className="ev-find">
@@ -100,18 +184,16 @@ export function Discovery({
           </div>
           <p>
             {!event && 'In Studio, open Stream → '}
-            <strong>Vertical canvas</strong> → Edit layout → {mode === 'fit' ? 'Fit to phone width' : 'Center crop'}.{' '}
+            <strong>Vertical canvas</strong> →{' '}
+            {custom
+              ? 'Encoder. Assign a second key just for 9:16. Keep the main key for widescreen.'
+              : 'Edit layout → ' + (mode === 'fit' ? 'Fit to phone width.' : 'Center crop.')}{' '}
             {event ? '' : 'Set the audience and Auto-start. Selecting an event uses its own listing.'}
           </p>
           {!event && (
             <div aria-live="polite">
               {error && <p>{error}</p>}
-              {results?.length === 0 && (
-                <p>
-                  No waiting events found. Finish setup in Studio and try again, or choose Widescreen only for a new
-                  stream here.
-                </p>
-              )}
+              {results?.length === 0 && <p>No waiting events found. Finish setup in Studio and try again.</p>}
               {results?.map((row) => (
                 <button
                   type="button"
@@ -132,17 +214,34 @@ export function Discovery({
           )}
         </>
       )}
+      {custom && event && eligible && (
+        <VerticalKey
+          accountRevision={accountRevision}
+          disabled={disabled}
+          verticalStreamId={verticalStreamId}
+          chooseVertical={chooseVertical}
+        />
+      )}
       {event && (event.bound || dual) && (
         <label className="ev-confirm-format">
           <input
             type="checkbox"
             checked={confirmed}
-            disabled={disabled}
+            disabled={disabled || !eligible || (custom && !verticalStreamId)}
             onChange={(e) => confirm(e.currentTarget.checked)}
           />
           <span>
-            {dual ? 'I checked Vertical canvas for this event. ' : ''}
-            {event.bound ? 'Use its assigned stream key.' : ''}
+            {custom ? (
+              <>
+                I assigned this separate key to Vertical canvas → Encoder for event <strong>{event.id}</strong>.
+                {event.bound && ' Use its assigned main key for widescreen.'}
+              </>
+            ) : (
+              <>
+                {dual ? 'I checked Vertical canvas for this event. ' : ''}
+                {event.bound ? 'Use its assigned stream key.' : ''}
+              </>
+            )}
           </span>
         </label>
       )}

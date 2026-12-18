@@ -152,3 +152,29 @@ for (const mode of ['zero rate rejected', 'requestFrame missing']) {
     clock.stop()
   })
 }
+
+test('both outputs sample the same paint and release video without stopping shared audio', (t) => {
+  const log = []
+  const { clock, advance } = studio(t, () => log.push('paint'))
+  const wide = stream(() => log.push('wide'))
+  const portrait = stream(() => log.push('portrait'))
+  const canvas = { captureStream: () => portrait }
+  assert.throws(() => clock.capturePortrait(canvas))
+  clock.capture({ captureStream: () => wide })
+  clock.capturePortrait(canvas)
+  assert.throws(() => clock.capturePortrait(canvas))
+  clock.start()
+  advance(33)
+  assert.deepEqual(log, ['paint', 'wide', 'portrait', 'paint', 'wide', 'portrait'])
+  portrait.track.stop()
+  advance(34)
+  assert.deepEqual(log.slice(-2), ['paint', 'wide'])
+  clock.release(wide)
+  assert.equal(portrait.track.readyState, 'ended')
+  const next = stream()
+  clock.capture({ captureStream: () => next })
+  const other = stream()
+  clock.capturePortrait({ captureStream: () => other })
+  clock.stop()
+  assert.equal(other.track.readyState, 'ended')
+})

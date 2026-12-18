@@ -42,9 +42,9 @@ export function cameraFrameOf(value: unknown): CameraFrame {
   }
 }
 const aspect = 16 / 9
-export function cameraGeometry(frame: CameraFrame, videoAspect: number) {
+export function cameraGeometry(frame: CameraFrame, videoAspect: number, canvasAspect = aspect) {
   const { box: b, crop: c } = frame
-  const ratio = (videoAspect > 0 ? videoAspect : aspect) / aspect
+  const ratio = (videoAspect > 0 ? videoAspect : aspect) / canvasAspect
   const w = Math.max(b.w, b.h * ratio) * c.zoom,
     h = w / ratio
   return { x: b.x - (w - b.w) * c.focusX, y: b.y - (h - b.h) * c.focusY, w, h }

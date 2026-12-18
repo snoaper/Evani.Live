@@ -1,16 +1,18 @@
+import { cleanPortrait, defaultPortrait } from './portrait'
 import { cameraFrameOf, defaultFrame } from '../src/shared/cameraFrame'
 import { cleanTags, isCategory } from '../src/shared/liveShow'
 import { cleanMixer, DEFAULT_VOICE } from '../src/shared/liveMixer'
 import type { LivePrivacy } from '../src/shared/liveStream'
 import type { Delay, Rate } from './output'
 
-export type Vertical = 'center' | 'fit' | 'off'
+export type Vertical = 'center' | 'fit' | 'off' | 'custom' | 'portrait'
 
 const defaultsKey = 'evani-defaults-v1'
 const draftKey = 'evani-draft-v1'
 const legacyKey = 'evani-local'
 export const fallback = {
   frame: defaultFrame,
+  portrait: defaultPortrait,
   title: '',
   description: '',
   tags: '',
@@ -35,6 +37,7 @@ export function preferences(value: unknown): Preferences {
   const v = value as Partial<Preferences>
   const gain = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? Math.min(2, Math.max(0, n)) : 1)
   return {
+    portrait: cleanPortrait(v.portrait),
     frame: cameraFrameOf(v.frame),
     title: typeof v.title === 'string' ? v.title.slice(0, 100) : '',
     description: typeof v.description === 'string' ? v.description.slice(0, 5000) : '',
@@ -48,7 +51,10 @@ export function preferences(value: unknown): Preferences {
     desktopGain: gain(v.desktopGain),
     duck: v.duck === true,
     voice: cleanMixer({ voice: v.voice }).voice,
-    vertical: v.vertical === 'center' || v.vertical === 'off' ? v.vertical : fallback.vertical,
+    vertical:
+      v.vertical === 'custom' || v.vertical === 'portrait' || v.vertical === 'center' || v.vertical === 'off'
+        ? v.vertical
+        : fallback.vertical,
     visibility: v.visibility === 'public' || v.visibility === 'unlisted' ? v.visibility : 'private',
     device: typeof v.device === 'string' ? v.device.slice(0, 512) : '',
   }
@@ -66,6 +72,12 @@ export const readDefaults = () => load(defaultsKey)
 export const read = () => load(draftKey) ?? readDefaults() ?? load(legacyKey) ?? fallback
 export function saveDefaults(info: Preferences) {
   localStorage.setItem(defaultsKey, JSON.stringify(preferences(info)))
+}
+export function saveVerticalLayout(layout: Pick<Preferences, 'vertical' | 'portrait'>) {
+  const previous = readDefaults() ?? load(legacyKey) ?? fallback
+  const next = preferences({ ...previous, vertical: layout.vertical, portrait: layout.portrait })
+  saveDefaults(next)
+  return next
 }
 export function saveDraft(info: Preferences) {
   const value = JSON.stringify(preferences(info))
