@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import './studioHome.css'
+import { WatchLink } from './BroadcastControls'
+import { StudioRail, type Rail } from './StudioRail'
+import { LAYOUT_PRESETS, PRESET_LABEL, type LayoutPreset } from '../../../shared/liveLayout'
+
+const paths = {
+  wave: 'M2 11v2m5-7v12m5-16v20m5-16v12m5-8v4',
+  mic: 'M9 10V5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0v-1M5 10v1a7 7 0 0 0 14 0v-1m-7 8v4m-4 0h8',
+  camera: 'M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M16 10l6-4v12l-6-4',
+  screen: 'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2M12 17v4m-4 0h8',
+  guests:
+    'M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a3.5 3.5 0 0 1 0 7m1 4q4 1 4 6',
+  tools:
+    'M2 5h4m4 0h12M2 12h12m4 0h4M2 19h6m4 0h10M10 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  settings:
+    'M10 2h4l1 2.5 2 .9 2.6-.8 2 3.5-1.8 2v3.8l1.8 2-2 3.5-2.6-.8-2 .9-1 2.5h-4l-1-2.5-2-.9-2.6.8-2-3.5 1.8-2v-3.8l-1.8-2 2-3.5 2.6.8 2-.9zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  scenes: 'M2 8l10-5 10 5-10 5zM2 13l10 5 10-5M2 17l10 5 10-5',
+  layout: 'M3 4h18v16H3zM12 4v16M3 12h18',
+  arrow: 'M3 12h18m-7-7 7 7-7 7',
+}
+function Icon({ name, off = false }: { name: keyof typeof paths; off?: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="21"
+      height="21"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+      {off && <path d="M2 2l20 20" />}
+    </svg>
+  )
+}
+
+export type Destination =
+  | 'share'
+  | 'guests'
+  | 'layout'
+  | 'settings'
+  | 'advanced'
+  | 'mixer'
+  | 'details'
+  | 'project'
+  | 'fullPreview'
+  | 'mic'
+  | 'camera'
+type Sheet = 'Studio tools' | 'Scenes' | 'Screen' | 'Layout'
+export const youtubeHint = 'Just ask Codex to connect to your YouTube.'
+
+interface Props {
+  watchUrl?: string | null
+  openWatch?: () => void
+  showYoutubeHint?: boolean
+  defaults?: { busy: boolean; saved: boolean; save: () => void; restore: () => void }
+  chat?: ReactNode
+  subscribers?: number | null
+  viewers?: number | null
+  rail?: Rail
+  inline?: ReactNode
+  sidePanel?: ReactNode
+  chooseScreen?: () => void
+  chooseLayout?: () => void
+  title: string
+  description: string
+  thumbnail?: string | null
+  privacy: string
+  quality: string
+  bitrate: string
+  meter: ReactNode
+  preview: ReactNode
+  demo?: boolean
+  local?: {
+    banner: ReactNode
+    verticalPreview?: ReactNode
+    schedules?: ReactNode
+    scheduleButton?: ReactNode
+    scheduled?: boolean
+    output?: ReactNode
+    recording: boolean
+    introActive?: boolean
+    sidePanel?: ReactNode
+    back: () => void
+  }
+  dismiss?: boolean
+  empty?: boolean
+  status: string
+  onAir: boolean
+  stopping: boolean
+  mic: boolean
+  muted: boolean
+  camera: boolean
+  source: string
+  scene: string
+  scenes: { id: string; name: string }[]
+  busy: Record<string, boolean | undefined>
+  preset: LayoutPreset | null
+  arrange: (preset: LayoutPreset) => void
+  ready: boolean
+  toggleMic: () => void
+  toggleCamera: () => void
+  navigate: (to: Destination) => void
+  pick: (id: string) => void
+  screen?: (close: () => void) => ReactNode
+  review: () => void
+  end: () => void
+}
+
+export function StudioHome(p: Props) {
+  // Follow the broadcast boundary once. Chat updates and meter ticks must
+  // never pull a streamer out of Settings while they adjust the mix.
+  const defaultChat = p.onAir && !!p.chat
+  const [chat, setChat] = useState(defaultChat)
+  useEffect(() => setChat(defaultChat), [defaultChat])
+  const [sheet, setSheet] = useState<Sheet | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!sheet) return
+    box.current?.scrollIntoView({ block: 'nearest' })
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSheet(null)
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [sheet])
+  const close = () => {
+    setSheet(null)
+  }
+  useEffect(() => {
+    if (p.dismiss) close()
+  }, [p.dismiss])
+  const go = (to: Destination) => {
+    close()
+    if (p.local && to === 'settings') setChat(false)
+    p.navigate(to)
+  }
+  const mic = p.mic ? (p.muted ? 'Mic muted' : 'Mic on') : 'Mic off'
+  const tools: [Destination, string][] = [
+    ['details', 'Stream details'],
+    ['mixer', 'Audio mixer'],
+    ['mic', 'Choose microphone'],
+    ['camera', 'Choose camera'],
+    ['fullPreview', 'Full screen'],
+    ['project', 'Project setup'],
+    ['advanced', p.onAir ? 'Chat, health & advanced controls' : 'Readiness & advanced controls'],
+  ]
+  return (
+    <section className={p.rail ? 'ev-home ev-console' : 'ev-home'} data-test="live-studio" aria-label="Live Studio">
+      {p.local?.schedules}
+      <header className="ev-head">
+        <span role="status" className={p.onAir ? 'ev-air' : ''}>
+          <i />
+          {p.status}
+        </span>
+        <strong>
+          <Icon name="wave" />
+          Evani Live
+        </strong>
+        {p.watchUrl && p.onAir ? (
+          <WatchLink url={p.watchUrl} open={p.openWatch} />
+        ) : (
+          <small className="ev-chat-note">To control the studio by voice, talk to Codex in this chat.</small>
+        )}
+        <button onClick={() => setSheet('Studio tools')} title="Studio tools" aria-label="Studio tools">
+          <Icon name="tools" />
+        </button>
+        <button onClick={() => go('settings')} title="Computer settings" aria-label="Computer settings">
+          <Icon name="settings" />
+        </button>
+      </header>
+      {p.showYoutubeHint && (
+        <div className="ev-demo" role="status">
+          {youtubeHint}
+        </div>
+      )}
+      {p.local && <div className="ev-demo">{p.local.banner}</div>}
+      {p.demo && <div className="ev-demo">Offline preview · Simulated controls only · No devices or broadcast</div>}
+      <div className="ev-content">
+        <div className="ev-work">
+          <div className="ev-stage">
+            <div className="ev-picture">
+              {p.preview}
+              {p.empty && (
+                <button
+                  className="ev-choose"
+                  onClick={
+                    p.chooseScreen
+                      ? () => {
+                          close()
+                          setChat(false)
+                          p.chooseScreen?.()
+                        }
+                      : () => setSheet('Screen')
+                  }
+                >
+                  <Icon name="screen" />
+                  Choose a screen
+                </button>
+              )}
+            </div>
+            <div className="ev-meta">
+              <span role="status" title={p.source}>
+                <i />
+                {p.onAir ? 'Program' : 'Preview'} · {p.source}
+              </span>
+              <hr />
+              <button onClick={() => setSheet('Scenes')}>
+                <Icon name="scenes" />
+                Scenes
+              </button>
+              <button
+                onClick={
+                  p.chooseLayout
+                    ? () => {
+                        close()
+                        p.chooseLayout?.()
+                      }
+                    : () => setSheet('Layout')
+                }
+              >
+                <Icon name="layout" />
+                Layout
+              </button>
+            </div>
+          </div>
+          {p.local?.verticalPreview}
+          <aside className="ev-monitor" hidden={!!(p.local?.sidePanel || p.sidePanel)} aria-label="Stream information">
+            {p.local?.scheduleButton}
+            {p.chat && (
+              <>
+                <div className="ev-tabs">
+                  {['Settings', 'Chat'].map((name, i) => (
+                    <button key={name} aria-pressed={chat === !!i} onClick={() => setChat(!!i)}>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                <div className="ev-counts">
+                  <span>{p.subscribers?.toLocaleString() ?? '—'} subscribers</span>
+                  <span>{p.viewers?.toLocaleString() ?? '—'} watching</span>
+                </div>
+                <div hidden={!chat} className="ev-chat">
+                  {p.chat}
+                </div>
+              </>
+            )}
+            <div className="ev-settings" hidden={chat}>
+              <button className="ev-info" onClick={() => go('details')} aria-label="Edit stream details">
+                <span>
+                  Stream details <em>Edit</em>
+                </span>
+                {p.thumbnail ? (
+                  <img src={p.thumbnail} alt="Stream thumbnail" />
+                ) : (
+                  <span className="ev-no-thumb">{p.local?.scheduled ? 'On YouTube' : 'Choose thumbnail'}</span>
+                )}
+                <strong title={p.title}>{p.title || 'Untitled stream'}</strong>
+                <small title={p.description}>{p.description || 'Add a description'}</small>
+                <span>{p.privacy}</span>
+              </button>
+              <button
+                title={p.bitrate}
+                className="ev-output"
+                aria-expanded={p.local ? !!p.local.output : undefined}
+                onClick={() => go(p.onAir && !p.local ? 'advanced' : 'settings')}
+              >
+                <span>Output quality</span>
+                <strong>{p.quality}</strong>
+                <small>{p.bitrate}</small>
+              </button>
+              {p.local?.output}
+              {p.rail ? (
+                <StudioRail
+                  r={p.rail}
+                  meter={p.meter}
+                  local={!!p.local}
+                  micOn={p.mic && !p.muted}
+                  micBusy={!!p.busy['set:mic']}
+                  toggleMic={p.toggleMic}
+                />
+              ) : (
+                <div className="ev-input">
+                  <button onClick={() => go('mixer')} aria-label="Open audio mixer">
+                    <span>
+                      Mic input <em>Mixer</em>
+                    </span>
+                  </button>
+                  {p.meter}
+                </div>
+              )}
+              {p.defaults && (
+                <div className="ev-defaults">
+                  <button disabled={p.defaults.busy} onClick={p.defaults.save}>
+                    Save as defaults
+                  </button>
+                  <button disabled={p.defaults.busy || !p.defaults.saved} onClick={p.defaults.restore}>
+                    Restore defaults
+                  </button>
+                </div>
+              )}
+            </div>
+          </aside>
+          {p.local?.sidePanel ?? p.sidePanel}
+        </div>
+        {sheet && (
+          <section
+            ref={box}
+            className="ev-sheet ev-inline"
+            aria-label={sheet ?? undefined}
+
+            onClick={(e) => {
+              if (e.target === box.current) close()
+            }}
+          >
+            <div>
+              <header>
+                <strong>{sheet}</strong>
+                <button aria-label="Close" onClick={close}>
+                  ×
+                </button>
+              </header>
+              {sheet === 'Studio tools' &&
+                tools
+                  .filter(([to]) =>
+                    p.local ? ['details', 'fullPreview'].includes(to) : !p.rail || !['mic', 'mixer'].includes(to),
+                  )
+                  .map(([to, label]) => (
+                    <button key={to} onClick={() => go(to)}>
+                      {label}
+                      <Icon name="arrow" />
+                    </button>
+                  ))}
+              {sheet === 'Scenes' &&
+                p.scenes.map((s) => (
+                  <button
+                    key={s.id}
+                    aria-pressed={s.id === p.scene}
+                    disabled={p.busy.scene || p.busy.break || p.busy.intro}
+                    onClick={() => {
+                      close()
+                      p.pick(s.id)
+                    }}
+                  >
+                    {s.name}
+                    {p.scene === s.id ? ' ✓' : ''}
+                  </button>
+                ))}
+              {sheet === 'Layout' && (
+                <>
+                  <p>These presets replace the current placement. Camera layouts turn on the camera layer.</p>
+                  {LAYOUT_PRESETS.map((id) => (
+                    <button
+                      key={id}
+                      disabled={!p.ready || p.busy['layout:cameraOn']}
+                      aria-pressed={p.preset === id}
+                      onClick={() => {
+                        close()
+                        p.arrange(id)
+                      }}
+                    >
+                      {PRESET_LABEL[id]}
+                      {p.preset === id ? ' ✓' : ''}
+                    </button>
+                  ))}
+                  {!p.demo && !p.local && (
+                    <button onClick={() => go('layout')}>
+                      Edit layers and scenes
+                      <Icon name="arrow" />
+                    </button>
+                  )}
+                </>
+              )}
+              {sheet === 'Screen' && p.screen?.(close)}
+            </div>
+          </section>
+        )}
+        {p.inline}
+        <div className="ev-dock" role="group" aria-label="Stream controls">
+          <button
+            data-test="ls-mic"
+            aria-pressed={p.mic && !p.muted}
+            disabled={p.busy['set:mic']}
+            onClick={p.toggleMic}
+          >
+            <Icon name="mic" off={!p.mic || p.muted} />
+            {p.local ? 'Stream ' + mic.toLowerCase() : mic}
+          </button>
+          <button
+            data-test="ls-camera"
+            aria-pressed={p.camera}
+            disabled={!p.ready || p.busy['layout:cameraOn']}
+            onClick={p.toggleCamera}
+          >
+            <Icon name="camera" off={!p.camera} />
+            Camera {p.camera ? 'on' : 'off'}
+          </button>
+          <button
+            data-test="ls-share"
+            onClick={
+              p.chooseScreen
+                ? () => {
+                    close()
+                    setChat(false)
+                    p.chooseScreen?.()
+                  }
+                : () => setSheet('Screen')
+            }
+          >
+            <Icon name="screen" />
+            Screen
+          </button>
+          <button onClick={() => go('guests')}>
+            <Icon name="guests" />
+            Guests
+          </button>
+          {p.onAir ? (
+            <button className="ev-end" disabled={p.stopping || p.busy.stop} onClick={p.end}>
+              End stream
+            </button>
+          ) : p.local?.sidePanel && !p.local.recording ? (
+            <button className="ev-back" disabled={p.busy.review} onClick={p.local.back}>
+              Back to setup
+            </button>
+          ) : (
+            <button className="ev-review" disabled={p.busy.review} onClick={p.review}>
+              {p.local
+                ? p.local.recording
+                  ? 'Stop recording'
+                  : 'Review & go live'
+                : p.demo
+                  ? 'Review demo'
+                  : 'Review & go live'}
+              <Icon name="arrow" />
+            </button>
+          )}
+        </div>
+        {p.local?.recording && p.mic && (
+          <div className="ev-warning">Mic on · Your recording may include what you say to Codex.</div>
+        )}
+        {p.onAir && p.mic && !p.muted && (
+          <div className="ev-warning">
+            {p.local?.introActive
+              ? 'Mic active · Your voice goes on air when the intro ends.'
+              : 'Broadcast mic on · Viewers may hear your voice commands.'}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}

@@ -1,0 +1,47 @@
+body {
+  margin: 0;
+  background: #101318;
+}
+.demo-stage {
+  aspect-ratio: 16/9;
+  position: relative;
+  container-type: inline-size;
+}
+.demo-stage > div {
+  position: absolute;
+  display: grid;
+  place-items: center;
+}
+.demo-screen {
+  background: url('./sunrise.png') center / cover;
+}
+.demo-screen.twilight {
+  filter: hue-rotate(210deg) brightness(0.78);
+}
+.demo-camera {
+  background: #173439;
+  color: #afffe4;
+  border: 2px solid #afffe4;
+  border-radius: 10px;
+  font-size: 1.55cqw;
+}
+.demo-break {
+  background: #1b2532;
+  inset: 0;
+  font: 600 5cqw system-ui;
+}
+.demo-full {
+  width: 92vw;
+}
+.ev-sheet form label :is(input, textarea) {
+  display: block;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0 14px;
+  padding: 8px;
+  color: white;
+  background: #101318;
+  border: 1px solid #444d58;
+  border-radius: 8px;
+}

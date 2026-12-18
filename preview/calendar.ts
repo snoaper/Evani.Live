@@ -1,0 +1,304 @@
+import { createShortSchedule, ShortProblem } from './shortSchedule'
+import { createHash } from 'node:crypto'
+import * as yt from '../src/main/youtubeLiveCore'
+import { listingProblem } from '../src/shared/liveSeo'
+import { cleanTags, isCategory } from '../src/shared/liveShow'
+import { CalendarStoreError, createCalendarStore } from './calendarStore'
+import type {
+  CalendarFields,
+  CalendarEvent,
+  CalendarRequest,
+  CalendarResponse,
+  CalendarSnapshot,
+} from './calendarTypes'
+
+type Context = {
+  client?: yt.YtClient
+  channelId: string
+  channel: string
+  accountRevision: string
+  sending: boolean
+}
+class Problem extends Error {}
+const changed = 'This stream changed. Refresh Schedules and review it again.'
+const stale = 'The connected channel changed. Refresh Schedules before continuing.'
+const uncertain = 'Could not confirm the change. Refresh Schedules and check YouTube Studio before trying again.'
+const key = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v)
+const privacy = (v: unknown): v is CalendarFields['privacy'] => v === 'private' || v === 'unlisted' || v === 'public'
+const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+
+function fields(f: CalendarFields, publish: boolean) {
+  if (
+    !f ||
+    typeof f.title !== 'string' ||
+    typeof f.description !== 'string' ||
+    typeof f.start !== 'string' ||
+    !privacy(f.privacy) ||
+    (typeof f.madeForKids !== 'boolean' && f.madeForKids !== null)
+  )
+    throw new Problem('Check the title, description, visibility, audience and start time.')
+  const title = f.title.trim(),
+    description = f.description.trim()
+  const problem = listingProblem({ title, description, tags: '' })
+  if (problem) throw new Problem(problem)
+  const time = Date.parse(f.start)
+  if (
+    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.test(
+      f.start,
+    ) ||
+    !Number.isFinite(time) ||
+    time < Date.UTC(1000, 0, 1) ||
+    time >= Date.UTC(10000, 0, 1) ||
+    new Date(f.start.slice(0, 10) + 'T00:00:00Z').toISOString().slice(0, 10) !== f.start.slice(0, 10)
+  )
+    throw new Problem('Use a valid date and time with a time zone.')
+  if (publish && time <= Date.now()) throw new Problem('Choose a future time to schedule on YouTube.')
+  return { title, description, privacy: f.privacy, madeForKids: f.madeForKids, start: new Date(time).toISOString() }
+}
+
+// Compare the reviewed fields and binding, ignoring volatile statistics and chat IDs.
+function entry(b: yt.YtBroadcast | null, channelId: string): CalendarEvent | null {
+  if (
+    !b ||
+    !channelId ||
+    b.channelId !== channelId ||
+    !key(b.id) ||
+    !privacy(b.privacy) ||
+    !['created', 'ready'].includes(b.life)
+  )
+    return null
+  // Studio's "Stream now" events have no calendar date or use the Unix epoch.
+  const time = b.scheduledStart == null ? 0 : Date.parse(b.scheduledStart)
+  if (!Number.isFinite(time) || time < 0) return null
+  const instant = time === 0
+  const bound = b.boundStreamId !== null
+  const event = {
+    id: b.id,
+    title: b.title,
+    description: b.description,
+    privacy: b.privacy,
+    start: instant ? '' : new Date(time).toISOString(),
+    madeForKids: b.madeForKids ?? null,
+    latency: b.latency ?? null,
+    dvr: b.dvr,
+    autoStart: b.autoStart ?? null,
+    instant,
+    bound,
+    canUse: b.autoStart === true && b.madeForKids != null && (bound ? key(b.boundStreamId) : !instant),
+    watchUrl: 'https://www.youtube.com/watch?v=' + b.id,
+  }
+  return { ...event, version: hash([channelId, event, b.boundStreamId, b.scheduledEnd]) }
+}
+
+export function createCalendar(context: () => Context, store = createCalendarStore()) {
+  let revision = 0,
+    writing = false
+  const shorts = createShortSchedule()
+  const recent = new Map<string, number>()
+  function current(ctx: Context) {
+    const c = context()
+    if (c.accountRevision !== ctx.accountRevision || c.client !== ctx.client || c.channelId !== ctx.channelId)
+      throw new Problem(stale)
+  }
+  async function list(ctx: Context): Promise<CalendarResponse> {
+    const snapshot: CalendarSnapshot = {
+      channel: ctx.channel,
+      accountRevision: ctx.accountRevision,
+      revision,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      drafts: store.list(),
+      events: [],
+      instant: [],
+    }
+    if (ctx.client) {
+      try {
+        const items = await yt.listUpcomingCalendar(ctx.client)
+        const events = items.map((b) => entry(b, ctx.channelId)).filter((v): v is CalendarEvent => !!v)
+        snapshot.events = events.filter((event) => !event.instant)
+        snapshot.instant = events.filter((event) => event.instant)
+      } catch {
+        snapshot.warning = 'Could not load upcoming streams from YouTube. Your local drafts are still here.'
+      }
+      current(ctx)
+      try {
+        const releases = await shorts.list(ctx.channelId, ctx.client, () => current(ctx))
+        if (releases.length) snapshot.shorts = releases
+      } catch {
+        current(ctx)
+        try {
+          snapshot.shorts = shorts.local(ctx.channelId)
+        } catch {}
+        snapshot.warning = [snapshot.warning, 'Could not refresh Shorts. Check release times in YouTube Studio.']
+          .filter(Boolean)
+          .join(' ')
+      }
+    }
+    return { snapshot }
+  }
+  async function read(ctx: Context, id: unknown, version: unknown) {
+    if (!ctx.client || !key(id) || !key(version)) throw new Problem(changed)
+    const b = await yt.getBroadcast(ctx.client, id)
+    current(ctx)
+    const event = entry(b, ctx.channelId)
+    if (!b || !event || b.id !== id || event.version !== version) throw new Problem(changed)
+    return { b, event }
+  }
+  async function apply(input: Exclude<CalendarRequest, { action: 'list' }>, ctx: Context): Promise<CalendarResponse> {
+    const { id, version } = input
+    const hasId = id !== undefined || version !== undefined
+    if (hasId && (!key(id) || !key(version))) throw new Problem(changed)
+    if (input.action === 'save') return { draft: store.save(fields(input.fields, false), id, version) }
+    if (input.action === 'remove') {
+      if (!hasId) throw new Problem(changed)
+      store.remove(input.id, input.version)
+      return { removed: true }
+    }
+    if ((input.action !== 'create' && input.action !== 'update') || input.confirm !== 'SCHEDULE')
+      throw new Problem('Confirm scheduling on YouTube.')
+    if (!ctx.client || !ctx.channelId || input.accountRevision !== ctx.accountRevision) throw new Problem(stale)
+    const c = ctx.client
+    const f = fields(input.fields, true)
+    const plan = { ...f, startAt: new Date(f.start) }
+    const { extras } = input
+    if (extras !== undefined) {
+      if (
+        !extras ||
+        input.action !== 'create' ||
+        typeof extras.tags !== 'string' ||
+        typeof extras.thumbnail !== 'string' ||
+        (extras.categoryId !== '' && !isCategory(extras.categoryId)) ||
+        (extras.thumbnail &&
+          (extras.thumbnail.length > 2796228 ||
+            !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(extras.thumbnail)))
+      )
+        throw new Problem('Check the studio thumbnail, category and tags.')
+      const problem = listingProblem({ ...f, tags: extras.tags })
+      if (problem) throw new Problem(problem)
+    }
+    let b: yt.YtBroadcast
+    if (input.action === 'update') {
+      const { b: existing, event } = await read(ctx, id, version)
+      if (event.instant) throw new Problem('Manage Stream now events in YouTube Studio.')
+      if (ctx.sending || context().sending) throw new Problem('Wait until the current broadcast ends to edit an event.')
+      if (f.madeForKids !== event.madeForKids) throw new Problem('Change the audience in YouTube Studio.')
+      b = await yt.updateCalendarBroadcast(c, existing, plan)
+    } else {
+      if (f.madeForKids === null) throw new Problem('Choose the audience first.')
+      if (hasId) store.get(id!, version!)
+      // Check the channel before inserting. A timed-out POST may have succeeded,
+      // and the same plan may also have been submitted from the other interface.
+      const duplicate = hash([ctx.channelId, f.start, f.title])
+      for (const [k, until] of recent) if (until < Date.now()) recent.delete(k)
+      const upcoming = await yt.listUpcomingCalendar(c)
+      current(ctx)
+      if (
+        recent.has(duplicate) ||
+        upcoming.some(
+          (item) => item.title.trim() === f.title && Date.parse(item.scheduledStart ?? '') === plan.startAt.getTime(),
+        )
+      )
+        throw new Problem('A matching stream may already be scheduled. Refresh the calendar before trying again.')
+      if (plan.startAt.getTime() <= Date.now()) throw new Problem('Choose a future time to schedule on YouTube.')
+      recent.set(duplicate, Date.now() + 120000)
+      b = await yt.createBroadcast(c, { ...plan, latency: 'low', dvr: true, madeForKids: f.madeForKids })
+    }
+    current(ctx)
+    const event = entry(b, ctx.channelId)
+    if (!event || event.instant || (input.action === 'update' && event.id !== id)) throw new Problem(uncertain)
+    const warnings: string[] = []
+    if (event.privacy !== f.privacy || event.start !== f.start || event.madeForKids !== f.madeForKids)
+      warnings.push('YouTube returned different settings. Check the time, audience and visibility in YouTube Studio.')
+    if (input.action === 'create' && hasId) {
+      try {
+        store.remove(id!, version!)
+      } catch {
+        warnings.push('Scheduled on YouTube. Remove the remaining local draft manually.')
+      }
+    }
+    if (extras) {
+      const tags = cleanTags(extras.tags)
+      if (tags.length || extras.categoryId) {
+        await yt
+          .setVideoDetails(c, b.id, {
+            title: event.title,
+            description: event.description,
+            tags,
+            categoryId: extras.categoryId || null,
+          })
+          .catch(() => warnings.push('Check the tags and category in YouTube Studio.'))
+      }
+      if (extras.thumbnail) {
+        await yt
+          .setThumbnail(c, b.id, Buffer.from(extras.thumbnail.split(',')[1], 'base64'))
+          .catch(() => warnings.push('Add the thumbnail in YouTube Studio.'))
+      }
+    }
+    current(ctx)
+    return { event, ...(warnings.length ? { warning: warnings.join(' ') } : {}) }
+  }
+  async function run(value: unknown): Promise<CalendarResponse> {
+    const input = value as CalendarRequest,
+      ctx = { ...context() }
+    try {
+      if (!input || typeof input !== 'object') throw new Problem('Invalid calendar request.')
+      if (input.action === 'list') return await list(ctx)
+      if (writing) throw new Problem('Another calendar change is saving. Refresh in a moment.')
+      writing = true
+      try {
+        const result = await apply(input, ctx)
+        revision++
+        return result
+      } finally {
+        writing = false
+      }
+    } catch (error) {
+      if (error instanceof Problem || error instanceof CalendarStoreError) return { error: error.message }
+      if (error instanceof yt.YtError) {
+        if (error.status === 412) return { error: changed }
+        if (error.status === 403 || error.status === 401)
+          return { error: 'Check YouTube permissions, livestream access and daily quota.' }
+        if (error.status === 400)
+          return { error: 'YouTube rejected the schedule. Check the date, visibility and details.' }
+      }
+      return {
+        error: ['create', 'update'].includes(input?.action)
+          ? uncertain
+          : 'Could not access the calendar. Refresh and try again.',
+      }
+    }
+  }
+  // File access and upload confirmation are restricted to the per-user socket.
+  async function bridge(value: unknown) {
+    const input = value as { action: string; accountRevision: string }
+    if (!['planShort', 'scheduleShort', 'removeShort'].includes(input?.action)) return run(value)
+    const ctx = { ...context() }
+    if (!ctx.client || !ctx.channelId || input.accountRevision !== ctx.accountRevision) return { error: stale }
+    if (writing) return { error: 'Another calendar change is saving. Refresh in a moment.' }
+    const guard = () => {
+      current(ctx)
+      if (context().sending) throw new Problem('Wait until the current broadcast ends to schedule Shorts.')
+    }
+    writing = true
+    try {
+      guard()
+      return await shorts.run(value, ctx.client, ctx.channelId, guard)
+    } catch (e) {
+      return { error: e instanceof ShortProblem || e instanceof Problem ? e.message : uncertain }
+    } finally {
+      revision++
+      writing = false
+    }
+  }
+  return {
+    bridge,
+    run,
+    revision: () => revision,
+    writing: () => writing,
+    async forStart(ref: { id: string; version: string }, privacy: string, kids: boolean, useAssignedStream = false) {
+      const { event, b } = await read(context(), ref.id, ref.version)
+      if (!event.canUse || event.privacy !== privacy || event.madeForKids !== kids || event.bound !== useAssignedStream)
+        throw new Problem(changed)
+      return b
+    },
+  }
+}

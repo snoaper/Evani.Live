@@ -27,10 +27,30 @@ import LiveBannerGame from './LiveBannerGame'
 import { ShortcutTools } from './LiveDevices'
 import { SET_KEY_HELP } from '../../../shared/liveDevices'
 import { stageMarks } from '../../../shared/liveGoLive'
+import { CameraHandles, CropControls } from './CameraFrame'
+import { cameraGeometry, defaultCrop, frameRadius, type CameraFrame } from '../../../shared/cameraFrame'
 
 type Act = (key: string, fn: () => Promise<LiveResult | { ok: boolean }>, ok?: string) => void
 type Busy = Record<string, boolean>
-type Part = 'screen' | 'camera' | 'banner'
+type Part = 'screen' | 'banner'
+
+interface FrameEditor {
+  draft?: CameraFrame
+  change: (frame: CameraFrame, commit: boolean) => void
+  edit: boolean
+  pan: boolean
+  open?: () => void
+}
+
+export function cameraFrameFor(sc: LiveSceneView): CameraFrame {
+  const { layout, canvas: { width, height }, cameraAspect, screenAspect } = sc
+  const { camera } = layout
+  if (camera.crop) return { box: camera.box, crop: camera.crop }
+  // Start the first crop on the visible picture, excluding any letterbox bars.
+  const px = layoutPixels({ layout, width, height, cameraAspect, screenAspect }).camera
+  const box = px ? { x: px.x / width, y: px.y / height, w: px.w / width, h: px.h / height } : camera.box
+  return { box, crop: { ...defaultCrop, radius: 0 } }
+}
 
 const pct = (n: number) => `${(n * 100).toFixed(3)}%`
 const STATE_WORD: Record<string, string> = { fresh: 'up to date', stale: 'last known', unavailable: 'Unavailable' }
@@ -54,8 +74,11 @@ function usePageVisible(): boolean {
 
 // mode 'stage': only the moving preview (the Live numbers and Go live steps show the same picture);
 // 'full': the preview with every layout and banner control (the Banner step).
-export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, mode = 'full', bigOpen, onBig, overlay }: { view: LiveView; pid: string; visible?: boolean; busy: Busy; act: Act; mode?: 'full' | 'stage' | 'studio'; bigOpen?: boolean; onBig?: (on: boolean) => void; overlay?: ReactNode }) {
+export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, mode = 'full', bigOpen, onBig, overlay, frameEditor }: { view: LiveView; pid: string; visible?: boolean; busy: Busy; act: Act; mode?: 'full' | 'stage' | 'studio'; bigOpen?: boolean; onBig?: (on: boolean) => void; overlay?: ReactNode; frameEditor?: FrameEditor }) {
   const sc = view.scene
+  const [draft, setDraft] = useState<CameraFrame>()
+  const [pan, setPan] = useState(false)
+  useEffect(() => { setDraft(undefined); setPan(false) }, [pid, sc?.sceneId])
   const [drag, setDrag] = useState<{ part: Part; box: LayoutBox } | null>(null)
   const [error, setError] = useState('')
   const [said, setSaid] = useState('')
@@ -102,6 +125,14 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
       return { ok: true }
     })
   const set = (key: string, layoutPatch: Record<string, unknown>) => send(key, { layout: layoutPatch })
+  const editor = frameEditor ?? {
+    draft, edit: mode === 'full', pan,
+    change(frame: CameraFrame, commit: boolean) {
+      setDraft(commit ? undefined : frame)
+      if (commit) set('layout:camera', { camera: frame })
+    }
+  }
+  const cameraFrame = editor.draft ?? cameraFrameFor(sc)
   const banner = (key: string, patch: Parameters<typeof api.liveBanner>[1]) =>
     act(key, async () => {
       setError('')
@@ -119,11 +150,12 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
     })
 
   // What the stage draws: the layout as saved, with the box being dragged in its new place.
-  const shown: LiveLayout = drag
+  const shown: LiveLayout = editor.draft
+    ? { ...layout, camera: { ...layout.camera, ...editor.draft } }
+    : drag
     ? {
         ...layout,
         ...(drag.part === 'screen' ? { screen: { ...layout.screen, box: drag.box } } : {}),
-        ...(drag.part === 'camera' ? { camera: { ...layout.camera, box: drag.box } } : {}),
         ...(drag.part === 'banner' ? { banner: { ...layout.banner, dock: 'free' as const, box: drag.box } } : {})
       }
     : layout
@@ -146,9 +178,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
     const from =
       part === 'screen'
         ? { x: seen.x / W, y: seen.y / H, w: seen.w / W, h: seen.h / H } // the box is the visible screen, so a drag starts from its edges
-        : part === 'camera'
-          ? layout.camera.box
-          : layout.banner.dock === 'free'
+        : layout.banner.dock === 'free'
             ? layout.banner.box
             : { x: (px.banner?.x ?? 0) / W, y: (px.banner?.y ?? 0) / H, w: (px.banner?.w ?? W) / W, h: (px.banner?.h ?? H * 0.13) / H }
     const x0 = e.clientX
@@ -173,7 +203,6 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
       setDrag(null)
       if (last === from) return
       if (part === 'screen') set('layout:screen', { screen: { box: last } })
-      else if (part === 'camera') set('layout:camera', { camera: { box: last } })
       else set('layout:banner', { banner: { dock: 'free', box: last } })
     }
     target.addEventListener('pointermove', move)
@@ -191,7 +220,9 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
   const camWords = !camId ? 'Pick a camera for the spot' : !sc.cameras.some((c) => c.id === camId) && !mainCam ? 'The camera isn’t plugged in' : 'Waiting for the picture…'
   const stageProps: StageProps = {
     sc,
-    layout,
+    layout: shown,
+    cameraFrame,
+    editor,
     px,
     order,
     W,
@@ -346,6 +377,13 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
           </select>
         </div>
 
+        {layout.camera.on && !mainCam && <div>
+          <CropControls frame={cameraFrame} change={editor.change} />
+          <label className="row small">
+            <input type="checkbox" checked={pan} onChange={(e) => setPan(e.currentTarget.checked)} />
+            Drag to reframe inside the camera
+          </label>
+        </div>}
         <div className="live-layout-row">
           <label className="row small" data-tour="live-banner">
             <input type="checkbox" checked={layout.banner.on} onChange={(e) => set('layout:bannerOn', { banner: { on: e.target.checked } })} data-test="live-banner-on" />
@@ -541,6 +579,8 @@ function thumbCrop(c: LiveSceneView['screenCrop']): { className?: string; style?
 
 interface StageProps {
   sc: LiveSceneView
+  editor: FrameEditor
+  cameraFrame: CameraFrame
   layout: LiveLayout // as saved (a drag shows in px)
   px: LayoutPixels // where the stream puts each part (with a box being dragged in its new place)
   order: LayerId[] // back to front
@@ -630,6 +670,12 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
   // where the camera's picture goes: the whole frame (the main picture) or the camera spot
   const camPlace = p.mainCam ? { left: 0, top: 0, width: '100%', height: '100%', zIndex: 1 } : px.camera ? { ...fr(px.camera), zIndex: zOf('camera') } : null
   const camWaiting = !p.camUrl || !camLive
+  const b = p.cameraFrame.box
+  const media = cameraGeometry(p.cameraFrame, sc.cameraAspect)
+  const cropStyle: CSSProperties | undefined = !p.mainCam && layout.camera.crop ? {
+    left: pct((media.x - b.x) / b.w), top: pct((media.y - b.y) / b.h),
+    width: pct(media.w / b.w), height: pct(media.h / b.h), objectFit: 'cover'
+  } : undefined
 
   return (
     <div
@@ -674,15 +720,14 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
         </div>
       )}
       {camPlace && (
-        <div className={`live-stage-camera${camWaiting ? ' waiting' : ''}${p.mainCam ? ' main' : ''}`} style={camPlace} aria-hidden="true" data-test="live-stage-camera-picture" title={p.camTitle}>
-          <canvas ref={camCanvas} className={p.camTurn ? 'turned' : ''} data-test="live-stage-camera-video" />
+        <div className={`live-stage-camera${camWaiting ? ' waiting' : ''}${p.mainCam ? ' main' : ''}`} style={{ ...camPlace, borderRadius: cropStyle ? frameRadius(p.cameraFrame) : undefined }} aria-hidden="true" data-test="live-stage-camera-picture" title={p.camTitle}>
+          <canvas ref={camCanvas} style={cropStyle} className={p.camTurn ? 'turned' : ''} data-test="live-stage-camera-video" />
           {camWaiting && <span className="live-stage-wait ellipsis small">{p.mainCam || px.camera ? p.camWords : ''}</span>}
         </div>
       )}
-      {px.camera && (
-        <div className="live-stage-box live-stage-camera-hit" style={{ ...fr(px.camera), zIndex: hitZ('camera') }} onPointerDown={(e) => p.startDrag('camera', 'move', e)} title={`${p.camTitle}: drag to move, drag the corner to size`} data-test="live-stage-camera">
-          {handle('camera')}
-        </div>
+      {!p.mainCam && (px.camera || (p.editor.edit && p.editor.open)) && (
+        <CameraHandles frame={p.cameraFrame} active={!!px.camera} edit={p.editor.edit} pan={p.editor.pan}
+          change={p.editor.change} onEdit={p.editor.open} aspect={sc.cameraAspect} zIndex={px.camera ? hitZ('camera') : 13} />
       )}
       {px.banner && (
         <div className="live-stage-banner" style={{ ...fr(px.banner), zIndex: zOf('banner') }} data-test="live-stage-banner">

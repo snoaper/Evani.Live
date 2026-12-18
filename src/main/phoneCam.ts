@@ -1029,7 +1029,7 @@ export interface CameraCapture {
 }
 
 // canvas: the camera spot's see-through layer (phoneCamCore.ts fitFilter); none: the picture itself.
-export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: { width: number; height: number } | null }): CameraCapture | null {
+export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: import('./phoneCamCore').CamCanvas | null }): CameraCapture | null {
   const ff = hooks.ffmpeg()
   if (!ff || headless) return null
   const webcam = webcamNameOf(sourceId)

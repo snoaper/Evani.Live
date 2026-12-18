@@ -20,6 +20,7 @@ import {
   newShowId,
   messageActions,
   pollProblem,
+  POLL_OPTIONS_MAX,
   cleanPlan,
   privacyMeaning,
 } from '../shared/liveShow'
@@ -301,9 +302,9 @@ export function controlTools(p: Project): StudioTool[] {
     ),
     pick(
       'live_layout',
-      'Edit the current composition. Boxes use fractions of the frame. Order runs back to front. Presets reset placement. Select a camera ID from devices and a template ID from banner. On air opens review.',
+      'Edit the composition. Boxes use fractions of the frame. Camera crop uses radius 0–50% of the shorter edge, zoom 1–4 and focusX/Y 0–1 (0.5 centers). Set crop to null to fit. Order runs back to front. Presets reset placement. On air opens review.',
       {
-        preset: z.enum(['full', 'cameraLeft', 'cameraRight']).optional(),
+        preset: z.enum(['full', 'cameraCorner', 'cameraLeft', 'cameraRight']).optional(),
         order: z
           .array(z.enum(['camera', 'screen', 'banner']))
           .length(3)
@@ -315,7 +316,17 @@ export function controlTools(p: Project): StudioTool[] {
           })
           .partial()
           .optional(),
-        camera: z.strictObject({ on: bool, sourceId: device.nullable(), box }).partial().optional(),
+        camera: z.strictObject({
+          on: bool,
+          sourceId: device.nullable(),
+          box,
+          crop: z.strictObject({
+            radius: z.number().min(0).max(50),
+            zoom: z.number().min(1).max(4),
+            focusX: z.number().min(0).max(1),
+            focusY: z.number().min(0).max(1),
+          }).partial().nullable(),
+        }).partial().optional(),
         banner: z
           .strictObject({
             on: bool,
@@ -340,6 +351,7 @@ export function controlTools(p: Project): StudioTool[] {
       'live_mixer',
       'Adjust stream levels (0 to 2, 1 is 100%), mute, ducking in dB and ms, music routing and mouse zoom. Does not adjust Windows volume.',
       {
+        voice:z.strictObject({steady:bool,bass:z.number().int().min(-12).max(12),mid:z.number().int().min(-12).max(12),treble:z.number().int().min(-12).max(12)}).partial().optional(),
         desktop: channel.optional(),
         mic: channel.optional(),
         music: z
@@ -557,7 +569,7 @@ export function controlTools(p: Project): StudioTool[] {
     ),
     pick(
       'live_window',
-      'Focus, resize, close an idle studio or navigate to a studio page or control. Never confirms an action.',
+      'Navigate to studio (simple home), advanced (full controls), guests (Group Studio for manual room actions), share (screen picker) or another page. Also focus, resize or close an idle studio. Never confirms an action.',
       {
         page: z.enum([
           'focus',
@@ -566,6 +578,8 @@ export function controlTools(p: Project): StudioTool[] {
           'restore',
           'close',
           'studio',
+          'advanced',
+          'guests',
           'project',
           'computer',
           'youtube',
@@ -840,7 +854,7 @@ export function controlTools(p: Project): StudioTool[] {
         op('edit', {
           id,
           question: z.string().trim().min(1).max(100).optional(),
-          options: z.array(z.string().trim().min(1).max(35)).min(2).max(5).optional(),
+          options: z.array(z.string().trim().min(1).max(35)).min(2).max(POLL_OPTIONS_MAX).optional(),
         }),
         op('remove', { id }),
         op('start', { id }),

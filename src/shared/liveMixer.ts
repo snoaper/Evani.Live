@@ -47,7 +47,17 @@ export interface ZoomSettings {
   level: number // 2..6, in 0.5 steps
 }
 
+export interface VoiceSettings { steady:boolean; bass:number; mid:number; treble:number }
+export const DEFAULT_VOICE:VoiceSettings={steady:false,bass:0,mid:0,treble:0}
+function cleanVoice(raw:unknown,base:VoiceSettings){
+ const value=raw&&typeof raw==='object'?raw as Partial<VoiceSettings>:{}
+ const out={...base}
+ if(typeof value.steady==='boolean')out.steady=value.steady
+ for(const key of ['bass','mid','treble'] as const)out[key]=Math.round(clampTo(num(value[key])??base[key],-12,12))
+ return out
+}
 export interface LiveMixer {
+  voice:VoiceSettings
   desktop: MixerChannel
   mic: MixerChannel
   duck: DuckSettings
@@ -65,6 +75,7 @@ export interface LiveMixer {
 //                     the sound doesn't pump up and down while talking.
 export const DEFAULT_DUCK: DuckSettings = { on: false, threshold: -30, amount: 12, attack: 50, release: 600 }
 export const DEFAULT_MIXER: LiveMixer = {
+  voice:DEFAULT_VOICE,
   desktop: { volume: 1, muted: false },
   mic: { volume: 1, muted: false },
   duck: DEFAULT_DUCK,
@@ -139,6 +150,7 @@ function cleanZoom(raw: unknown, base: ZoomSettings): ZoomSettings {
 export function cleanMixer(raw: unknown, base: LiveMixer = DEFAULT_MIXER): LiveMixer {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   return {
+    voice:cleanVoice(r.voice,base.voice??DEFAULT_VOICE),
     desktop: cleanChannel(r.desktop, base.desktop),
     mic: cleanChannel(r.mic, base.mic),
     duck: cleanDuck(r.duck, base.duck),

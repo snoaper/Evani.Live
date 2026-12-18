@@ -369,6 +369,8 @@ export function cleanDescription(raw: unknown): string {
 export type LivePhase = 'idle' | 'starting' | 'live' | 'stopping' | 'error'
 
 export interface LiveStats {
+  subscribers?: number | null
+  viewers?: number | null
   encoder: string | null // the encoder in use ("NVIDIA", "AMD", "Intel", "Windows", "Software")
   fps: number
   kbps: number
@@ -389,6 +391,8 @@ export const EMPTY_STATS: LiveStats = { encoder: null, fps: 0, kbps: 0, dropped:
 export type LiveConfirmKind = 'goLive' | 'details' | 'thumbnail' | 'source' | 'tagline' | 'chat' | 'privacy' | 'endStream' | 'studioAction'
 
 export interface LiveConfirm {
+  opening?: { scene: string; intro?: string }
+  listing?: import('./liveSeo').StreamListing
   group?: boolean
   groupPresenter?: string
   id: string

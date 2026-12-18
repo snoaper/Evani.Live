@@ -350,12 +350,27 @@ export function withDefaults(saved: LiveSaved, d: LiveDefaults, o: { keepTicks?:
   if (saved.settings.hiddenCameras?.length) settings.hiddenCameras = structuredClone(saved.settings.hiddenCameras)
   else delete settings.hiddenCameras
   if (o.keepTicks) {
+    // On launch remember the latest intro choice, even when it postdates the
+    // default setup. An explicit reset still restores the saved defaults.
+    if (settings.startScene === 'intro' || saved.settings.startScene === 'intro' || saved.settings.introThen) {
+      for (const key of ['startScene', 'introThen'] as const) {
+        const value = saved.settings[key]
+        if (value) settings[key] = value
+        else delete settings[key]
+      }
+    }
     const strip = { ...settings.strip }
     if (saved.settings.strip?.hidden?.length) strip.hidden = [...saved.settings.strip.hidden]
     else delete strip.hidden
     settings.strip = strip
   }
-  const scenes = cleanScenes(structuredClone(d.scenes), Object.values(settings.hotkeys))
+  const startingScenes = structuredClone(d.scenes)
+  if (o.keepTicks && settings.introThen && !startingScenes.some((scene) => scene.id === settings.introThen)) {
+    // A scene added after saving defaults still needs to exist at handoff.
+    const target = saved.scenes.find((scene) => scene.id === settings.introThen)
+    if (target) startingScenes.push(target)
+  }
+  const scenes = cleanScenes(startingScenes, Object.values(settings.hotkeys))
   return {
     ...saved,
     settings,

@@ -9,7 +9,7 @@ import {
   testEncode,
   chatLogForChat,
 } from './liveStream'
-import { newShowId, pollProblem, POLLS_MAX, PLANS_MAX } from '../shared/liveShow'
+import { newShowId, pollProblem, POLL_OPTIONS_MAX, POLLS_MAX, PLANS_MAX } from '../shared/liveShow'
 import { pending, finish } from './requests'
 import type { Project } from '../shared/types'
 
@@ -51,6 +51,8 @@ export function extraTools(p: Project) {
           stats: v.stats,
           title: v.meta.title,
           description: v.meta.description,
+          tags: v.show?.extras.tags ?? [],
+          categoryId: v.show?.extras.categoryId,
           tagline: v.meta.tagline,
           height: v.settings.height,
           fps: v.settings.fps,
@@ -99,7 +101,7 @@ export function extraTools(p: Project) {
     tool(
       'live_poll',
       'Prepare a poll locally. Use live_polls to edit, launch or end it.',
-      { question: z.string().trim().min(1).max(100), options: z.array(z.string().trim().min(1).max(35)).min(2).max(5) },
+      { question: z.string().trim().min(1).max(100), options: z.array(z.string().trim().min(1).max(35)).min(2).max(POLL_OPTIONS_MAX) },
       async (a) => {
         const polls = showOf(p.id).polls
         if (polls.length >= POLLS_MAX) return text('The poll list is full.', true)

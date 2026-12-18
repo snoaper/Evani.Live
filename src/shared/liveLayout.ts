@@ -9,6 +9,8 @@
 // A layout with no camera, no banner and no tilt is "classic": the stream is built exactly as it
 // always was (one picture, fitted to the whole frame).
 
+import { cleanCrop, type CameraCrop } from './cameraFrame'
+
 export interface LayoutBox {
   x: number
   y: number
@@ -38,6 +40,7 @@ export interface LiveLayout {
     on: boolean
     sourceId: string | null // a camera (src/shared/phoneCam.ts) shown over the screen
     box: LayoutBox
+    crop?: CameraCrop // unset on saved layouts that fit the whole camera
   }
   banner: {
     on: boolean
@@ -138,7 +141,9 @@ export function cleanLayout(raw: unknown, base: LiveLayout = DEFAULT_LAYOUT): Li
     camera: {
       on: typeof cam.on === 'boolean' ? cam.on : base.camera.on,
       sourceId: cam.sourceId === null ? null : typeof cam.sourceId === 'string' && cam.sourceId.length <= 400 ? cam.sourceId : base.camera.sourceId,
-      box: cam.box !== undefined ? cleanBox(cam.box, base.camera.box) : base.camera.box
+      box: cam.box !== undefined ? cleanBox(cam.box, base.camera.box) : base.camera.box,
+      ...(cam.crop === null || (!base.camera.crop && (!cam.crop || typeof cam.crop !== 'object'))
+        ? {} : { crop: cleanCrop(cam.crop, base.camera.crop) })
     },
     banner: {
       on: typeof ban.on === 'boolean' ? ban.on : base.banner.on,
@@ -310,7 +315,7 @@ export function standardLayout(id: StandardSceneId, base: LiveLayout, cameraId: 
   if (id === 'screen-only') return cleanLayout({ camera: { on: false } }, base)
   if (id === 'camera-only') {
     const order = cleanOrder(['screen', 'camera', 'banner'])
-    return cleanLayout({ order, camera: { on: !!cam, sourceId: cam, box: FULL_BOX } }, base)
+    return cleanLayout({ order, camera: { on: !!cam, sourceId: cam, box: FULL_BOX, crop: null } }, base)
   }
   const off = cleanLayout({ camera: { on: false } }, base)
   const boxed = sameBox(base.camera.box, FULL_BOX) ? { ...CAMERA_CORNER_BOX } : base.camera.box
@@ -441,7 +446,10 @@ export function layoutPixels(o: { layout: LiveLayout; width: number; height: num
   const area = screenArea(l, W, H)
   const screen = evenRect(containRect(o.screenAspect, area))
   const tilt = l.screen.tilt.on && Math.abs(l.screen.tilt.deg) >= 0.5 ? tiltPlan({ content: { w: screen.w, h: screen.h }, box: area, deg: l.screen.tilt.deg, canvas: { w: W, h: H } }) : null
-  const camera = l.camera.on && o.cameraOk !== false ? evenRect(containRect(o.cameraAspect ?? 16 / 9, toPx(l.camera.box, W, H))) : null
+  const cameraBox = toPx(l.camera.box, W, H)
+  const camera = l.camera.on && o.cameraOk !== false
+    ? evenRect(l.camera.crop ? cameraBox : containRect(o.cameraAspect ?? 16 / 9, cameraBox))
+    : null
   const banner = l.banner.on ? evenRect(bannerRect(l, W, H)) : null
   if (banner) {
     // a docked strip sits flush on its edge (the even size may have taken a pixel off), and nothing

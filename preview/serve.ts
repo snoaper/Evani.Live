@@ -1,0 +1,102 @@
+import { screenRequest } from './screens'
+import { createIntroStore } from './introStore'
+import { createStudioOwner } from './studioOwner'
+import { isBroadcasting, StaleAccount, startYouTube, youtube, youtubeConnectionView } from './youtube'
+import { youtubeReturnPage } from './youtubeReturn'
+import { hasLocalWriter, searchCopy } from './searchCopy'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createServer, type IncomingMessage } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const host = '127.0.0.1:41783'
+const html = join(__dirname, 'Evani-Studio.html')
+const owner = createStudioOwner(isBroadcasting)
+// The store checks this guard again immediately before committing an upload.
+// A former window cannot replace the new owner's intro with a late write.
+const introRequest = new AsyncLocalStorage<IncomingMessage>()
+const intro = createIntroStore({
+  isBroadcasting: () => {
+    const request = introRequest.getStore()
+    return isBroadcasting() || (!!request && !owner.owns(request))
+  },
+})
+createServer(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (req.headers.host !== host) return res.writeHead(403).end()
+  try {
+    // The approval tab must not become a second studio with its own draft
+    // and screen watcher. The original studio already polls channel status.
+    if (req.url === '/google-return' && req.method === 'GET') {
+      return res
+        .writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+          'Referrer-Policy': 'no-referrer',
+        })
+        .end(youtubeReturnPage(youtubeConnectionView()))
+    }
+    if (req.url === '/' && ['GET', 'HEAD'].includes(req.method || '')) {
+      const page = readFileSync(html)
+      return res
+        .writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Permissions-Policy': 'camera=(self), microphone=(self), display-capture=(self)',
+        })
+        .end(page)
+    }
+    if (req.url?.startsWith('/intro/media/') && (req.method === 'GET' || req.method === 'HEAD'))
+      return await intro.request(req, res)
+    // Restrict the loopback bridge to this studio.
+    if (req.method !== 'POST' || req.headers.origin !== 'http://' + host || req.headers['x-evani-studio'] !== '1')
+      return res.writeHead(403).end()
+    if (req.url === '/studio/open') return owner.open(req, res)
+    if (req.url === '/studio/status') {
+      req.resume()
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(owner.status()))
+    }
+    if (!owner.owns(req)) {
+      req.resume()
+      return res.writeHead(423).end()
+    }
+    if (req.url?.startsWith('/intro/')) return await introRequest.run(req, () => intro.request(req, res))
+    if (req.url?.startsWith('/youtube/') || req.url === '/seo') {
+      const parts: Buffer[] = []
+      let size = 0
+      const limit = req.url === '/seo' || req.url === '/youtube/connect' ? 32_768 : 4 * 1024 * 1024
+      for await (const chunk of req) {
+        if ((size += chunk.length) > limit) return res.writeHead(413).end()
+        parts.push(chunk)
+      }
+      // Ownership can change while a request body is still arriving. Check
+      // again before dispatching any action, particularly /youtube/start.
+      if (!owner.owns(req)) return res.writeHead(423).end()
+      const body = Buffer.concat(parts)
+      if (req.url === '/seo') {
+        const cancel = new AbortController()
+        res.once('close', () => cancel.abort())
+        const draft = await searchCopy(body, cancel.signal)
+        if (res.destroyed) return
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(draft))
+      }
+      if (req.url === '/youtube/start') {
+        const clip = intro.current()
+        const reviewed = JSON.parse(body.toString()).introId ?? null
+        if (reviewed !== (clip?.id ?? null) || (clip?.enabled && clip.unavailable)) return res.writeHead(412).end()
+      }
+      const value = await youtube(req.url.slice(9), body)
+      if (req.url === '/youtube/state') Object.assign(value, { localWriter: hasLocalWriter() })
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+    }
+    if (req.url?.startsWith('/watch/') || req.url?.startsWith('/sound/')) owner.trackRelay(res)
+    return await screenRequest(req, res)
+  } catch (error) {
+    if (!res.headersSent) res.writeHead(error instanceof StaleAccount ? 409 : 503)
+    res.end()
+  }
+}).listen(41783, '127.0.0.1', () => {
+  void startYouTube()
+  console.log('Evani Live studio http://' + host + '/')
+})

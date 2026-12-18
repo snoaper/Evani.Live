@@ -49,7 +49,7 @@ export const bridge = {
     invoke('live:meta', projectId, meta),
   liveIntro: (op: Record<string, unknown>): Promise<unknown> => invoke('live:intro', op),
   // "Save as default" / "Reset to defaults" (the Live tab's top right; src/main/liveStudioCore.ts LiveDefaults)
-  liveDefaults: (projectId: string, op: 'save' | 'reset'): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:defaults', projectId, op),
+  liveDefaults: (projectId: string, op: 'save' | 'reset' | 'restoreSettings'): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:defaults', projectId, op),
   // Live Studio's music player (src/shared/liveMusicPlayer.ts): its playlist (op.kind get, pick, remove,
   // move, clear), what it is doing (for the panels and the stream deck), its sound for the stream while
   // viewers hear it down the music pipe (16-bit stereo, 48 kHz), and the panels' play and stop.
@@ -60,7 +60,8 @@ export const bridge = {
   livePickThumbnail: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:pickThumbnail', projectId),
   liveGoLive: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:goLive', projectId),
   liveStop: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:stop', projectId),
-  liveAnswer: (projectId: string, id: string, yes: boolean): Promise<import('./shared/liveStream').LiveResult> => invoke('live:answer', projectId, id, yes),
+  liveAnswer: (projectId: string, id: string, yes: boolean, withPoll?: boolean, listing?: import('./shared/liveSeo').StreamListing): Promise<import('./shared/liveStream').LiveResult> =>
+    invoke('live:answer', projectId, id, yes, withPoll, listing),
 
   liveDownloadTool: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:downloadTool'),
   liveCheckTool: (): Promise<{ ok: boolean }> => invoke('live:checkTool'),

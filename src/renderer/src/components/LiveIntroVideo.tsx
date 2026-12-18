@@ -8,6 +8,7 @@ import { api } from '../util'
 
 export interface IntroView {
   ok: true
+  canceled?: true
   file: string | null
   name: string | null
   volume: number
@@ -110,6 +111,10 @@ export function LiveIntroStage(): React.JSX.Element | null {
     if (!el || !v) return
     el.volume = v.live ? 0 : Math.min(1, v.volume)
     el.muted = v.live
+    if (v.playing && !v.startedAt) {
+      el.pause()
+      return
+    }
     if (v.playing && v.startedAt) {
       const at = (Date.now() - v.startedAt) / 1000
       if (Math.abs(el.currentTime - at) > 1.5) el.currentTime = at

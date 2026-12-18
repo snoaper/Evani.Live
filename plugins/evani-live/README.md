@@ -2,10 +2,21 @@
 
 Ask Codex **“Open Evani Live for this project.”** The standalone studio opens in its own window. It works on Windows x64 with Node.js 22.12 or later. Each project has its own scenes, title, planner, scripts and polls. One project can use the studio at a time. Close the window to switch projects.
 
+## Controls and voice
+
+- **Screen** opens a picker. Choose a picture, then **Use source**. **Guests** opens Group Studio. You decide whether to connect, invite people or share media there.
+- **Stream details** shows your thumbnail, title, description and visibility. Click **Edit** for the full text, replacement artwork and audience. **Output quality** shows resolution and frame rate, plus target bitrate offline or actual bitrate and drops on air. Open it for settings or diagnostics.
+- **Mic** controls the broadcast input. With it enabled, select **Check mic level** for a local input reading during rehearsal. On air the input meter runs while the simple studio is visible. This measures the selected input before mixing. Select the mic and adjust gain, desktop audio, ducking, voice compression and EQ in **Settings**. **Chat** shows messages, emoji and polls. Click a paired shared screen in **Sources** to switch to it. A device the window cannot identify or read shows an unavailable level.
+- Use the sliders in the header for advanced controls, device selection, readiness, music, chat and health. The gear opens Computer Setup. Use the studio tab to return.
+- Talk to Codex in the project chat or type your request there. The plugin uses its MCP connection. Dictation is separate from the broadcast mic. Your audience may hear spoken commands via that mic, desktop audio or room audio. Check all audio paths before saying anything private.
+- **Review & go live** opens the review. Only your final **Go live** click starts the broadcast.
+- On Windows, **Settings → Intro video → + Add video** remembers the file for this project. Keep the original in place. Expand the row to preview the clip or choose **After intro**. The clip plays once with its own sound before the selected scene and audio take over. **Skip intro** switches early. Check the opening scene in Review when using a show plan.
+- **Auto SEO** is on at each review, including Group Studio. It prepares the title, description and keyword tags from your saved details. Click the tag count to review them, or enter **Today’s topic** to replace the previous episode’s text and links. **Done** keeps edits for this broadcast only. Uncheck **Auto SEO** to use the saved text. You can also give Codex your topic in chat before opening Review.
+
 ## Rehearse
 
 1. Open **Computer Setup**. Check the streaming tool, microphone and camera. If FFmpeg is missing, use the built-in download button.
-2. In **Live Studio**, choose **Share source** and the test picture. Switch off the microphone, camera and desktop audio for a silent rehearsal.
+2. In **Live Studio**, choose **Screen** and the test picture. Switch off the microphone, camera and desktop audio for a silent rehearsal.
 3. Ask Codex to test the encoder or measure local delay. The delay test sends the picture to a receiver on this computer.
 4. Save scenes, add music, edit the layout and prepare your show. To use a planner or banner draft button, ask Codex **“Handle pending Evani Live requests.”** Drafts wait for up to 15 minutes. You review the banner preview in the studio.
 

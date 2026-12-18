@@ -44,12 +44,12 @@ export function newShowId(taken: Iterable<string>, base = 'x', rnd: () => number
   return `${stem}-${Date.now().toString(36)}`
 }
 
-// ---- Polls (YouTube's own limits: a question up to 100 characters, 2 to 5 answers of up to 35) ----
+// ---- Polls (YouTube allows a question up to 100 characters, 2 to 4 answers of up to 35) ----
 
 export const POLL_QUESTION_MAX = 100
 export const POLL_OPTION_MAX = 35
 export const POLL_OPTIONS_MIN = 2
-export const POLL_OPTIONS_MAX = 5
+export const POLL_OPTIONS_MAX = 4
 export const POLLS_MAX = 40
 
 export interface SavedPoll {
@@ -62,7 +62,8 @@ export function cleanPoll(raw: unknown): SavedPoll | null {
   const r = obj(raw)
   const id = cleanId(r.id)
   if (!id) return null
-  return { id, question: oneLine(r.question, POLL_QUESTION_MAX), options: arr(r.options).map((o) => oneLine(o, POLL_OPTION_MAX)).slice(0, POLL_OPTIONS_MAX) }
+  // Keep the fifth answer of a legacy draft until the owner edits it.
+  return { id, question: oneLine(r.question, POLL_QUESTION_MAX), options: arr(r.options).map((o) => oneLine(o, POLL_OPTION_MAX)).slice(0, 5) }
 }
 
 /** Why this poll can't be started as it is (null: it can). Blank answers are left out first. */

@@ -1,0 +1,89 @@
+.ev-vertical-guide {
+  margin: 0;
+  min-width: 0;
+}
+.ev-vertical-guide canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  background: #070809;
+  border-radius: 14px;
+  outline: 1px solid #ffffff24;
+  outline-offset: -1px;
+}
+.ev-vertical-guide figcaption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: var(--meta-height, 56px);
+  font-size: 13px;
+  text-align: center;
+}
+.ev-vertical-guide small {
+  color: #b8c2ce;
+  font-size: 11px;
+  text-wrap: balance;
+}
+.ev-vertical-guide button {
+  display: none;
+}
+@media (min-width: 821px) {
+  /* Divide the width left by the monitor 256:81 to match picture heights.
+     Short windows and inline forms use a grid instead of the usual flex row. */
+  .ev-console .ev-content:has(> .ev-work > .ev-vertical-guide) {
+    min-width: min(96%, 960px);
+  }
+  .ev-console .ev-work:has(> .ev-vertical-guide) {
+    grid-template-columns: minmax(0, 256fr) minmax(0, 81fr) clamp(270px, 24vw, 350px);
+  }
+  .ev-work > .ev-vertical-guide {
+    max-width: 270px;
+    justify-self: center;
+    width: 100%;
+  }
+}
+@media (min-width: 821px) and (min-height: 640px) {
+  .ev-console .ev-content:not(:has(.ev-inline)) .ev-work:has(> .ev-vertical-guide) > .ev-stage {
+    flex-grow: 256;
+  }
+  .ev-work > .ev-vertical-guide {
+    flex: 81 1 0;
+  }
+  .ev-console .ev-content:not(:has(.ev-inline)) .ev-work > .ev-vertical-guide {
+    max-width: min(270px, calc((100cqh - var(--meta-height, 56px)) * 9 / 16));
+  }
+}
+@media (max-width: 820px) {
+  .ev-vertical-guide {
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: center;
+  }
+  .ev-vertical-guide figcaption {
+    width: 100%;
+    min-height: 36px;
+    flex-direction: row;
+    gap: 8px;
+    text-align: left;
+  }
+  .ev-vertical-guide button {
+    display: block;
+    margin-left: auto;
+    border: 0;
+    border-radius: 7px;
+    padding: 8px 12px;
+    color: var(--mint);
+    background: #242c36;
+    font: inherit;
+    cursor: pointer;
+  }
+  .ev-vertical-guide canvas {
+    width: min(180px, 40vw);
+    margin: 6px 0 10px;
+  }
+  .ev-vertical-guide[data-expanded='false'] canvas {
+    display: none;
+  }
+}

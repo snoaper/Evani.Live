@@ -12,6 +12,7 @@
 // Pure: no Electron (tests/phoneCam.test.mjs).
 
 import { z } from 'zod'
+import { cleanCrop, type CameraCrop } from '../shared/cameraFrame'
 import { PC_CAMERA_WORDS, phoneSourceId, webcamSourceId, type CamChoice, type CamControls, type PcCameraNote } from '../shared/phoneCam'
 
 // ---- The manifest ----
@@ -485,13 +486,31 @@ const even = (n: number) => Math.max(2, Math.round(n / 2) * 2)
 export interface CamCanvas {
   width: number
   height: number
+  crop?: CameraCrop
 }
+
+// Crop in the input's own pixels before scaling, even for large zooms. The
+// alpha mask is computed once, then reused for every frame of this capture.
+function croppedSpot(w: number, h: number, value: CameraCrop): string {
+  const { zoom, focusX, focusY, radius } = cleanCrop(value)
+  const width = `min(iw,ih*${w}/${h})/${zoom}`
+  const height = `min(ih,iw*${h}/${w})/${zoom}`
+  const fit = `crop='${width}':'${height}':(iw-ow)*${focusX}:(ih-oh)*${focusY}:exact=1,scale=${w}:${h}:flags=bicubic,setsar=1,format=rgba`
+  if (!radius) return fit
+  const r = Math.min(w, h) * radius / 100
+  const dx = `max(abs(X+0.5-W/2)-(W/2-${r}),0)`
+  const dy = `max(abs(Y+0.5-H/2)-(H/2-${r}),0)`
+  const mask = `clip(${r + 0.5}-hypot(${dx},${dy}),0,1)*255`
+  return `${fit},split[picture][mask];[mask]trim=end_frame=1,alphaextract,geq=lum='${mask}'[alpha];[picture][alpha]alphamerge=repeatlast=1,format=rgba`
+}
+
 export function fitFilter(w: number, h: number, turn: boolean, canvas?: CamCanvas | null): string {
   const W = even(w)
   const H = even(h)
   const fit = `${turn ? 'hflip,vflip,' : ''}scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
   if (!canvas) return `${fit},format=nv12`
-  return `${fit},format=rgba,pad=${Math.max(W, even(canvas.width))}:${Math.max(H, even(canvas.height))}:0:0:color=black@0`
+  const spot = canvas.crop ? (turn ? 'hflip,vflip,' : '') + croppedSpot(W, H, canvas.crop) : fit + ',format=rgba'
+  return `${spot},pad=${Math.max(W, even(canvas.width))}:${Math.max(H, even(canvas.height))}:0:0:color=black@0`
 }
 const camPixFmt = (canvas?: CamCanvas | null): string => (canvas ? 'rgba' : 'nv12')
 

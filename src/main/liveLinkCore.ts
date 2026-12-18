@@ -15,7 +15,8 @@
 //   - the pictures go down a named pipe (one per watch start) straight into ffmpeg, which fits them
 //     into the stream's relay exactly as a shared screen is fitted (liveStreamCore.ts layerGraph).
 //
-// Evani.Link carries pictures only (no sound): its SPEC section 15.1.
+// The picture stream is video-only. The Mac studio can request the separate
+// screen sound stream on newer Link agents while the same picture is open.
 
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'

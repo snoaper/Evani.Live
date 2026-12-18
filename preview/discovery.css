@@ -1,0 +1,152 @@
+.ev-discovery {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-block: 1px solid #343e49;
+  padding-block: 9px;
+}
+.ev-discovery p {
+  margin: 0;
+  color: #c1ccda;
+}
+.ev-discovery strong {
+  color: #f3f6fa;
+}
+.ev-discovery .ev-line {
+  font-size: 13px;
+}
+.ev-discovery .ev-line select {
+  font-size: 12px;
+  min-width: 0;
+}
+.ev-find,
+.ev-confirm-format,
+.ev-show-pages {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ev-show-pages {
+  grid-column: 1/-1;
+}
+.ev-find {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ev-find a {
+  color: var(--mint);
+  font-weight: 650;
+  text-decoration: none;
+}
+.ev-find a:hover {
+  text-decoration: underline;
+}
+.ev-discovery > div:empty {
+  display: none;
+}
+.ev-discovery .ev-find button:not(.ev-go-live),
+.ev-discovery button.ev-found:not(.ev-go-live) {
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--mint);
+  background: #15362f;
+  font-weight: 650;
+}
+.ev-discovery button.ev-found:not(.ev-go-live) {
+  display: grid;
+  width: 100%;
+  gap: 3px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.ev-discovery button:disabled {
+  opacity: 0.68;
+}
+.ev-confirm-format {
+  cursor: pointer;
+}
+.ev-confirm-format input {
+  accent-color: var(--mint);
+  flex: none;
+}
+.ev-console .ev-monitor .ev-show-pages button.ev-open-schedules {
+  min-width: 0;
+  justify-content: center;
+  flex: 1 1 0;
+  gap: 5px;
+  padding-inline: 4px;
+}
+.ev-show-pages .ev-open-schedules svg:only-child {
+  color: var(--mint);
+  margin-left: 0;
+}
+.ev-discovery :is(button, a, select, input):focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+
+.ev-review-scroll,
+.ev-review-action {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+}
+.ev-review-scroll {
+  flex: 1;
+}
+.ev-review-action {
+  flex: none;
+  padding: 6px 0;
+  border-top: 1px solid #343e49;
+}
+.ev-review-action .ev-destination {
+  margin-top: 0;
+}
+@media (min-width: 821px) and (min-height: 640px) {
+  .ev-console .ev-content:not(:has(.ev-inline)) .ev-review-panel:has(.ev-review-scroll) {
+    max-height: 100cqh;
+    overflow: hidden;
+  }
+  .ev-review-scroll {
+    overflow: auto;
+    min-height: 0;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #475460 transparent;
+    padding-inline: 3px;
+    margin-inline: -3px;
+  }
+  .ev-review-scroll > * {
+    flex-shrink: 0;
+  }
+}
+
+@media (min-width: 821px) and (max-height: 765px) {
+  .ev-console:has(.ev-show-pages) .ev-head {
+    min-height: 48px;
+  }
+  .ev-console:has(.ev-show-pages) .ev-demo {
+    padding-block: 2px;
+  }
+  .ev-console .ev-monitor .ev-show-pages button.ev-open-schedules {
+    padding-block: 4px;
+    min-height: 29px;
+  }
+  .ev-console:has(.ev-show-pages) .ev-tabs button {
+    padding-block: 5px;
+  }
+  .ev-console:has(.ev-show-pages) .ev-monitor .ev-info {
+    gap: 3px 9px;
+  }
+  .ev-console:has(.ev-show-pages) .ev-monitor .ev-output {
+    gap: 2px;
+  }
+  .ev-discovery {
+    gap: 4px;
+    padding-block: 6px;
+  }
+}

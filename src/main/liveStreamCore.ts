@@ -490,6 +490,16 @@ export function videoGraph(p: StreamPlan): { graph: string; width: number; heigh
 
 // ---- The intro video ----
 
+// FFmpeg reports the container duration and all of the input tracks on stderr.
+// Only reference an audio input if the video actually includes one.
+export function introMediaInfo(report: string): { duration: number; audio: boolean } | null {
+  const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(report)
+  if (!m || !/Stream #.*Video:/.test(report)) return null
+  const duration = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
+  if (!Number.isFinite(duration) || duration <= 0) return null
+  return { duration, audio: /Stream #.*Audio:/.test(report) }
+}
+
 export interface IntroInput {
   file: string
   volume: number // 0..2 (0-200 %)
@@ -514,7 +524,9 @@ export function introParts(
   audioIndex: number
 ): { input: string[]; video: (graph: string) => string; audio: string | null } {
   const from = intro.from && intro.from > 0 ? ['-ss', intro.from.toFixed(2)] : []
-  const input = ['-re', ...from, '-thread_queue_size', '512', '-i', intro.file]
+  // A local file is paced by -re. Recent FFmpeg builds reject an input queue
+  // size here because the option now applies to the muxer.
+  const input = ['-re', ...from, '-i', intro.file]
   const { width: w, height: h } = size
   const video = (graph: string) =>
     `${graph.replace(/\[vout\]$/, '[vbase]')};[${index}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${fps},format=yuv420p[introv];[vbase][introv]${INTRO_OVERLAY}=x=0:y=0:eof_action=pass:format=yuv420:enable=1,format=nv12[vout]`
@@ -533,18 +545,18 @@ export const introStopCommands = (): string => `c${INTRO_OVERLAY} -1 enable 0\nc
 export function buildStreamArgs(p: StreamPlan): string[] {
   const { graph } = videoGraph(p)
   // ffmpeg takes one command line per period: re-stacking, the mixer and the zoom need 0.1 s
-  const quick = stackPresent(p.stack ?? {}).length > 0 || !!p.mixer || !!p.zoom
+  const quick = stackPresent(p.stack ?? {}).length > 0 || !!p.mixer || !!p.zoom || !!p.intro
   const args = ['-hide_banner', '-loglevel', 'warning', '-progress', 'pipe:1', '-stats_period', quick ? '0.1' : '1', '-nostats']
   const audio: string[] = []
   let n = 0
   if (p.video.kind === 'pipe') {
     // The relay's steady pictures: raw NV12, counted at the stream's rate (the relay keeps time).
-    args.push('-thread_queue_size', '64', '-probesize', '32', '-analyzeduration', '0', '-f', 'rawvideo', '-pix_fmt', 'nv12', '-video_size', `${even(p.video.width)}x${even(p.video.height)}`, '-framerate', String(Math.round(p.fps)), '-i', p.video.path)
+    args.push('-thread_queue_size', p.latency === 'ultraLow' ? '12' : '64', '-probesize', '32', '-analyzeduration', '0', '-f', 'rawvideo', '-pix_fmt', 'nv12', '-video_size', `${even(p.video.width)}x${even(p.video.height)}`, '-framerate', String(Math.round(p.fps)), '-i', p.video.path)
     n = 1
     // the layers' relays (the same steady clock as the picture's)
     for (const [o, fmt] of [[p.stack?.camera, p.stack?.camera?.format === 'rgba' ? 'rgba' : 'nv12'], [p.stack?.screen, 'rgba'], [p.stack?.banner, 'rgba']] as const) {
       if (!o) continue
-      args.push('-thread_queue_size', '64', '-probesize', '32', '-analyzeduration', '0', '-f', 'rawvideo', '-pix_fmt', fmt, '-video_size', `${even(o.width)}x${even(o.height)}`, '-framerate', String(Math.round(o.fps)), '-i', o.path)
+      args.push('-thread_queue_size', p.latency === 'ultraLow' ? '12' : '64', '-probesize', '32', '-analyzeduration', '0', '-f', 'rawvideo', '-pix_fmt', fmt, '-video_size', `${even(o.width)}x${even(o.height)}`, '-framerate', String(Math.round(o.fps)), '-i', o.path)
       n++
     }
   }

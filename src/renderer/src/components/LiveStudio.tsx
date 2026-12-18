@@ -10,14 +10,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { LiveResult, LiveView, LivePrivacy, LiveSource } from '../../../shared/liveStream'
 import { PRIVACY_HELP, PRIVACY_NAME, TITLE_MAX } from '../../../shared/liveStream'
+import { openingOf } from '../../../shared/liveOpening'
 import { readyChecks, wholeScreenId, type ReadyCheck } from '../../../shared/liveGoLive'
 import { STANDARD_SCENES, isStandardScene } from '../../../shared/liveLayout'
 import { bitrateSource, kbpsWords } from '../../../shared/liveBitrate'
 import { watchLinkText } from '../../../shared/liveWatchLink'
 import { api } from '../util'
-import LiveLayoutPanel from './LiveLayoutPanel'
+import { OpeningPoll } from './BroadcastControls'
+import { AutoSeo, useListingReview } from './AutoSeo'
+import { GoLiveButton } from './GoLiveButton'
+import {LevelMeter} from './LevelMeter'
+export {LevelMeter} from './LevelMeter'
+import {homeControls} from './homeControls'
+import {StudioHome, type Destination} from './StudioHome'
+import LiveLayoutPanel, { cameraFrameFor } from './LiveLayoutPanel'
+import { CameraLayoutPanel } from './CameraFrame'
+import type { CameraFrame } from '../../../shared/cameraFrame'
 import { LiveSoundMixer } from './LiveSoundMixer'
 import { introCall, useIntro } from './LiveIntroVideo'
+import { StudioIntro } from './StudioIntro'
 import { LiveBitrateRuler } from './LiveBitrateRuler'
 import { ChatPane } from './LiveChat'
 import { YT_CATEGORIES, cleanTags, scheduledPlanOf, todaysPlan } from '../../../shared/liveShow'
@@ -80,10 +91,8 @@ function Pop({ open, onClose, children, label, wide, test }: { open: boolean; on
 export function useMicLevel(name: string | null, on: boolean): number | null {
   const [level, setLevel] = useState<number | null>(null)
   useEffect(() => {
-    if (!on || !navigator.mediaDevices?.getUserMedia) {
-      setLevel(null)
-      return
-    }
+    setLevel(null)
+    if (!on || !navigator.mediaDevices?.getUserMedia) return
     let stop = false
     let stream: MediaStream | null = null
     let ctx: AudioContext | null = null
@@ -93,8 +102,9 @@ export function useMicLevel(name: string | null, on: boolean): number | null {
         const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [] as MediaDeviceInfo[])
         const plain = (name ?? '').replace(/\s*\(default\)\s*$/i, '').toLowerCase()
         const match = plain ? devices.find((d) => d.kind === 'audioinput' && d.label && d.label.toLowerCase().includes(plain)) : undefined
+        if (stop || (plain && !match)) return
         stream = await navigator.mediaDevices.getUserMedia({ audio: match ? { deviceId: { exact: match.deviceId } } : true, video: false })
-        if (stop) return
+        if (stop) { stream.getTracks().forEach(t => t.stop()); return }
         ctx = new AudioContext()
         const an = ctx.createAnalyser()
         an.fftSize = 512
@@ -121,18 +131,6 @@ export function useMicLevel(name: string | null, on: boolean): number | null {
     }
   }, [name, on])
   return level
-}
-
-export function LevelMeter({ level, test }: { level: number | null; test: string }) {
-  const bars = 16
-  const lit = level === null ? 0 : Math.round(level * bars)
-  return (
-    <span className={`ls-meter${level === null ? ' off' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((level ?? 0) * 100)} aria-label="Microphone level" title={level === null ? 'No level yet: the microphone isn’t open here' : 'Microphone level'} data-test={test}>
-      {Array.from({ length: bars }, (_, i) => (
-        <span key={i} className={i < lit ? (i >= bars - 3 ? 'on hot' : 'on') : ''} />
-      ))}
-    </span>
-  )
 }
 
 // ---- The scene strip ----
@@ -163,11 +161,49 @@ export interface StudioProps {
   uptime: number
   previewBreak: boolean
   setPreviewBreak: (on: boolean) => void
-  onReview: (scene?: string) => void // scene: the opening scene to use (a loaded plan's)
+  onReview: () => void
   onEnd: () => void
   setTab: (t: LiveTab) => void
   onEditDetails: () => void
+  home?: { navigate: (to: Destination) => void; status: string; dismiss: boolean }
   ask?: { what: 'share' | 'mic' | 'camera' | 'mixer' | 'health' | 'chat' | 'studio' | 'fullPreview'; n: number }
+}
+
+function InputMeter({ view, visible }: { view: LiveView; visible: boolean }) {
+  const id = view.show?.extras.mic ? view.show.extras.mic.id : view.settings.micId
+  const name = view.mics.find((m) => m.id === id)?.name
+  const on = visible && view.settings.mic && !view.settings.mixer.mic.muted
+  const [monitor, setMonitor] = useState(false)
+  useEffect(() => {
+    if (!on) setMonitor(false)
+  }, [on])
+  const enabled = monitor || view.phase === 'live'
+  const level = useMicLevel(name ?? null, enabled && on && (!id || !!name))
+  if (on && !enabled)
+    return (
+      <button type="button" className="ev-check" onClick={() => setMonitor(true)}>
+        Check mic level
+      </button>
+    )
+  return (
+    <>
+      <LevelMeter level={on ? level : null} test="home-meter" />
+      <small>
+        {!view.settings.mic
+          ? 'Off'
+          : view.settings.mixer.mic.muted
+            ? 'Muted'
+            : level === null
+              ? 'Level unavailable'
+              : (level * 60 - 60).toFixed(1) + ' dBFS · input'}
+      </small>
+      {monitor && view.phase !== 'live' && (
+        <button className="ev-check" onClick={() => setMonitor(false)}>
+          Stop level check
+        </button>
+      )}
+    </>
+  )
 }
 
 export default function LiveStudio(p: StudioProps) {
@@ -193,10 +229,27 @@ export default function LiveStudio(p: StudioProps) {
     ro.observe(t)
     ro.observe(r)
     return () => ro.disconnect()
-  }, [narrow, phase])
+  }, [narrow, phase, !!p.home])
   const intro = useIntro()
   const sc = view.scene
   const layout = sc?.layout
+  const [framing, setFraming] = useState(false)
+  const [pan, setPan] = useState(false)
+  const [frameDraft, setFrameDraft] = useState<CameraFrame>()
+  useEffect(() => {
+    setFraming(false)
+    setPan(false)
+    setFrameDraft(undefined)
+  }, [pid, sc?.sceneId, p.home?.dismiss, !!view.confirm, p.visible, !!view.sourceId])
+  const changeFrame = (frame: CameraFrame, commit: boolean) => {
+    setFrameDraft(commit ? undefined : frame)
+    if (commit) act('layout:camera', () => api.liveSetLayout(pid, { layout: { camera: frame } }))
+  }
+  const closeFrame = () => {
+    setPan(false)
+    setFraming(false)
+    setFrameDraft(undefined)
+  }
   useEffect(() => {
     if (!p.ask) return
     const page = p.ask.what
@@ -282,7 +335,7 @@ export default function LiveStudio(p: StudioProps) {
         <div className="ls-closed" role="status" data-test="ls-window-closed">
           <span>Window closed</span>
           <span aria-hidden="true">·</span>
-          <button type="button" className="text-button" onClick={() => setPop('share')} data-test="ls-window-closed-pick">
+          <button type="button" className="text-button" onClick={() => p.home ? p.home.navigate('share') : setPop('share')} data-test="ls-window-closed-pick">
             Choose another source
           </button>
         </div>
@@ -291,6 +344,139 @@ export default function LiveStudio(p: StudioProps) {
   )
 
   const items = stripItems(view)
+  const preview = sc ? (
+    <LiveLayoutPanel
+      view={view}
+      pid={pid}
+      visible={p.visible}
+      busy={busy}
+      act={act}
+      mode="studio"
+      frameEditor={p.home && view.sourceId ? {
+        draft: frameDraft, change: changeFrame, edit: framing, pan, open: () => setFraming(true)
+      } : undefined}
+      bigOpen={full}
+      onBig={setFull}
+      overlay={overlay}
+    />
+  ) : (
+    <div className="ls-preview-empty muted">Loading the preview…</div>
+  )
+  const controls = homeControls(
+    view.settings,
+    layout,
+    (patch) => act('set:mic', () => api.liveSetSettings(pid, patch as Partial<typeof view.settings>)),
+    (patch) => act('layout:cameraOn', () => api.liveSetLayout(pid, patch))
+  )
+  if (p.home) {
+    const source =
+      src?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? (view.sourceId === TEST_ID ? 'Test picture' : '')
+    const name = items.find((it) => it.id === current)?.name
+    const fmt = formatWords(view)
+    const target = kbpsWords(view.quality?.kbps ?? view.settings.kbps)
+    const {mixer,desktopAudio}=view.settings
+    const eventPrivacy=view.show ? scheduledPlanOf(view.show)?.yt?.privacy : undefined
+    const patchAudio=(patch:unknown)=>act('audio',()=>api.liveSetSettings(pid,patch as Partial<typeof view.settings>))
+    const select=(id:string)=>{p.setPreviewBreak(false);act('source',()=>api.liveSetSource(pid,id))}
+    const linked=view.link?.sources??[]
+    return (
+      <StudioHome
+        chooseLayout={sc && view.sourceId ? () => framing ? closeFrame() : setFraming(true) : undefined}
+        sidePanel={sc && view.sourceId && framing && (
+          <CameraLayoutPanel frame={frameDraft ?? cameraFrameFor(sc)} active={controls.camera}
+            change={changeFrame} live={streaming} busy={!!busy['layout:cameraOn']} pan={pan} setPan={setPan}
+            close={closeFrame} arrange={controls.arrange} toggleCamera={controls.toggleCamera} />
+        )}
+        watchUrl={live ? view.watchUrl : null}
+        openWatch={() => act('watch', () => api.liveOpen(pid, 'watch'))}
+        defaults={{
+          busy: streaming || phase === 'stopping' || !!busy.defaults || !!view.confirm,
+          saved: !!view.defaults?.saved,
+          save: () => act('defaults', () => api.liveDefaults(pid, 'save'), 'Project defaults saved.'),
+          restore: () => act('defaults', () => api.liveDefaults(pid, 'restoreSettings'), 'Project defaults restored.'),
+        }}
+        showYoutubeHint={(!view.youtube.signedIn || !!view.youtube.expired) && !view.youtube.busy}
+        chat={<ChatPane view={view} pid={pid} act={act} busy={busy} />}
+        subscribers={view.stats.subscribers}
+        viewers={view.stats.viewers}
+        empty={
+          !!sc &&
+          !view.sourceId &&
+          !layout?.camera.on &&
+          !layout?.banner.on &&
+          !introOn &&
+          !onBreak &&
+          !p.previewBreak &&
+          !streaming &&
+          phase !== 'stopping'
+        }
+        dismiss={p.home.dismiss || full || !!view.confirm}
+        title={view.meta.title}
+        description={view.meta.description}
+        thumbnail={view.thumbPreview}
+        privacy={PRIVACY_NAME[view.settings.privacy]}
+        quality={fmt.size + ' · ' + (live && view.stats.fps > 0 ? Math.round(view.stats.fps) + ' fps' : fmt.fps)}
+        bitrate={
+          live
+            ? [
+                view.stats.kbps ? kbpsWords(view.stats.kbps) : 'Measuring',
+                view.stats.dropped + ' dropped',
+                connectionWords(view).words,
+                viewersWords(view)
+              ].join(' · ')
+            : target + ' target'
+        }
+        rail={{
+          visibility:eventPrivacy??view.settings.privacy,
+          intro: (
+            <StudioIntro
+              view={view}
+              pid={pid}
+              intro={intro}
+              act={act}
+              busy={!!busy.intro}
+              locked={streaming || phase === 'stopping' || !!view.confirm}
+            />
+          ),
+          setVisibility:streaming||eventPrivacy||view.confirm||busy.privacy?undefined:privacy=>act('privacy',()=>api.liveSetSettings(pid,{privacy})),
+          micId:view.show?.extras.mic?.id??'computer',
+          devices:[{id:'computer',name:'Computer default'},{id:'',name:'System default'},...view.mics],
+          selectMic:id=>act('device:mic',()=>api.liveShow(pid,{op:'device',value:{which:'mic',id}})),
+          voice:mixer.voice,setVoice:voice=>patchAudio({mixer:{voice}}),
+          micGain:mixer.mic.volume,desktopGain:mixer.desktop.volume,
+          setGain:(channel,volume)=>patchAudio({mixer:{[channel]:{volume}}}),
+          desktop:desktopAudio&&!mixer.desktop.muted,
+          toggleDesktop:()=>patchAudio({desktopAudio:!desktopAudio||mixer.desktop.muted,mixer:{desktop:{muted:false}}}),
+          desktopMeter:<small>{!desktopAudio?'Off':mixer.desktop.muted?'Muted':'System audio'}</small>,
+          duck:mixer.duck.on,toggleDuck:()=>patchAudio({mixer:{duck:{on:!mixer.duck.on}}}),
+          sources:<>
+          {linked.length===0&&<small>Evani Link · No shared screens</small>}
+          {linked.map(s=><button key={s.id} disabled={busy.source} aria-pressed={s.id===view.sourceId} onClick={()=>select(s.id)}>Evani Link · {s.name}</button>)}
+          {view.sources.map(s=><button key={s.id} disabled={busy.source} aria-pressed={s.id===view.sourceId} onClick={()=>select(s.id)}>{s.title}</button>)}
+          </>
+        }}
+        meter={<InputMeter view={view} visible={p.visible} />}
+        preview={preview}
+        status={p.home.status}
+        onAir={streaming || phase === 'stopping'}
+        stopping={phase === 'stopping'}
+        {...controls}
+        busy={busy}
+        ready={!!sc}
+        scene={current}
+        scenes={items}
+        source={[name, source || (view.sourceId ? 'Selected source' : 'Choose a screen')].filter(Boolean).join(' · ')}
+        navigate={p.home.navigate}
+        pick={(id) => {
+          const item = items.find((it) => it.id === id)
+          if (item) pick(item)
+        }}
+        screen={(close) => <SharePicker key={view.sourceId} view={view} pid={pid} busy={busy} act={act} onDone={close} />}
+        review={() => p.onReview()}
+        end={p.onEnd}
+      />
+    )
+  }
   const fmt = formatWords(view)
   const dev = streamDevicesOf(view)
   const panel = streaming ? <LivePanel {...p} side={side} setSide={setSide} /> : <OfflinePanel {...p} onShare={() => setPop('share')} onMic={() => setPop('mic')} />
@@ -300,11 +486,7 @@ export default function LiveStudio(p: StudioProps) {
       <div className="ls-main">
         {streaming && <StatusBar view={view} />}
         <div className="ls-preview">
-          {sc ? (
-            <LiveLayoutPanel view={view} pid={pid} visible={p.visible} busy={busy} act={act} mode="studio" bigOpen={full} onBig={setFull} overlay={overlay} />
-          ) : (
-            <div className="ls-preview-empty muted">Loading the preview…</div>
-          )}
+          {preview}
         </div>
 
         <div className="ls-controls" role="toolbar" aria-label="Stream controls" data-test="ls-controls">
@@ -344,7 +526,7 @@ export default function LiveStudio(p: StudioProps) {
             label={layout?.camera.on ? 'Camera on' : 'Camera off'}
             overridden={dev.camera.overridden ? dev.camera.name : null}
             disabled={!sc}
-            onToggle={() => act('layout:cameraOn', async () => api.liveSetLayout(pid, { layout: { camera: { on: !layout?.camera.on } } }))}
+            onToggle={controls.toggleCamera}
             menuOpen={pop === 'camera'}
             onMenu={() => setPop(pop === 'camera' ? null : 'camera')}
             onClose={() => setPop(null)}
@@ -503,6 +685,7 @@ function SharePicker({ view, pid, busy, act, onDone }: { view: LiveView; pid: st
   const groups: { name: string; rows: { id: string; title: string; sub: string; thumb?: string }[] }[] = [
     { name: 'Displays', rows: shown.filter((s) => s.kind === 'screen').map((s) => ({ id: s.id, title: s.title, sub: kindWord(s), thumb: s.thumb })) },
     { name: 'Windows', rows: shown.filter((s) => s.kind === 'window' || s.kind === 'game').map((s) => ({ id: s.id, title: s.title, sub: kindWord(s), thumb: s.thumb })) },
+    { name: 'Rehearsal', rows: [{ id: TEST_ID, title: 'Test picture', sub: 'Color bars' }] },
     { name: 'Linked displays', rows: (view.link?.sources ?? []).map((s) => ({ id: s.id, title: s.name, sub: `Evani.Link · ${s.width} × ${s.height}` })) }
   ]
   const all = groups.flatMap((g) => g.rows)
@@ -702,7 +885,7 @@ function TodaysPlan(p: StudioProps) {
   const load = () =>
     act('loadPlan', async () => {
       const r = await api.liveShow(pid, { op: 'loadPlan', planId: plan.id })
-      if (r.ok) p.onReview(plan.scene ?? undefined)
+      if (r.ok) p.onReview()
       return r
     })
   return (
@@ -982,10 +1165,34 @@ function EndedSummary({ view, pid, act }: { view: LiveView; pid: string; act: Ac
 
 // ---- Review & go live ----
 
-export function ReviewModal({ view, pid, act, busy, onClose, onFix, startScene }: { view: LiveView; pid: string; act: Act; busy: Busy; onClose: () => void; onFix: (what: 'share' | 'mic' | 'youtube') => void; startScene: string }) {
+export function ReviewModal({
+  view,
+  pid,
+  act,
+  busy,
+  onClose,
+  onFix,
+  startScene
+}: {
+  view: LiveView
+  pid: string
+  act: Act
+  busy: Busy
+  onClose: () => void
+  onFix: (what: 'share' | 'mic' | 'youtube') => void
+  startScene: string
+}) {
+  const [withPoll, setWithPoll] = useState(true)
   const [refused, setRefused] = useState<string | null>(null)
   const asked = useRef(false)
   const confirm = view.confirm?.kind === 'goLive' ? view.confirm : null
+  const listingReview = useListingReview(
+    confirm?.listing ?? {
+      title: view.meta.title,
+      description: view.meta.description,
+      tags: view.show?.extras.tags ?? []
+    }
+  )
   // Opening the review asks main to prepare the stream: the plan it shows is exactly what Yes starts.
   useEffect(() => {
     if (asked.current || confirm) return
@@ -1005,17 +1212,28 @@ export function ReviewModal({ view, pid, act, busy, onClose, onFix, startScene }
     return () => window.removeEventListener('keydown', key, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirm?.id])
-  const lines = readinessOf(view, pid, act, { share: () => (close(), onFix('share')), mic: () => (close(), onFix('mic')), youtube: () => (close(), onFix('youtube')) })
-    .filter((line) => !confirm?.group || line.id === 'youtube' || line.id === 'encoder')
+  const lines = readinessOf(view, pid, act, {
+    share: () => (close(), onFix('share')),
+    mic: () => (close(), onFix('mic')),
+    youtube: () => (close(), onFix('youtube'))
+  }).filter((line) => !confirm?.group || line.id === 'youtube' || line.id === 'encoder')
   const ok = lines.every((l) => l.state === 'ok' || l.state === 'off')
   const sc = view.scene
-  const opening = confirm?.group ? 'Group studio' : startScene === 'intro' ? 'Intro' : (sc?.scenes.find((x) => x.id === startScene)?.name ?? sc?.scenes.find((x) => x.id === sc.sceneId)?.name ?? 'The scene on show')
-  const src = confirm?.group ? `${confirm.groupPresenter}’s screen and group cameras` : view.sourceId ? (view.sources.find((s) => s.id === view.sourceId)?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? 'Picked') : 'Nothing picked'
+  const intro = useIntro()
+  const pending = openingOf(view.settings, startScene, intro?.armed)
+  const firstScene = confirm?.opening?.scene ?? sc?.scenes.find((x) => x.id === (pending.scene ?? sc.sceneId))?.name ?? 'Current scene'
+  const clip = confirm?.opening ? confirm.opening.intro : pending.intro ? (intro?.name ?? 'Intro') : null
+  const opening = confirm?.group ? 'Group studio' : clip ? 'Intro → ' + firstScene : firstScene
+  const src = confirm?.group
+    ? `${confirm.groupPresenter}’s screen and group cameras`
+    : view.sourceId
+      ? (view.sources.find((s) => s.id === view.sourceId)?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? 'Picked')
+      : 'Nothing picked'
   // going live on a planned stream scheduled on YouTube: that same event (main binds it), with the privacy it was scheduled with
   const schedPlan = view.show ? scheduledPlanOf(view.show) : null
   const useEvent = view.show?.extras.useBroadcast ?? null
   const priv = schedPlan?.yt?.privacy ?? view.settings.privacy
-  const thumb = confirm?.group ? confirm.image : sc?.screenThumb ?? view.thumbPreview
+  const thumb = confirm?.group ? confirm.image : (sc?.screenThumb ?? view.thumbPreview)
   return (
     <div className="ls-modal-back" data-test="ls-review-back" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="ls-modal" role="dialog" aria-modal="true" aria-labelledby="ls-review-title" data-test="ls-review">
@@ -1025,83 +1243,107 @@ export function ReviewModal({ view, pid, act, busy, onClose, onFix, startScene }
             ×
           </button>
         </div>
-        <div className="ls-review-body">
-          <div className="ls-review-pic" data-test="ls-review-preview">
-            {thumb ? <img src={thumb} alt="The opening picture" draggable={false} /> : <span className="small muted">The opening picture shows here</span>}
-            <span className="ls-review-pic-tag small">{opening}</span>
-          </div>
-          <dl className="ls-review-rows">
-            <div data-test="ls-review-channel">
-              <dt>Channel</dt>
-              <dd className="ellipsis">
-                <span className="ls-yt" aria-hidden="true">▶</span> YouTube · {view.youtube.channel ?? 'not connected'}
-              </dd>
+        {!listingReview.open && (
+          <div className="ls-review-body">
+            <div className="ls-review-pic" data-test="ls-review-preview">
+              {thumb ? (
+                <img src={thumb} alt="The opening picture" draggable={false} />
+              ) : (
+                <span className="small muted">The opening picture shows here</span>
+              )}
+              <span className="ls-review-pic-tag small">{opening}</span>
             </div>
-            <div data-test="ls-review-visibility" className={priv === 'public' ? 'public' : ''}>
-              <dt>Visibility</dt>
-              <dd>
-                <b>{PRIVACY_NAME[priv]}</b>
-                <span className="small muted"> {PRIVACY_HELP[priv]}</span>
-              </dd>
-            </div>
-            {useEvent && (
-              <div data-test="ls-review-event">
-                <dt>YouTube event</dt>
-                <dd>
-                  Your scheduled event{useEvent.title ? ` “${useEvent.title}”` : ''}
-                  <span className="small muted"> goes live. No second event is made.</span>
+            <dl className="ls-review-rows">
+              <div data-test="ls-review-channel">
+                <dt>Channel</dt>
+                <dd className="ellipsis">
+                  <span className="ls-yt" aria-hidden="true">
+                    ▶
+                  </span>{' '}
+                  YouTube · {view.youtube.channel ?? 'not connected'}
                 </dd>
               </div>
-            )}
-            <div data-test="ls-review-title-row">
-              <dt>Title</dt>
-              <dd className="ellipsis" title={view.meta.title}>
-                {view.meta.title || 'Live (no title yet)'}
-              </dd>
+              <div data-test="ls-review-visibility" className={priv === 'public' ? 'public' : ''}>
+                <dt>Visibility</dt>
+                <dd>
+                  <b>{PRIVACY_NAME[priv]}</b>
+                  <span className="small muted"> {PRIVACY_HELP[priv]}</span>
+                </dd>
+              </div>
+              {useEvent && (
+                <div data-test="ls-review-event">
+                  <dt>YouTube event</dt>
+                  <dd>
+                    Your scheduled event{useEvent.title ? ` “${useEvent.title}”` : ''}
+                    <span className="small muted"> goes live. No second event is made.</span>
+                  </dd>
+                </div>
+              )}
+              <div data-test="ls-review-title-row">
+                <dt>Title</dt>
+                <dd style={{ overflowWrap: 'anywhere' }}>{listingReview.fields.title || 'Add a title or a stream topic'}</dd>
+              </div>
+              <div data-test="ls-review-scene">
+                <dt>Opening scene</dt>
+                <dd>{opening}</dd>
+              </div>
+              {clip && !confirm?.group && (
+                <div>
+                  <dt>Intro video</dt>
+                  <dd className="ellipsis" title={clip}>{clip}</dd>
+                </div>
+              )}
+              <div data-test="ls-review-source">
+                <dt>Share source</dt>
+                <dd className="ellipsis" title={src}>
+                  {src}
+                </dd>
+              </div>
+              <div data-test="ls-review-checks">
+                <dt>Checks</dt>
+                <dd>
+                  {ok && !refused ? (
+                    <span className="ls-checks-ok">
+                      ✓ {confirm?.group ? 'Group studio and encoder ready.' : 'Screen, microphone and encoder ready.'}
+                    </span>
+                  ) : (
+                    <ReadyList lines={lines.filter((l) => l.state === 'bad' || l.state === 'run')} test="ls-review-ready" />
+                  )}
+                  {refused && (
+                    <p className="error-line small" role="alert" data-test="ls-review-refused">
+                      {refused}
+                    </p>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+        <AutoSeo review={listingReview} busy={busy.answer || !confirm} />
+        {!listingReview.open && (
+          <>
+            <OpeningPoll checked={withPoll} kids={!!view.settings.madeForKids} busy={busy.answer} onChange={setWithPoll} />
+            <div className="ls-modal-foot">
+              <button type="button" onClick={close} data-test="ls-review-back-btn">
+                Back
+              </button>
+              <span className="spacer" />
+              <GoLiveButton
+                aria-label="Go live on YouTube"
+                className="ls-go"
+                disabled={!confirm || !ok || busy.answer || !listingReview.ready}
+                title={!confirm ? (refused ?? 'Getting the stream ready…') : undefined}
+                onClick={() => {
+                  const listing = listingReview.listing
+                  if (!confirm || !listingReview.ready || !listing) return
+                  act('answer', () => api.liveAnswer(pid, confirm.id, true, withPoll && !view.settings.madeForKids, listing))
+                  onClose()
+                }}
+                data-test="ls-go-live"
+              />
             </div>
-            <div data-test="ls-review-scene">
-              <dt>Opening scene</dt>
-              <dd>{opening}</dd>
-            </div>
-            <div data-test="ls-review-source">
-              <dt>Share source</dt>
-              <dd className="ellipsis" title={src}>
-                {src}
-              </dd>
-            </div>
-            <div data-test="ls-review-checks">
-              <dt>Checks</dt>
-              <dd>
-                {ok && !refused ? <span className="ls-checks-ok">✓ {confirm?.group ? 'Group studio and encoder ready.' : 'Screen, microphone and encoder ready.'}</span> : <ReadyList lines={lines.filter((l) => l.state === 'bad' || l.state === 'run')} test="ls-review-ready" />}
-                {refused && (
-                  <p className="error-line small" role="alert" data-test="ls-review-refused">
-                    {refused}
-                  </p>
-                )}
-              </dd>
-            </div>
-          </dl>
-        </div>
-        <div className="ls-modal-foot">
-          <button type="button" onClick={close} data-test="ls-review-back-btn">
-            Back
-          </button>
-          <span className="spacer" />
-          <button
-            type="button"
-            className="primary ls-go"
-            disabled={!confirm || !ok || busy.answer}
-            title={!confirm ? (refused ?? 'Getting the stream ready…') : undefined}
-            onClick={() => {
-              if (!confirm) return
-              act('answer', () => api.liveAnswer(pid, confirm.id, true))
-              onClose()
-            }}
-            data-test="ls-go-live"
-          >
-            Go live on YouTube
-          </button>
-        </div>
+          </>
+        )}
       </div>
     </div>
   )
