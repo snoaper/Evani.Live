@@ -100,7 +100,7 @@ test('Windows returns a proposal only and uses the saved local guide, never a re
   for (const bad of [
     null,
     { ...brief, profile: guide },
-    { ...brief, segments: [{ topic: 'Opening', script: 'Private' }] },
+    { ...brief, segments: [{ topic: 'Opening', script: 'Private', sourceId: 'private camera' }] },
   ])
     await assert.rejects(h.build(bad))
   assert.equal(h.jobs.length, 2)

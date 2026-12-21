@@ -1,4 +1,5 @@
 import type { PlannerRequestFn } from './plannerIPC'
+import type { LineupBrief } from './lineupProducer'
 import { startPlannerPeer, type PlannerCallbacks, type PlannerPeer } from './plannerPeer'
 
 type Callbacks = {
@@ -10,10 +11,15 @@ type Callbacks = {
 const lost = 'Lost the connection to the studio.'
 const leaseMs = 8500 // Stop locally before the host's nine-second lease expires.
 
-// A microphone-only briefing. No artwork commands, structured readback or
-// studio data cross this boundary. Build lineup consumes the text separately.
-export function startLineupConversation(request: PlannerRequestFn, callbacks: Callbacks): { stop: () => void } {
+// Snapshot the editor on click, before a microphone permission prompt can
+// delay negotiation. Only the lineup offer carries these private details.
+export function startLineupConversation(
+  request: PlannerRequestFn,
+  callbacks: Callbacks,
+  context?: LineupBrief,
+): { stop: () => void } {
   const id = crypto.randomUUID()
+  const snapshot = context === undefined ? {} : { context: structuredClone(context) }
   let peer: PlannerPeer | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   let watchdog: ReturnType<typeof setTimeout>
@@ -92,7 +98,7 @@ export function startLineupConversation(request: PlannerRequestFn, callbacks: Ca
     const started = startPlannerPeer({
       async exchange(sdp) {
         if (!active()) throw Error()
-        const response = await request({ type: 'offer', id, sdp, lineup: true })
+        const response = await request({ type: 'offer', id, sdp, lineup: true, ...snapshot })
         if (!active() || !response.answer) {
           hostError = response.error || ''
           throw Error()

@@ -210,6 +210,21 @@ button.lp-open,
 .lp-dialog .lp-help + p {
   margin-top: 12px;
 }
+.lp-dialog .lp-privacy {
+  margin-top: 10px;
+}
+.lp-dialog .lp-context {
+  margin: 8px 0 15px;
+}
+.lp-dialog .lp-context ol {
+  margin: 8px 0;
+  max-height: 23vh;
+  overflow: auto;
+}
+.lp-dialog .lp-context li {
+  padding: 6px 0;
+  font-size: 13px;
+}
 @media (max-height: 560px), (max-width: 500px) {
   .lp-dialog .lp-head,
   .lp-dialog .lp-foot,

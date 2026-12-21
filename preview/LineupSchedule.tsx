@@ -313,6 +313,7 @@ export function useLineupSchedule(p: PlannerProps, rows: Row[]) {
     changed,
     busy,
     listing: { title: form.title, description: form.description },
+    localStart: start ? form.day + 'T' + form.time : undefined,
     replaceListing: (title: string, description: string) => patch({ title, description }),
     canPlan: !busy && !review && !mismatch && !instant,
   }

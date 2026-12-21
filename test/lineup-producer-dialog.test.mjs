@@ -39,6 +39,7 @@ const proposal = {
 async function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   const calls = [],
+    requests = [],
     builds = [],
     applied = [],
     partial = new Map()
@@ -47,6 +48,7 @@ async function fixture(t, options = {}) {
     portal,
     owner,
     cursor,
+    peerStarts = 0,
     chosen = 0
   const root = [],
     dialog = [],
@@ -89,6 +91,7 @@ async function fixture(t, options = {}) {
     },
     './plannerPeer': {
       startPlannerPeer(callbacks) {
+        peerStarts++
         peer = callbacks
         void callbacks.exchange('local offer').then(() => callbacks.status('connected'))
         return {
@@ -112,9 +115,11 @@ async function fixture(t, options = {}) {
     network,
   )
   const props = {
-    current: structuredClone(current),
+    current: structuredClone(options.current ?? current),
     replacing: true,
-    async request({ type, lineup }) {
+    async request(command) {
+      requests.push(structuredClone(command))
+      const { type, lineup } = command
       calls.push(type)
       if (type === 'ready') return { ready: options.ready !== false }
       if (type === 'begin') return { active: true }
@@ -217,6 +222,8 @@ async function fixture(t, options = {}) {
     say,
     load,
     calls,
+    requests,
+    peerStarts: () => peerStarts,
     builds,
     applied,
     modal,
@@ -342,6 +349,7 @@ test('An old failure cannot replace a reopened dialog, and a changed outline can
   assert.match(f.body(), /outline changed/)
   await f.click('Back')
   assert.ok(f.button('Build lineup').props.disabled)
+  assert.ok(f.button('Start conversation').props.disabled)
   assert.deepEqual(f.applied, [])
 })
 
@@ -358,4 +366,111 @@ test('Typed planning works without a microphone and rejects malformed model resp
   assert.equal(f.button('Use lineup'), undefined)
   assert.equal(f.field('Show brief').value, 'Make the first vote quick.')
   assert.deepEqual(f.applied, [])
+})
+
+const working = {
+  title: 'The unsaved game night',
+  description: 'Chat chooses a challenge for our host.',
+  start: '2030-07-14T19:30',
+  timezone: 'Europe/London',
+  selected: 2,
+  segments: [
+    { topic: 'Opening', minutes: 4, shot: 'camera', script: 'Welcome back.\nWhich game should we try?' },
+    { topic: 'Play', minutes: 20, shot: 'link', link: 'https://example.com/game', script: 'Look at the blue timer.' },
+    { topic: 'Replay', shot: 'screen', script: 'Can you spot my mistake?' },
+    { topic: 'Goodbye', minutes: 2, shot: 'studio', script: 'Thanks for the challenge.' },
+  ],
+}
+
+test('Voice receives the working lineup only on offer, then reconnect and Build share the updated brief', async (t) => {
+  const f = await fixture(t, { current: working })
+  const note = 'Keep the replay short.'
+  f.edit('Show brief', '  ' + note + '  ')
+  assert.deepEqual(f.requests, [{ type: 'ready' }])
+  assert.equal(f.peerStarts(), 0)
+  await f.click('Start conversation')
+  const first = f.requests[1].id
+  assert.ok(first)
+  const offer = (id, notes) => ({ type: 'offer', id, sdp: 'local offer', lineup: true, context: { ...working, notes } })
+  assert.deepEqual(f.requests, [{ type: 'ready' }, { type: 'begin', id: first }, offer(first, note)])
+  f.say('you', 'Start with a vote.')
+  f.say('producer', 'Two choices?')
+  f.say('you', 'Yes, two.', false)
+  await f.click('End conversation')
+  const transcript = 'Host — Start with a vote.\nProducer — Two choices?\nHost — Yes, two.'
+  assert.equal(f.field('Conversation').value, transcript)
+  f.edit('Show brief', 'Keep the replay under two minutes.')
+  await f.click('Start conversation')
+  const second = f.requests[4].id
+  assert.ok(second)
+  assert.notEqual(first, second)
+  const updated = transcript + '\n\nKeep the replay under two minutes.'
+  assert.deepEqual(f.requests.slice(3), [
+    { type: 'stop', id: first },
+    { type: 'begin', id: second },
+    offer(second, updated),
+  ])
+  assert.equal(f.peerStarts(), 2)
+  await f.click('Build lineup')
+  assert.deepEqual(f.requests.at(-1), { type: 'stop', id: second })
+  assert.deepEqual(f.builds, [f.requests[5].context])
+  assert.deepEqual(f.requests[2], offer(first, note))
+  assert.deepEqual(f.applied, [])
+})
+
+test('A blank call omits context and the first spoken idea becomes the Build brief', async (t) => {
+  const empty = { title: '', description: '', segments: [] }
+  const f = await fixture(t, { current: empty })
+  assert.ok(f.button('Build lineup').props.disabled)
+  await f.click('Start conversation')
+  const id = f.requests[1].id
+  assert.deepEqual(f.requests, [
+    { type: 'ready' },
+    { type: 'begin', id },
+    { type: 'offer', id, sdp: 'local offer', lineup: true },
+  ])
+  f.say('you', 'A game of the week vote.', false)
+  await f.click('Build lineup')
+  assert.deepEqual(f.builds, [{ ...empty, notes: 'Host — A game of the week vote.' }])
+  assert.deepEqual(f.applied, [])
+})
+
+for (const [reason, patch, warning] of [
+  ['a stale selection', { selected: 6 }, /choose a segment/i],
+  ['an invalid date', { start: '2030-02-31T12:00' }, /date and time/i],
+  ['a private link', { segments: [{ ...working.segments[0], link: 'https://printer.local/private' }] }, /public HTTPS/],
+  ['a source ID', { segments: [{ ...working.segments[0], shot: 'window:123' }] }, /unknown shot/i],
+  ['a sensitive script', { segments: [{ ...working.segments[0], script: 'stream key is PRIVATE' }] }, /credentials/i],
+  [
+    'an oversized lineup',
+    { segments: Array.from({ length: 9 }, () => ({ ...working.segments[0], script: 'x'.repeat(12000) })) },
+    /96 KB/,
+  ],
+]) {
+  test('Voice rejects ' + reason + ' before requesting a microphone', async (t) => {
+    const f = await fixture(t, { current: { ...working, selected: 1, ...patch } })
+    await f.click('Start conversation')
+    assert.match(f.body(), warning)
+    assert.doesNotMatch(f.body(), /PRIVATE|window:123|printer\.local/)
+    assert.equal(f.peerStarts(), 0)
+    assert.deepEqual(f.requests, [{ type: 'ready' }])
+    assert.deepEqual(f.builds, [])
+    assert.deepEqual(f.applied, [])
+  })
+}
+
+test('An unsafe typed note cannot reach voice or Build, and a corrected note can start a fresh call', async (t) => {
+  const f = await fixture(t, { current: working })
+  f.edit('Show brief', 'stream key is PRIVATE')
+  await f.click('Start conversation')
+  await f.click('Build lineup')
+  assert.match(f.body(), /credentials/i)
+  assert.equal(f.peerStarts(), 0)
+  assert.deepEqual(f.requests, [{ type: 'ready' }])
+  assert.deepEqual(f.builds, [])
+  f.edit('Show brief', 'Use the current lineup.')
+  await f.click('Start conversation')
+  assert.equal(f.peerStarts(), 1)
+  assert.deepEqual(f.requests.at(-1).context, { ...working, notes: 'Use the current lineup.' })
+  await f.click('End & close')
 })

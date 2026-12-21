@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url)
 const code = buildSync({
   stdin: {
     contents:
-      "export {LineupEditor} from './LineupEditor';export {default as LivePlanner} from './LivePlanner';export * from './lineupTime'",
+      "export {LineupEditor} from './LineupEditor';export {default as LivePlanner} from './LivePlanner';export * from './lineupTime';export {cleanLineupBrief} from '../../../shared/lineupProducer'",
     resolveDir: resolve('src/renderer/src/components'),
   },
   bundle: true,
@@ -182,6 +182,7 @@ async function fixture(segments, planId, eventState, newShow) {
     field,
     edit,
     producer,
+    cleanCurrent: () => app.cleanLineupBrief({ ...producer().current, notes: '' }),
     apply(proposal) {
       producer().apply(proposal)
       render()
@@ -477,7 +478,7 @@ const proposal = {
   ],
 }
 
-test('Windows Producer sees only the outline and applies a reversible, unsaved draft without touching the event', async () => {
+test('Windows Producer sees the working lineup and applies a reversible, unsaved draft without touching the event', async () => {
   const existing = [
     {
       topic: 'Previous topic',
@@ -495,11 +496,25 @@ test('Windows Producer sees only the outline and applies a reversible, unsaved d
   assert.equal(f.producer().build, f.studio.buildLineup)
   assert.equal(f.producer().replacing, true)
   assert.equal(f.producer().disabled, false)
-  assert.deepEqual(f.producer().current, {
+  const timing = { start: '2030-01-03T19:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+  const working = {
     title: details.title,
     description: details.description,
-    segments: [{ topic: 'Previous topic', link: 'https://example.com/demo', minutes: 8 }],
-  })
+    ...timing,
+    selected: 2,
+    segments: [
+      {
+        topic: 'Previous topic',
+        link: 'https://example.com/demo',
+        minutes: 8,
+        script: 'Private lines',
+        shot: 'screen',
+      },
+      { topic: 'Untitled segment 2', script: 'Unsaved private script', shot: 'keep' },
+    ],
+  }
+  assert.deepEqual(f.producer().current, working)
+  assert.deepEqual(f.cleanCurrent(), { ...working, notes: '' })
   f.apply(proposal)
   assert.equal(f.field('lu-title').props.value, proposal.title)
   assert.equal(f.field('lu-description').props.value, proposal.description)
@@ -509,10 +524,12 @@ test('Windows Producer sees only the outline and applies a reversible, unsaved d
   assert.deepEqual(f.producer().current, {
     title: proposal.title,
     description: proposal.description,
+    ...timing,
+    selected: 1,
     segments: [
-      { topic: 'Opening', minutes: 4 },
-      { topic: 'Explain the rules', minutes: 6 },
-      { topic: 'Play', minutes: 15, link: 'https://example.com/game' },
+      { topic: 'Opening', minutes: 4, script: 'Welcome back', shot: 'studio' },
+      { topic: 'Explain the rules', minutes: 6, script: 'Point out the clock', shot: 'camera' },
+      { topic: 'Play', minutes: 15, link: 'https://example.com/game', script: 'Invite guesses', shot: 'link' },
     ],
   })
   assert.equal(f.calls.length, 1)
@@ -522,6 +539,7 @@ test('Windows Producer sees only the outline and applies a reversible, unsaved d
   assert.equal(f.field('lu-title').props.value, details.title)
   assert.equal(f.field('lu-start').props.value, '2030-01-03T19:00')
   assert.equal(f.field('lu-script').props.value, 'Unsaved private script')
+  assert.deepEqual(f.producer().current, working)
   assert.equal(f.button('Undo draft'), undefined)
   f.apply(proposal)
   await f.click('Save to Planner')
@@ -548,13 +566,26 @@ test('Empty and private partial work is handled safely, and closing Producer can
   assert.equal(f.closed(), false)
   await f.click('Add first segment')
   assert.equal(f.producer().replacing, false)
+  assert.deepEqual(f.producer().current, { title: '', description: '', segments: [] })
   f.edit('lu-script', 'Private unsaved text')
   assert.equal(f.producer().replacing, true)
-  assert.deepEqual(f.producer().current, { title: '', description: '', segments: [] })
+  const partial = { script: 'Private unsaved text', shot: 'keep' }
+  assert.deepEqual(f.producer().current, {
+    title: '',
+    description: '',
+    selected: 1,
+    segments: [{ ...partial, topic: 'Untitled segment 1' }],
+  })
   f.edit('lu-title', 'Unsafe\u202e')
   f.edit('lu-topic', 'Keep me')
   f.edit('url', 'https://example.com/?token=sample-text-only')
-  assert.deepEqual(f.producer().current, { title: '', description: '', segments: [{ topic: 'Keep me' }] })
+  assert.deepEqual(f.producer().current, {
+    title: '',
+    description: '',
+    selected: 1,
+    segments: [{ ...partial, topic: 'Keep me' }],
+  })
+  assert.match(f.body(), /Producer skips sensitive text/)
   f.apply({ ...proposal, segments: [{ ...proposal.segments[0], shot: 'link' }] })
   assert.match(f.body(), /include a link/)
   assert.equal(f.field('lu-script').props.value, 'Private unsaved text')
@@ -571,5 +602,85 @@ test('Empty and private partial work is handled safely, and closing Producer can
   await f.click('Close lineup')
   assert.equal(f.producer().disabled, true)
   assert.ok(f.button('Discard changes'))
+  assert.equal(f.calls.length, 1)
+})
+
+test('Producer follows unsaved selection and reorder across blank rows, keeping link-only and multiline script edits', async () => {
+  const f = await fixture([{ topic: 'Opening', target: '@camera', script: 'Old intro' }])
+  f.edit('lu-title', 'Unsaved title')
+  f.edit('lu-description', 'Fresh description')
+  f.edit('lu-script', 'New intro\nAsk chat for tips.')
+  f.edit('number', '12')
+  await f.click('+ Add segment')
+  f.edit('number', '15')
+  f.edit('select', '@screen')
+  assert.equal(f.producer().current.selected, undefined)
+  assert.equal(f.producer().current.segments.length, 1)
+  await f.click('+ Add segment')
+  f.edit('url', 'https://example.com/poll')
+  f.edit('select', '@link')
+  const intro = { topic: 'Opening', minutes: 12, script: 'New intro\nAsk chat for tips.', shot: 'camera' }
+  const poll = { topic: 'Untitled segment 3', link: 'https://example.com/poll', script: '', shot: 'link' }
+  assert.deepEqual(f.cleanCurrent(), {
+    title: 'Unsaved title',
+    description: 'Fresh description',
+    notes: '',
+    selected: 2,
+    segments: [intro, poll],
+  })
+  await f.click('Move segment up')
+  await f.click('Move segment up')
+  assert.deepEqual(f.producer().current.segments, [{ ...poll, topic: 'Untitled segment 1' }, intro])
+  assert.equal(f.producer().current.selected, 1)
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.saved, [])
+})
+
+test('Producer never receives private links, credentials, source identities, event IDs or host permissions', async () => {
+  const f = await fixture(
+    [
+      {
+        topic: 'One',
+        script: 'Safe words',
+        target: 'window:PRIVATE',
+        link: 'https://printer.local/private',
+        deviceId: 'PRIVATE device',
+        approved: true,
+        sourceId: 'PRIVATE source',
+      },
+      {
+        topic: 'Two',
+        script: 'Look here https://example.com/?access_token=PRIVATE',
+        target: '@keep',
+      },
+      {
+        topic: 'Three',
+        script: 'stream key is PRIVATE',
+        link: 'https://example.com/?%74oken=PRIVATE',
+        target: '@camera',
+      },
+    ],
+    'PRIVATE plan',
+    'scheduled',
+  )
+  f.edit('lu-title', 'password: PRIVATE')
+  f.edit('lu-description', 'See https://localhost/PRIVATE')
+  const brief = f.cleanCurrent()
+  assert.deepEqual(brief, {
+    title: '',
+    description: '',
+    notes: '',
+    start: '2030-01-02T18:30',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    selected: 1,
+    segments: [
+      { topic: 'One', script: 'Safe words', shot: 'keep' },
+      { topic: 'Two', script: '', shot: 'keep' },
+      { topic: 'Three', script: '', shot: 'camera' },
+    ],
+  })
+  assert.doesNotMatch(JSON.stringify(f.producer().current), /PRIVATE|printer|approved|target|sourceId|planId|event/)
+  assert.match(f.body(), /Producer skips sensitive text/)
+  assert.equal(f.field('url').props.value, 'https://printer.local/private')
   assert.equal(f.calls.length, 1)
 })

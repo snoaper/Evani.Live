@@ -102,7 +102,7 @@ function fixture(t, options = {}) {
     cost: (usd) => events.push(['cost', usd]),
     transcript: (...args) => events.push(['text', ...args]),
   }
-  const handle = module.exports.startLineupConversation(request, callbacks)
+  const handle = module.exports.startLineupConversation(request, callbacks, options.context)
   t.after(handle.stop)
   function message(type, fields = {}) {
     channel.onmessage({ data: JSON.stringify({ type, ...fields }) })
@@ -160,6 +160,41 @@ test('begin returns an immediate stop handle, exchanges microphone audio only an
   assert.deepEqual(f.events.at(-1), ['cost', 0.0125])
   assert.ok(f.events.some((e) => e[0] === 'text' && e[1] === 'you' && e[2] === 'Make three thumbnails' && e[3]))
   assert.ok(f.requests.every((request) => request.id === id))
+})
+
+test('only the lineup offer receives the editor snapshot captured before microphone permission', async (t) => {
+  const context = {
+    title: 'Puzzle night',
+    description: 'Live puzzle round.',
+    notes: 'Keep it quick.',
+    start: '2031-02-01T18:00',
+    timezone: 'Europe/London',
+    selected: 1,
+    segments: [
+      {
+        topic: 'Round one',
+        script: 'A private draft line.',
+        shot: 'link',
+        link: 'https://example.com/play',
+        minutes: 20,
+      },
+    ],
+  }
+  const snapshot = structuredClone(context)
+  const permission = Promise.withResolvers()
+  const f = fixture(t, { context, permission: permission.promise })
+  await flush()
+  assert.deepEqual(f.types(), ['begin'])
+  context.segments[0].script = 'A later edit'
+  permission.resolve()
+  await f.connect()
+  await f.tick(2000)
+  f.handle.stop()
+  assert.deepEqual(f.types(), ['begin', 'offer', 'check', 'stop'])
+  assert.deepEqual(f.requests[1].context, snapshot)
+  assert.equal(f.requests[1].lineup, true)
+  for (const command of f.requests.filter((r) => r.type !== 'offer')) assert.ok(!('context' in command))
+  assert.deepEqual(f.sent, [{ type: 'session.close' }])
 })
 
 test('Build can synchronously read both partial lines as final before stop releases the host', async (t) => {

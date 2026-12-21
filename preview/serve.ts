@@ -78,7 +78,8 @@ createServer(async (req, res) => {
     }
     if (req.url?.startsWith('/producer/')) {
       const op = req.url.slice('/producer/'.length)
-      const limit = op === 'key' ? 1024 : op === 'agenda-style' ? 6*1024*1024 : op === 'lineup' ? 512*1024 : op === 'offer' || op === 'plan' || op === 'rewrite' ? 100000 : 32768
+      // Planning offers can carry the validated show plus WebRTC SDP.
+      const limit = op === 'key' ? 1024 : op === 'agenda-style' ? 6*1024*1024 : op === 'lineup' || op === 'plan' ? 512*1024 : op === 'offer' || op === 'rewrite' ? 100000 : 32768
       const chunks: Buffer[] = []
       let size = 0
       for await (const chunk of req) {

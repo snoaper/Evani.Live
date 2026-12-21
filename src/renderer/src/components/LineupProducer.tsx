@@ -14,6 +14,7 @@ import './lineupProducer.css'
 
 type Props = {
   current: Omit<LineupBrief, 'notes'>
+  withheld?: boolean
   disabled?: boolean
   replacing?: boolean
   request: PlannerRequestFn
@@ -55,7 +56,10 @@ export function LineupProducer(props: Props) {
 }
 
 const shots = { camera: 'Camera only', studio: 'Studio layout', link: 'Show window' }
-function Conversation({ current, request, build, apply, replacing, close }: Props & { close: () => void }) {
+function count(n: number, label: string) {
+  return n + ' ' + label + (n === 1 ? '' : 's')
+}
+function Conversation({ current, withheld, request, build, apply, replacing, close }: Props & { close: () => void }) {
   const modal = useRef<HTMLDialogElement>(null)
   const file = useRef<HTMLInputElement>(null)
   const call = useRef<ReturnType<typeof startLineupConversation> | undefined>(undefined)
@@ -102,34 +106,54 @@ function Conversation({ current, request, build, apply, replacing, close }: Prop
     stop()
     close()
   }
+  function briefForProducer() {
+    return cleanLineupBrief({ ...current, notes: [transcript.current, notes.trim()].filter(Boolean).join('\n\n') })
+  }
   function talk() {
-    if (call.current || sending.current) return
+    if (call.current || sending.current || changed) return
     warn('')
+    let context: LineupBrief | undefined
+    try {
+      if (
+        current.segments.length ||
+        current.title.trim() ||
+        current.description.trim() ||
+        notes.trim() ||
+        transcript.current.trim()
+      )
+        context = briefForProducer()
+    } catch (e) {
+      warn(e instanceof Error ? e.message : 'Check the current lineup before starting a conversation.')
+      return
+    }
     setVoice('connecting')
     setCost(0)
-    call.current = startLineupConversation(request, {
-      status(state, message) {
-        if (!alive.current) return
-        if (state === 'closed') {
-          call.current = undefined
-          setVoice('idle')
-          if (message) warn(message)
-        } else setVoice(state)
+    call.current = startLineupConversation(
+      request,
+      {
+        status(state, message) {
+          if (!alive.current) return
+          if (state === 'closed') {
+            call.current = undefined
+            setVoice('idle')
+            if (message) warn(message)
+          } else setVoice(state)
+        },
+        cost: setCost,
+        transcript(speaker, text, final) {
+          if (!alive.current) return
+          if (final) {
+            const line = (speaker === 'you' ? 'Host — ' : 'Producer — ') + text
+            transcript.current = [transcript.current, line].filter(Boolean).join('\n')
+            showConversation(transcript.current)
+          }
+          update((old) => ({ ...old, [speaker]: final ? '' : text }))
+        },
       },
-      cost: setCost,
-      transcript(speaker, text, final) {
-        if (!alive.current) return
-        if (final) {
-          const line = (speaker === 'you' ? 'Host — ' : 'Producer — ') + text
-          transcript.current = [transcript.current, line].filter(Boolean).join('\n')
-          showConversation(transcript.current)
-        }
-        update((old) => ({ ...old, [speaker]: final ? '' : text }))
-      },
-    })
+      context,
+    )
   }
-  // An explicit Build sends the reviewed brief and outline. A local file
-  // goes through the same proposal checks without making any model call.
+  // Both actions use the current draft. Import stays entirely local.
   async function prepare(local?: File) {
     if (sending.current || changed) return
     sending.current = true
@@ -143,10 +167,7 @@ function Conversation({ current, request, build, apply, replacing, close }: Prop
         const raw = JSON.parse(await local.text())
         next = cleanLineupProposal(raw, { title: 'Local lineup', description: '', notes: '', segments: [] })
       } else {
-        const brief = cleanLineupBrief({
-          ...current,
-          notes: [transcript.current, notes.trim()].filter(Boolean).join('\n\n'),
-        })
+        const brief = briefForProducer()
         next = cleanLineupProposal(await build(brief), brief)
       }
       if (!alive.current) return
@@ -254,12 +275,54 @@ function Conversation({ current, request, build, apply, replacing, close }: Prop
         <>
           <div className="lp-scroll" key="brief">
             {current.title && <h3>{current.title}</h3>}
-            <p>
-              Talk through one show or type your idea. Producer will suggest a running order, timings, shots, links and
-              a script for each segment.
+            {current.segments.length > 0 ? (
+              <>
+                <details className="lp-context">
+                  <summary>
+                    {count(current.segments.length, 'segment')}
+                    {current.segments.every((s) => s.minutes) &&
+                      ' · ' + current.segments.reduce((n, s) => n + (s.minutes || 0), 0) + ' min'}
+                    {' · ' +
+                      count(current.segments.filter((s) => s.script?.trim()).length, 'script') +
+                      ' · ' +
+                      count(current.segments.filter((s) => s.link).length, 'link')}
+                  </summary>
+                  <ol>
+                    {current.segments.map((row, i) => (
+                      <li key={i}>
+                        <strong>
+                          {i + 1}. {row.topic}
+                        </strong>
+                        {row.minutes ? ' · ' + row.minutes + ' min' : ''}
+                        {current.selected === i + 1 ? ' · Selected' : ''}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+                <p>Tell Producer what you want to change. You can review the new lineup before applying it.</p>
+              </>
+            ) : (
+              <p>
+                Talk through one show or type your idea. Producer will suggest a running order, timings, shots, links
+                and a script for each segment.
+              </p>
+            )}
+            {withheld && (
+              <p role="alert">
+                Producer skips sensitive text and invalid or private links. Check these fields before replacing your
+                lineup.
+              </p>
+            )}
+            <p className="lp-help lp-privacy">
+              Starting a call shares your mic and a copy of this lineup with OpenAI, including unsaved edits, private
+              scripts, shots, timing, links, notes and any conversation shown here. No screen or camera video.
             </p>
             <div className="lp-mic">
-              <button type="button" disabled={!!pending || (!active && !ready)} onClick={active ? stop : talk}>
+              <button
+                type="button"
+                disabled={!!pending || (!active && (!ready || changed))}
+                onClick={active ? stop : talk}
+              >
                 <Mic />
                 {voice === 'connecting' ? 'Cancel connection' : active ? 'End conversation' : 'Start conversation'}
               </button>
@@ -312,10 +375,10 @@ function Conversation({ current, request, build, apply, replacing, close }: Prop
                 onChange={(e) => setNotes(e.target.value)}
               />
             </label>
+            {active && <p className="lp-help">Edits here go to Build lineup or your next call.</p>}
             <p className="lp-help">
-              Build lineup ends the call and sends the conversation, brief, title, description, outline, links and any
-              saved speaking guide to your Codex subscription. Existing private scripts stay here. Codex doesn’t open
-              the links.
+              Build lineup ends the call and sends the conversation, brief, full lineup and any saved speaking guide to
+              your Codex subscription. Links stay closed until you choose to open them.
             </p>
             {!!pending && (
               <p className="lp-count" role="status">

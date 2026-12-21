@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../src/shared/liveProducer'
 import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
 import { LineupProducer } from '../src/renderer/src/components/LineupProducer'
 import type { LineupProposal } from '../src/shared/lineupProducer'
+import { lineupSnapshot } from '../src/shared/lineupSnapshot'
 import { planVoice } from './planVoice'
 import { studioBuildLineup } from './speakingClient'
 import {
@@ -74,6 +75,10 @@ export function Lineup(p: Props) {
   const [discard, ask] = useState(false)
   const row = rows[index]
   const schedule = useLineupSchedule(p, rows)
+  const { current, withheld } = useMemo(
+    () => lineupSnapshot('mac', schedule.listing, rows, index, schedule.localStart),
+    [schedule.listing.title, schedule.listing.description, schedule.localStart, rows, index],
+  )
   const [backup, setBackup] = useState<{
     rows: Row[]
     index: number
@@ -238,12 +243,8 @@ export function Lineup(p: Props) {
             <LineupProducer
               request={planVoice}
               build={(input) => studioBuildLineup(input, p.booking.channelName ? p.booking.accountRevision : undefined)}
-              current={{
-                ...schedule.listing,
-                segments: rows
-                  .filter((r) => r.topic.trim())
-                  .map(({ topic, link, minutes }) => ({ topic, link, minutes })),
-              }}
+              current={current}
+              withheld={withheld}
               replacing={
                 !!(
                   schedule.listing.title ||

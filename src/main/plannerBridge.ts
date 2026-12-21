@@ -1,5 +1,6 @@
 import { PlannerBudget, ProducerModelError } from './plannerModel'
 import type { PlannerRequest, PlannerResponse } from '../shared/plannerIPC'
+import { cleanLineupBrief, type LineupBrief } from '../shared/lineupProducer'
 
 type Call = { id: string; owner: string; budget: PlannerBudget; abort: AbortController; seen: number; offered: boolean }
 
@@ -23,6 +24,13 @@ export function createPlannerBridge(
   }
   async function receive(request: PlannerRequest, owner: string): Promise<PlannerResponse> {
     check()
+    if (
+      request &&
+      typeof request === 'object' &&
+      'context' in request &&
+      (request.type !== 'offer' || request.lineup !== true)
+    )
+      return { error: 'Lineup details are only available for a lineup conversation.' }
     if (request?.type === 'ready') return { ready: !!key() && available() }
     if (
       !request ||
@@ -65,6 +73,16 @@ export function createPlannerBridge(
       /^m=video\s/m.test(request.sdp)
     )
       return { error: 'Invalid voice connection.' }
+    // Validate IPC and HTTP input again on the trusted side, before consuming
+    // the offer or starting a billable voice session.
+    let context: LineupBrief | undefined
+    if (request.context !== undefined) {
+      try {
+        context = cleanLineupBrief(request.context)
+      } catch {
+        return { error: 'Check the lineup details, script lengths and links before starting voice planning.' }
+      }
+    }
     call.offered = true
     try {
       const answer = await call.budget.exchange(
@@ -72,6 +90,7 @@ export function createPlannerBridge(
         request.sdp,
         AbortSignal.any([call.abort.signal, AbortSignal.timeout(18000)]),
         request.lineup,
+        context,
       )
       check()
       return active === call ? { answer } : { active: false }

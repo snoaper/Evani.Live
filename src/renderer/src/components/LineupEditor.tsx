@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { agendaLink } from '../../../shared/agendaLinks'
-import type { LineupBrief, LineupProposal } from '../../../shared/lineupProducer'
+import type { LineupProposal } from '../../../shared/lineupProducer'
+import { lineupSnapshot } from '../../../shared/lineupSnapshot'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../../../shared/liveProducer'
 import { canReschedule, type PlannedStream, type PlanYtState } from '../../../shared/liveShow'
 import { unsafeScript } from '../../../shared/speakingProfile'
@@ -82,29 +83,12 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
         (s.target && s.target !== '@keep'),
     )
   )
-  // Only the show concept and outline belong in a planning request. Keep
-  // private scripts, source choices and event identifiers in this editor.
-  const outline = useMemo<Omit<LineupBrief, 'notes'>>(
-    () => ({
-      title: unsafeScript(fields.title) ? '' : fields.title,
-      description: unsafeScript(fields.description) ? '' : fields.description,
-      segments: rows.flatMap(({ topic, minutes, link }) => {
-        if (!topic.trim() || unsafeScript(topic)) return []
-        const url = link && !unsafeScript(link) ? agendaLink(link) : ''
-        return [
-          {
-            topic: topic.trim(),
-            ...(minutes && Number.isInteger(minutes) && minutes > 0 && minutes <= LINEUP_MINUTES_LIMIT
-              ? { minutes }
-              : {}),
-            ...(url && { link: url }),
-          },
-        ]
-      }),
-    }),
-    [fields.title, fields.description, rows],
-  )
   const at = localStart(fields.when, saved?.at)
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const { current, withheld } = useMemo(
+    () => lineupSnapshot('windows', fields, rows, index, at ? fields.when : undefined),
+    [fields, rows, index, at],
+  )
   const { starts, total } = estimatedStarts(rows, at)
   const needsDate = !!saved?.id || !!newShow
   const reviewLabel = saved?.linked
@@ -392,7 +376,8 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
           <LineupProducer
             request={api.planVoice}
             build={api.buildLineup}
-            current={outline}
+            current={current}
+            withheld={withheld}
             replacing={replacing}
             disabled={producerDisabled}
             apply={applyDraft}
@@ -417,7 +402,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
               />
             </label>
             <label>
-              Date and time · {Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'}
+              Date and time · {timezone || 'Local'}
               <input
                 type="datetime-local"
                 data-test="lu-start"
@@ -439,11 +424,18 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
               />
             </label>
             <p>
-              {saved.linked
-                ? 'Saving changes your local plan. Review the event before updating YouTube.'
-                : at || needsDate
-                  ? 'Save to Planner, then review the title, description and time before scheduling on YouTube.'
-                  : 'Add a date to save a plan in Planner. Leave it blank for an unscheduled stream.'}
+              {withheld ? (
+                <span role="alert">
+                  Producer skips sensitive text and invalid or private links. Check these fields before replacing your
+                  lineup.
+                </span>
+              ) : saved.linked ? (
+                'Saving changes your local plan. Review the event before updating YouTube.'
+              ) : at || needsDate ? (
+                'Save to Planner, then review the title, description and time before scheduling on YouTube.'
+              ) : (
+                'Add a date to save a plan in Planner. Leave it blank for an unscheduled stream.'
+              )}
             </p>
           </section>
           <section aria-label="Agenda order" className="lu-order">
@@ -633,8 +625,8 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
                   />
                 </label>
                 <p>
-                  Scripts stay on this PC, separate from the agenda page and YouTube. Keep passwords and keys out of
-                  this lineup.
+                  Voice and Build lineup share these scripts with Producer. Scripts stay off the agenda page and
+                  YouTube. Keep passwords and keys out of this lineup.
                 </p>
               </>
             )}

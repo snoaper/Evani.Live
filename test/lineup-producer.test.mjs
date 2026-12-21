@@ -11,7 +11,7 @@ const code = buildSync({
 }).outputFiles[0].text
 const mod = { exports: {} }
 new Function('module', code)(mod)
-const { cleanLineupBrief, cleanLineupProposal } = mod.exports
+const { cleanLineupBrief, cleanLineupProposal, safeLineupText, safeLineupLink, LINEUP_BRIEF_BYTES } = mod.exports
 
 const empty = { title: '', description: '', notes: '', segments: [] }
 const brief = { ...empty, notes: 'Compare two different microphones.' }
@@ -53,9 +53,83 @@ test('the brief accepts spoken notes, a listing or a topic and keeps only editor
   assert.throws(() => cleanLineupBrief(empty), /topic/)
   assert.throws(() => cleanLineupBrief({ ...brief, notes: 'a'.repeat(40001) }), /40,000/)
   assert.equal(cleanLineupBrief({ ...brief, notes: 'a'.repeat(40000) }).notes.length, 40000)
-  for (const extra of [{ script: 'Keep me private' }, { cameraId: 'rear' }, { target: 'window:1' }, { shot: 'studio' }])
+  for (const extra of [{ sourceId: 'screen-name' }, { cameraId: 'rear' }, { target: 'window:1' }, { approved: true }])
     assert.throws(() => cleanLineupBrief({ ...brief, segments: [{ topic: 'Test', ...extra }] }), /unexpected/)
   assert.throws(() => cleanLineupBrief({ ...brief, videoId: 'private' }), /unexpected/)
+})
+
+test('editor context preserves local timing, selection, partial scripts, exact URLs and shot intentions', () => {
+  const script = '  [pause]\r\nThe other day I said, “let’s test this.”\n\nWhat do you think?  '
+  const link = 'https://example.com/Audio%20Demo?clip=MicA&t=37#Listen'
+  const context = {
+    ...empty,
+    start: '2032-02-29T23:59',
+    timezone: 'Europe/London',
+    selected: 5,
+    segments: [
+      { topic: 'Opening', script, minutes: 8, shot: 'camera' },
+      { topic: 'First take', shot: 'studio', script: '' },
+      { topic: 'First take', shot: 'link', link },
+      { topic: 'Another page', shot: 'link' },
+      { topic: 'Show the mixer', shot: 'screen' },
+      { topic: 'Stay here', shot: 'keep' },
+    ],
+  }
+  assert.deepEqual(cleanLineupBrief(context), context)
+  assert.equal(safeLineupText(script), script)
+  assert.equal(safeLineupLink(link), link)
+  assert.deepEqual(cleanLineupBrief({ ...empty, segments: [{ topic: ' ', script }, { script }, { link }] }).segments, [
+    { topic: 'Segment 1', script },
+    { topic: 'Segment 2', script },
+    { topic: 'Segment 3', link },
+  ])
+  // An old proposal still opens with the new context. Context-only fields
+  // never turn into schedule or device instructions in a file.
+  assert.deepEqual(cleanLineupProposal(plan, context), plan)
+  for (const extra of [{ start: context.start }, { timezone: context.timezone }, { selected: 1 }])
+    assert.throws(() => cleanLineupProposal({ ...plan, ...extra }, context), /unexpected/)
+  assert.throws(() => segment({ shot: 'keep' }), /shot/)
+})
+
+test('only valid local clock values, time zones, one-based selections and safe shot labels are accepted', () => {
+  for (const start of [
+    '2031-02-29T09:30',
+    '2031-05-04T24:00',
+    '2031-05-04T08:30Z',
+    '2031-05-04T08:30:00',
+    'tomorrow',
+    null,
+  ])
+    assert.throws(() => cleanLineupBrief({ ...brief, start }), /local start/)
+  for (const timezone of ['Not/Real', 'Europe/London\n', 'Europe/Paris (CET)', '', null])
+    assert.throws(() => cleanLineupBrief({ ...brief, timezone }), /time zone/)
+  for (const selected of [0, -1, 2, NaN, 1.5, '1', null])
+    assert.throws(() => cleanLineupBrief({ ...brief, segments: [row], selected }), /Choose a segment/)
+  assert.throws(() => cleanLineupBrief({ ...brief, selected: 1 }), /Choose a segment/)
+  for (const shot of ['screen:4', 'window-id', 'camera1', null, { id: 'secret' }])
+    assert.throws(() => cleanLineupBrief({ ...brief, segments: [{ topic: 'Mix', shot }] }), /shot/)
+  for (const script of [null, 42, { text: 'Intro' }, 'a'.repeat(12001), 'Hidden\u202etext'])
+    assert.throws(() => cleanLineupBrief({ ...brief, segments: [{ topic: 'Mix', script }] }), /script/)
+})
+
+test('18 unsaved scripts survive intact and the aggregate UTF-8 limit includes JSON overhead', () => {
+  const context = {
+    ...brief,
+    selected: 18,
+    timezone: 'UTC',
+    segments: Array.from({ length: 18 }, (_, i) => ({
+      topic: 'Round ' + (i + 1),
+      minutes: 10,
+      script: 'é'.repeat(2500),
+    })),
+  }
+  assert.deepEqual(cleanLineupBrief(context), context)
+  const free = LINEUP_BRIEF_BYTES - Buffer.byteLength(JSON.stringify(context))
+  assert.ok(free > 2)
+  context.notes += 'x'.repeat(free)
+  assert.equal(Buffer.byteLength(JSON.stringify(cleanLineupBrief(context))), 96 * 1024)
+  for (const notes of [context.notes + 'x', context.notes.slice(0, -1) + 'é', context.notes.slice(0, -1) + '"'])
+    assert.throws(() => cleanLineupBrief({ ...context, notes }), /96 KB/)
 })
 
 test('a complete proposal can suggest public links without fetching or accepting source IDs or actions', (t) => {
@@ -139,11 +213,13 @@ test('invalid scripts and credentials fail without returning sensitive data in e
     for (const action of [
       () => cleanLineupBrief({ ...brief, notes: secret }),
       () => cleanLineupBrief({ ...brief, description: secret }),
+      () => cleanLineupBrief({ ...brief, segments: [{ ...row, script: secret }] }),
       () => proposal({ title: secret }),
       () => segment({ script: secret }),
       () => segment({ topic: secret }),
     ])
       assert.throws(action, (e) => !e.message.includes('PRIVATE'))
+    assert.equal(safeLineupText(secret), '')
   }
   for (const value of ['https://example.org/a', 'www.example.com', 'name@example.com', '<i>Private</i>']) {
     assert.throws(() => proposal({ title: value }))
@@ -183,6 +259,9 @@ test('both inputs and generated links reject credentials, nested redirects, toke
     'https://example.org/?url=//localhost',
   ]) {
     assert.throws(() => cleanLineupBrief({ ...brief, segments: [{ topic: 'Open', link }] }))
+    assert.throws(() => cleanLineupBrief({ ...brief, segments: [{ topic: 'Open', script: 'Check ' + link }] }))
+    assert.equal(safeLineupText('Check ' + link), '')
+    assert.equal(safeLineupLink(link), '')
     assert.throws(() => segment({ link }))
   }
   assert.throws(() => cleanLineupBrief({ ...brief, notes: 'Try https://example.org/?key=x.' }))

@@ -169,6 +169,7 @@ async function bundle() {
     ['desktop.cjs', 'studio:lineup'],
     ['desktop.cjs', 'studio:buildLineup'],
     ['studio.js', 'Build lineup'],
+    ['studio.js', 'lp-context'],
     ['studio.js', 'Open lineup file'],
     ['desktop.cjs', 'studio:segmentWindow'],
     ['studio.js', 'Save lineup'],
@@ -477,10 +478,14 @@ say "Publish number two" to replace only its thumbnail without going live.
 
 Lineup and rehearsal
 Use Talk to Producer inside Lineup to discuss one show or type a brief.
-Paste the exact links to demos. Build lineup ends voice planning and
-sends the conversation, notes, title, description, outline, links and
-saved speaking guide to your Codex subscription. Review the private
-scripts and links, then Use lineup. Verify links before you go live.
+Start conversation shares your microphone and the current show with
+OpenAI. This includes unsaved edits, timing, scripts, shots, public
+links, selected segment, notes and the transcript in this dialog.
+Start a new call to share later edits. Paste exact links to demos.
+Build lineup ends voice planning and sends the full draft, notes,
+conversation and any saved speaking guide to your Codex subscription.
+Review the scripts and links, then choose Use lineup. Verify links
+before you go live.
 Open lineup file loads an Evani JSON proposal locally for review.
 
 While off air, open Project Setup, Planner, then Lineup. Set the title,

@@ -101,6 +101,7 @@ function fixture(windows = false) {
     fakeProcess,
   )
   state.generate = mod.exports.generateLineup
+  state.publicError = mod.exports.lineupError
   return state
 }
 
@@ -165,6 +166,59 @@ test('Mac plans a complete show using only the reviewed brief and cleaned speaki
   assert.equal(segment.properties.minutes.type, 'integer')
 })
 
+test('a targeted voice edit receives the whole current editor on stdin, with no private context in CLI arguments or files', async () => {
+  const f = fixture()
+  const input = {
+    ...brief,
+    start: '2034-05-01T21:15',
+    timezone: 'Europe/London',
+    selected: 2,
+    notes: 'Producer — Expand to eight segments.\nHost — Keep both. Only update this script.',
+    segments: [
+      { ...brief.segments[0], shot: 'camera', script: proposal.segments[0].script },
+      { ...proposal.segments[1], script: 'This is an unsaved line about the red microphone.' },
+    ],
+  }
+  assert.deepEqual(await f.generate(input), proposal)
+  const job = f.calls[1]
+  assert.deepEqual(JSON.parse(job.input.split('\n').at(-1)), { brief: input })
+  assert.match(job.input, /host's own words take precedence/i)
+  assert.match(job.input, /one-based segment/i)
+  assert.match(job.input, /scripts word for word/i)
+  assert.match(job.input, /exact public links/i)
+  assert.match(job.input, /Never put private scripts/i)
+  assert.doesNotMatch(
+    JSON.stringify([job.files, job.args, job.options]),
+    /red microphone|Europe\/London|2034-05-01|eight segments/,
+  )
+})
+
+test('verbatim private script paragraphs cannot leak into a new public listing', async () => {
+  const f = fixture()
+  const line = 'This private paragraph is for the host to rehearse alone.'
+  const input = { ...brief, segments: [{ ...brief.segments[0], script: 'First line.\n\n' + line }] }
+  for (const patch of [{ title: line }, { description: 'Listen carefully. ' + line.toUpperCase() }]) {
+    f.events = turn(message({ ...proposal, ...patch }))
+    await assert.rejects(f.generate(input), {
+      message: 'Could not read a complete show plan from Codex. Your lineup is unchanged.',
+    })
+  }
+  const alreadyPublic = { ...proposal, description: line }
+  f.events = turn(message(alreadyPublic))
+  assert.deepEqual(await f.generate({ ...input, description: line }), alreadyPublic)
+})
+
+test('excessive editor context gives a safe actionable error before starting Codex', async () => {
+  const f = fixture()
+  const segments = Array.from({ length: 18 }, () => ({ topic: 'Private material', script: 'é'.repeat(3000) }))
+  await assert.rejects(f.generate({ ...brief, segments }), (error) => {
+    assert.match(f.publicError(error), /96 KB/)
+    assert.doesNotMatch(f.publicError(error), /Private material|é/)
+    return true
+  })
+  assert.deepEqual(f.calls, [])
+})
+
 test('Windows uses the bundled runtime and can plan without a speaking profile', async () => {
   const f = fixture(true)
   assert.deepEqual(await f.generate(brief), proposal)
@@ -189,6 +243,9 @@ test('an unsafe or malformed brief never reaches a child process', async () => {
     { ...brief, title: 'x'.repeat(101) },
     { ...brief, segments: [{ topic: 'Mic test', minutes: 1.5 }] },
     { ...brief, segments: [{ topic: 'Bad', link: 'file:///private' }] },
+    { ...brief, segments: [{ topic: 'Camera', sourceId: 'private' }] },
+    { ...brief, segments: [{ topic: 'Host', script: 'token=sample-value' }] },
+    { ...brief, segments: [{ topic: 'Host', script: 'Look at https://localhost/private' }] },
   ])
     await assert.rejects(f.generate(invalid), (e) => !e.message.includes('sample-value'))
   assert.deepEqual(f.calls, [])
