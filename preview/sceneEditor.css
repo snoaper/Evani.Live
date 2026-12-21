@@ -1,0 +1,84 @@
+.ev-inline[aria-label='Scenes'] > div > button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ev-inline[aria-label='Scenes'] .ev-scene-add,
+.ev-inline[aria-label='Scenes'] .ev-scene-edit {
+  border-color: #445160;
+  padding: 6px 12px;
+  font-weight: 650;
+  margin-block: 4px;
+}
+.ev-inline[aria-label='Scenes'] .ev-scene-add {
+  color: var(--mint);
+  border-color: #258266;
+  background: #153930;
+}
+.ev-scene-editor form,
+.ev-scene-editor label {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.ev-scene-editor label {
+  gap: 5px;
+  font-weight: 650;
+}
+.ev-checkout.ev-scene-editor :is(input[type='text'], select) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  color: #eef5fb;
+  background: #10161e;
+  border: 1px solid #495869;
+  border-radius: 7px;
+  font: inherit;
+  padding: 9px;
+}
+.ev-scene-editor .ev-scene-replace,
+.ev-scene-layout,
+.ev-scene-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ev-scene-replace input {
+  accent-color: var(--mint);
+  margin: 0;
+  width: 16px;
+  height: 16px;
+}
+.ev-scene-layout {
+  background: #10161e;
+  border-radius: 9px;
+  padding: 10px;
+}
+.ev-scene-layout svg {
+  flex-shrink: 0;
+}
+.ev-scene-layout strong {
+  color: var(--mint);
+}
+.ev-scene-editor p {
+  overflow-wrap: anywhere;
+}
+.ev-scene-editor p[role='alert'] {
+  color: #ffcd96;
+}
+.ev-scene-actions button {
+  flex: 1;
+}
+.ev-checkout.ev-scene-editor button.ev-scene-delete {
+  padding-block: 7px;
+  color: #ffa9ac;
+  border-radius: 9px;
+}
+.ev-checkout.ev-scene-editor button.ev-scene-delete:hover {
+  background: #482632;
+}
+.ev-checkout.ev-scene-editor button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

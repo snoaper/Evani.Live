@@ -43,6 +43,27 @@
 .ev-find a:hover {
   text-decoration: underline;
 }
+.ev-discovery summary {
+  cursor: pointer;
+  color: var(--mint);
+  font-weight: 650;
+}
+.ev-find-link {
+  margin-top: 6px;
+}
+.ev-find-link input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+  background: #10161c;
+  color: #edf2f7;
+  border: 1px solid #384451;
+  border-radius: 6px;
+  font: inherit;
+}
+.ev-discovery [role='alert'] {
+  color: #ffcd96;
+}
 .ev-discovery > div:empty {
   display: none;
 }

@@ -333,6 +333,24 @@ export const STANDARD_SCENES = [
 export type StandardSceneId = (typeof STANDARD_SCENES)[number]['id']
 export const isStandardScene = (id: unknown): id is StandardSceneId => STANDARD_SCENES.some((s) => s.id === id)
 
+// Keep the familiar starter order while respecting the host's own names, additions and removals.
+// The studio, project setup and Dynamic deck all read the same saved rows.
+export function orderedScenes<T extends Pick<LiveScene, 'id'>>(scenes: readonly T[]): T[] {
+  const first = STANDARD_SCENES.flatMap(s => scenes.filter(row => row.id === s.id))
+  return [...first, ...scenes.filter(row => !isStandardScene(row.id))]
+}
+
+export function sceneToolsFor(scenes: readonly Pick<LiveScene, 'id' | 'name'>[], id: string, live: boolean) {
+  const current = scenes.find(row => row.id === id)
+  const paired = id === PAIR_SCENE_ID
+  return {
+    id, name: current?.name ?? '', paired,
+    canAdd: !!current && !paired && scenes.length < SCENES_MAX,
+    canRename: !!current,
+    canRemove: !!current && !(paired && live) && scenes.some(row => row.id !== id && row.id !== PAIR_SCENE_ID)
+  }
+}
+
 // The camera fills the whole picture, in front of the shared screen (the banner stays on top).
 export const FULL_BOX: LayoutBox = { x: 0, y: 0, w: 1, h: 1 }
 

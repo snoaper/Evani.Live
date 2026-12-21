@@ -18,9 +18,15 @@
   min-width: 0;
   max-width: 100%;
 }
+#ls-studio-link {
+  flex: 1 1 300px;
+  min-width: 0;
+  max-width: 100%;
+}
 .ls-studio-events {
   display: grid;
   gap: 6px;
+  margin-top: 10px;
   max-height: 240px;
   overflow: auto;
 }

@@ -624,6 +624,7 @@ export interface LiveBannerDataView {
 }
 
 export interface LiveSceneView {
+  scenesReady?: boolean
   // hotkey: "Ctrl+Alt+1" or null; share: what it shares in words (null: keeps what is shared)
   scenes: { id: string; name: string; hotkey: string | null; share: string | null }[]
   sceneId: string

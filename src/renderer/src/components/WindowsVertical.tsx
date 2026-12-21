@@ -4,6 +4,7 @@ import { cleanPortrait, defaultPortrait, paintScreen, type PortraitLayout } from
 import { cameraGeometry, defaultCrop } from '../../../shared/cameraFrame'
 import { cleanOrder, containRect, layoutPixels, screenBounds, type Rect } from '../../../shared/liveLayout'
 import { PRIVACY_NAME, type LiveConfirm, type LiveVerticalChoice, type LiveVerticalEvents, type LiveVerticalOptions, type LiveView } from '../../../shared/liveStream'
+import { youtubeEventId } from '../../../shared/youtubeEventId'
 import { api } from '../util'
 import { isCameraPair, pairNames } from './CameraPair'
 import './windowsVertical.css'
@@ -228,7 +229,9 @@ export function VerticalReview({ pid, confirm, busy, view, answer, change }: {
   const event = confirm.verticalEvent
   const [mode, setMode] = useState<Mode | 'off'>(confirm.verticalRequired ? 'custom' : 'off')
   const [events, setEvents] = useState<LiveVerticalEvents>()
-  const [pending, setPending] = useState<'list' | 'pick'>()
+  const [pending, setPending] = useState<'list' | 'lookup' | 'pick'>()
+  const [link, setLink] = useState('')
+  const [preview, setPreview] = useState(false)
   const [keys, setKeys] = useState<LiveVerticalOptions>()
   const [revision, setRevision] = useState(0)
   const [selected, setSelected] = useState('')
@@ -289,17 +292,29 @@ export function VerticalReview({ pid, confirm, busy, view, answer, change }: {
 
   // Picking an event creates a fresh review in main. Only that new review ID
   // can carry confirmation, and opening this picker suspends the current one.
-  async function find() {
+  async function find(lookup = false) {
+    if (pending) return
+    const id = lookup ? youtubeEventId(link) : undefined
+    if (lookup && !id) {
+      setStudioError('Paste a YouTube Studio link, watch link or 11-character video ID. Keep your stream key private.')
+      return
+    }
     change(null)
     setStudioError('')
-    setPending('list')
+    setPending(id ? 'lookup' : 'list')
     setEvents(undefined)
-    try { setEvents(await api.liveVerticalEvents(pid, confirm.id)) }
-    catch { setEvents({ ok: false, error: 'Couldn’t load Studio events. Check your YouTube connection and refresh.' }) }
+    setLink('')
+    try {
+      const result = id
+        ? await api.liveVerticalEvents(pid, confirm.id, id)
+        : await api.liveVerticalEvents(pid, confirm.id)
+      setEvents(result)
+      if (result.ok && result.events.length) setPreview(false)
+    } catch { setEvents({ ok: false, error: 'Couldn’t load Studio events. Check your YouTube connection and refresh.' }) }
     finally { setPending(undefined) }
   }
   async function pick(id: string) {
-    if (!events?.ok || !events.events.some(item => item.id === id && ready(item)) || pending) return
+    if (link || !events?.ok || !events.events.some(item => item.id === id && ready(item)) || pending) return
     setStudioError('')
     setPending('pick')
     try {
@@ -320,12 +335,14 @@ export function VerticalReview({ pid, confirm, busy, view, answer, change }: {
             </select>
           </>
         ) : <b>{searching ? 'Choose a Studio event' : 'Widescreen only'}</b>}
-        <button type="button" disabled={!!pending} onClick={find} data-test="ls-find-stream">
+        <button type="button" disabled={!!pending} onClick={() => find()} data-test="ls-find-stream">
           {pending === 'list' ? 'Finding…' : searching ? 'Refresh events' : event ? 'Change event' : 'Add 9:16 · Find stream'}
         </button>
         <button type="button" onClick={openStudio}>YouTube Studio ↗</button>
         {searching && <button type="button" disabled={!!pending} onClick={() => {
           setEvents(undefined)
+          setLink('')
+          setPreview(false)
           setStudioError('')
           change(mode === 'off' ? undefined : null)
         }}>Cancel</button>}
@@ -334,20 +351,52 @@ export function VerticalReview({ pid, confirm, busy, view, answer, change }: {
       {studioError && <p className="error-line" role="alert">{studioError}</p>}
       {searching && (
         <>
-          <p className="small">In Studio, set up Stream now or a scheduled event with Vertical canvas, Auto-start and a widescreen key. Match this review’s settings · {PRIVACY_NAME[visibility]} · {audienceLabel(audience)}.</p>
+          <p className="small">In YouTube Studio, prepare Stream now or a scheduled event with Vertical canvas, Auto-start and a widescreen key. Match this review’s settings · {PRIVACY_NAME[visibility]} · {audienceLabel(audience)}.</p>
           <p className="small muted">Public Stream now events can reach the Shorts feed. Scheduled streams are excluded. Choosing an event only updates this review.</p>
+          <div className="ls-vertical-line">
+            <label htmlFor="ls-studio-link">Missing stream?</label>
+            <input id="ls-studio-link" type="text" autoComplete="off" spellCheck={false} maxLength={2048}
+              aria-label="YouTube Studio link, watch link or video ID"
+              placeholder="YouTube Studio link, watch link or video ID" value={link} disabled={!!pending}
+              onChange={e => { setLink(e.currentTarget.value); setStudioError('') }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  void find(true)
+                }
+              }} />
+            <button type="button" disabled={!!pending || !link.trim()} onClick={() => find(true)}>
+              {pending === 'lookup' ? 'Looking up…' : 'Look up'}
+            </button>
+          </div>
           {events && !events.ok && <p className="error-line" role="alert">{events.error}</p>}
-          {events?.ok && !events.events.length && <p role="status">No waiting events. Finish setup in Studio and refresh events.</p>}
-          {events?.ok && (
+          {events?.ok && !events.events.length && (
+            <p role="status">No waiting events found for <b>{view.youtube?.channel || 'the connected channel'}</b>. You can preview off air now. To stream, finish setup in Studio and refresh events or paste the event link above.</p>
+          )}
+          {!link && events?.ok && events.events.length > 0 && (
             <div className="ls-studio-events" aria-label="YouTube Studio events" role="group">
               {events.events.map(item => (
                 <button type="button" key={item.id} disabled={!!pending || !ready(item)} onClick={() => pick(item.id)} data-event={item.id}>
                   <strong>{studioTime(item.at)} · {item.title}</strong>
                   <span>{item.privacy} · {audienceLabel(item.madeForKids)} · {item.id}</span>
-                  {!ready(item) && <span>Check visibility, audience, widescreen key and Auto-start in Studio.</span>}
+                  {!ready(item) && <span>{item.privacy !== visibility || item.madeForKids !== audience
+                    ? 'Visibility or audience differs from this review. Match both before selecting.'
+                    : 'Assign a widescreen key and turn on Auto-start in Studio, then refresh.'}</span>}
                 </button>
               ))}
             </div>
+          )}
+          {events && (!events.ok || !events.events.some(ready)) && (
+            <>
+              <button type="button" aria-expanded={preview} onClick={() => setPreview(v => !v)}>
+                {preview ? 'Hide preview' : 'Preview 9:16 off air'}
+              </button>
+              {preview && <div className="ls-vertical-body">
+                <PortraitGuide mode="custom" view={view} layout={layout} change={edit} disabled={busy} />
+                <p><b>Off-air preview</b> · This uses your current scene. It doesn’t create an event or send video to YouTube.</p>
+              </div>}
+            </>
           )}
           {pending === 'pick' && <p role="status">Checking this event…</p>}
         </>

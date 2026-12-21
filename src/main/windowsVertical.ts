@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { cleanPortrait } from '../../preview/portrait'
 import type { LiveVerticalChoice } from '../shared/liveStream'
 import type { UseBroadcast } from '../shared/liveShow'
+import { youtubeEventId } from '../shared/youtubeEventId'
 import {
   getBroadcast,
   getStream,
   listUpcomingCalendar,
   myChannel,
+  YtError,
   type YtBroadcast,
   type YtClient,
   type YtStream,
@@ -19,16 +21,28 @@ interface Review {
   channelId: string
   event: UseBroadcast
   original?: YtBroadcast
+  outsideCalendar?: boolean
   privacy: string
   madeForKids: boolean
   current(): boolean
 }
 
 export class VerticalError extends Error {}
-export const verticalProblem = (e: unknown) =>
-  e instanceof VerticalError
-    ? e.message
-    : 'Could not verify the YouTube Studio event and stream keys. Refresh and try again.'
+export function verticalProblem(e: unknown) {
+  if (e instanceof VerticalError) return e.message
+  // Never forward the response body. It can contain private stream details.
+  if (e instanceof YtError) {
+    if (e.reason === 'network') return 'Couldn’t reach YouTube. Check your connection and try again.'
+    if (e.reason === 'incompleteCalendar') return 'YouTube returned an incomplete schedule. Refresh events.'
+    if (e.reason === 'liveStreamingNotEnabled') return 'Enable live streaming on this channel in YouTube Studio.'
+    if (['quotaExceeded', 'rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded'].includes(e.reason))
+      return 'YouTube’s request limit was reached. Try again later.'
+    if (e.status === 401 || e.status === 403) return 'Reconnect YouTube with permission to manage this channel.'
+    if (e.status === 404) return 'YouTube could not find this event or stream key. Check the channel in Studio.'
+  }
+  return 'Could not verify the YouTube Studio event and stream keys. Refresh and try again.'
+}
+const wrongChannel = () => new VerticalError('Check the connected YouTube channel, then open a new stream review.')
 const changed = () => new VerticalError('The event or stream keys changed in YouTube Studio. Review the event again.')
 const invalid = () => new VerticalError('Confirm the dual format and choose a separate vertical key for custom output.')
 export const portraitFailed = 'Vertical output stopped. Widescreen continues. Check the vertical key in YouTube Studio.'
@@ -61,41 +75,74 @@ function snapshot(b: YtBroadcast) {
 export class WindowsVerticalPicker {
   private items = new Map<string, YtBroadcast>()
   private generation = 0
+  private byId?: string
   constructor(
     private readonly yt: YtClient,
-    private readonly account: Omit<Review, 'event' | 'original'>,
+    private readonly account: Omit<Review, 'event' | 'original' | 'outsideCalendar'>,
   ) {}
 
-  async list() {
+  async list(raw?: unknown) {
     const request = ++this.generation
     this.items.clear()
-    if (!this.account.current()) throw changed()
-    const [me, upcoming] = await Promise.all([myChannel(this.yt), listUpcomingCalendar(this.yt)])
-    if (request !== this.generation || !this.account.current() || me?.id !== this.account.channelId) throw changed()
+    this.byId = undefined
+    if (!this.account.current() || !this.yt.token || this.yt.apiKey) throw wrongChannel()
+    const id = typeof raw === 'string' ? youtubeEventId(raw) : undefined
+    if (raw !== undefined && !id) throw new VerticalError('Paste a YouTube Studio link, watch link or video ID.')
+    const [me, candidates] = await Promise.all([
+      myChannel(this.yt),
+      id ? getBroadcast(this.yt, id).then((b) => (b ? [b] : [])) : listUpcomingCalendar(this.yt),
+    ])
+    if (request !== this.generation) throw changed()
+    if (!this.account.current() || me?.id !== this.account.channelId) throw wrongChannel()
+    if (id) {
+      const b = candidates[0]
+      if (!b || b.id !== id || b.channelId !== me.id)
+        throw new VerticalError('This event wasn’t found on the connected channel. Check the link and channel.')
+      if (!['created', 'ready'].includes(b.life))
+        throw new VerticalError('This event is no longer waiting. Choose an event that hasn’t started.')
+      this.byId = id
+    }
     const events = []
-    for (const b of upcoming) {
+    for (const b of candidates) {
       if (
+        !b.title.trim() ||
         b.channelId !== me.id ||
         !['created', 'ready'].includes(b.life) ||
         !['public', 'private', 'unlisted'].includes(b.privacy)
       )
         continue
       const at = dateOf(b)
-      const ready = !!b.boundStreamId && b.autoStart === true && b.madeForKids != null
+      const ready =
+        !!b.boundStreamId && /^[\w-]{1,128}$/.test(b.boundStreamId) && b.autoStart === true && b.madeForKids != null
       this.items.set(b.id, b)
       events.push({ id: b.id, title: b.title, at, privacy: b.privacy, madeForKids: b.madeForKids ?? null, ready })
     }
+    if (candidates.length && !events.length)
+      throw new VerticalError(
+        'No eligible waiting events on this channel. Check the channel and event status in Studio.',
+      )
     return events.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
   }
 
   async pick(id: unknown) {
     const before = typeof id === 'string' ? this.items.get(id) : undefined
     if (!before || !this.account.current()) throw changed()
-    const current = await getBroadcast(this.yt, before.id)
+    const [current, me, upcoming, active] = await Promise.all([
+      getBroadcast(this.yt, before.id),
+      myChannel(this.yt),
+      listUpcomingCalendar(this.yt),
+      listUpcomingCalendar(this.yt, 'active'),
+    ])
+    if (me?.id !== this.account.channelId) throw wrongChannel()
     if (this.items.get(before.id) !== before || !current || snapshot(before) !== snapshot(current)) throw changed()
     const event = { id: current.id, title: current.title, at: dateOf(current) }
-    reviewed({ ...this.account, event }, current)
-    return { event, original: current }
+    const { wide } = reviewed({ ...this.account, event }, current)
+    const outsideCalendar = this.byId === current.id && !upcoming.some((b) => b.id === current.id)
+    checkAssignment(upcoming, active, current, wide, false, outsideCalendar)
+    const primary = await getStream(this.yt, wide)
+    if (this.items.get(before.id) !== before || !this.account.current()) throw changed()
+    if (!primary || !isIdleStream(primary)) throw new VerticalError('Choose an idle widescreen key in YouTube Studio.')
+    return { event, original: current, outsideCalendar }
   }
 }
 
@@ -133,6 +180,35 @@ function sameKey(first: Target, current: YtStream | null): current is YtStream {
   return !!current && current.id === first.id && current.ingestUrl === first.ingestUrl
 }
 
+// Some waiting Studio events can be read by ID before they appear in the
+// calendar. Only allow that exception for an explicit lookup, verified again
+// by ID each time. Neither key may be shared with another event.
+function checkAssignment(
+  upcoming: YtBroadcast[],
+  active: YtBroadcast[],
+  event: YtBroadcast,
+  wide: string,
+  resuming: boolean,
+  outsideCalendar = false,
+) {
+  const all = [...upcoming, ...active]
+  const listed = all.filter((b) => b.id === event.id)
+  if (
+    listed.some(
+      (b) => b.channelId !== event.channelId || b.privacy !== event.privacy || b.madeForKids !== event.madeForKids,
+    )
+  )
+    throw changed()
+  if (
+    (!listed.length && !outsideCalendar) ||
+    listed.length > 1 ||
+    listed.some((b) => b.boundStreamId !== wide) ||
+    all.some((b) => b.id !== event.id && b.boundStreamId === wide) ||
+    (!resuming && active.some((b) => b.id === event.id))
+  )
+    throw new VerticalError('The widescreen key must belong to this event alone. Check active and upcoming events.')
+}
+
 // Review remembers only choices fetched for this exact question. The renderer
 // receives opaque handles and display names. It cannot supply an ingest URL.
 export class WindowsVerticalReview {
@@ -163,7 +239,7 @@ export class WindowsVerticalReview {
       throw new VerticalError('The widescreen key must be idle and assigned only to this event.')
     this.primary = primary
     return available
-      .filter((item) => item.id !== wide)
+      .filter((item) => !sameDestination(primary, item))
       .map((item) => {
         const id = randomUUID()
         this.handles.set(id, item)
@@ -264,18 +340,15 @@ export class WindowsVertical {
   }
 
   async verify(resuming: boolean) {
-    const [upcoming, active] = await Promise.all([
+    if (!this.review.current()) throw changed()
+    const [upcoming, active, me] = await Promise.all([
       listUpcomingCalendar(this.yt),
       listUpcomingCalendar(this.yt, 'active'),
+      myChannel(this.yt),
     ])
+    if (me?.id !== this.review.channelId || !this.review.current()) throw wrongChannel()
     const events = [...upcoming, ...active]
-    const owners = events.filter((b) => b.boundStreamId === this.primary.id)
-    if (
-      owners.length !== 1 ||
-      owners[0].id !== this.event.id ||
-      (!resuming && active.some((b) => b.id === this.event.id))
-    )
-      throw new VerticalError('The widescreen key must belong to this event alone. Check active and upcoming events.')
+    checkAssignment(upcoming, active, this.event, this.primary.id, resuming, this.review.outsideCalendar)
     const portrait = this.failure ? undefined : this.secondary
     const [b, wide, other] = await Promise.all([
       getBroadcast(this.yt, this.event.id),

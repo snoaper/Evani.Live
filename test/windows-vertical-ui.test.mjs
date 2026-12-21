@@ -76,6 +76,7 @@ function fixture(patch) {
       html: renderToStaticMarkup(node),
       format: value => all.find(p => p.id === 'ls-formats').onChange({ currentTarget: { value } }),
       key: value => all.find(p => p.id === 'ls-vertical-key').onChange({ currentTarget: { value } }),
+      link: value => all.find(p => p.id === 'ls-studio-link').onChange({ currentTarget: { value } }),
       event: id => all.find(p => p['data-event'] === id),
       confirm: all.find(p => p.type === 'checkbox'),
       guide: all.find(p => p.layout),
@@ -142,6 +143,37 @@ test('Studio picker can refresh Stream now and scheduled entries and keeps Go li
   assert.equal(answer(), null)
   render().click('Cancel')
   assert.equal(answer(), undefined)
+})
+
+test('empty list offers off-air preview and exact link lookup without selecting or starting', async () => {
+  const { render, answer, pending, calls, storage } = fixture({ verticalEvent: undefined })
+  const finding = render().click('Add 9:16 · Find stream')
+  pending.shift()({ ok: true, events: [] })
+  await finding
+  assert.match(render().html, /No waiting events/)
+  render().click('Preview 9:16 off air')
+  assert.match(render().html, /Off-air preview/)
+  assert.equal(render().guide.mode, 'custom')
+  assert.equal(answer(), null)
+  render().link('https://invalid.test/watch?v=Studio-ID_1')
+  await render().click('Look up')
+  assert.match(render().html, /11-character video ID/)
+  assert.equal(calls.length, 1)
+  render().link('https://studio.youtube.com/video/Studio-ID_1/livestreaming?secret=private')
+  const lookup = render().click('Look up')
+  assert.deepEqual(calls.at(-1), ['events', 'p', 'review', 'Studio-ID_1'])
+  const item = { id: 'Studio-ID_1', title: 'Reviewed', at: null, privacy: 'public', madeForKids: false, ready: true }
+  pending.shift()({ ok: true, events: [item] })
+  await lookup
+  assert.equal(calls.length, 2)
+  assert.equal(answer(), null)
+  assert.doesNotMatch(render().html, /secret=|Off-air preview/)
+  assert.equal(storage.size, 0)
+  const pick = render().event(item.id).onClick()
+  assert.deepEqual(calls.at(-1), ['pick', 'p', 'review', item.id])
+  pending.shift()({ ok: true })
+  await pick
+  assert.equal(answer(), null)
 })
 
 test('a fresh Stream now review requires dual approval and cannot silently fall back to widescreen', () => {

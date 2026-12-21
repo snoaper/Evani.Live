@@ -259,7 +259,7 @@
    declines native full screen. Preserve alerts, live state and the exit. */
 .ev-home[data-presenter] > .ev-head,
 .ev-home[data-presenter] > .ev-demo:not(:has([role='alert'], .ev-intro-now, .ev-audio-status)),
-.ev-home[data-presenter] .ev-work > .ev-monitor,
+.ev-home[data-presenter]:not([data-dynamic-panel]) .ev-work > .ev-monitor,
 .ev-home[data-presenter] .ev-content > :is(.ev-dock, .ev-warning) {
   display: none;
 }
@@ -290,6 +290,10 @@
 .ev-home[data-presenter] .ev-meta button {
   padding: 8px;
 }
+.ev-home[data-presenter] .ev-meta button[aria-pressed='true'] {
+  background: #173932;
+  color: var(--mint);
+}
 @media (min-width: 821px) and (min-height: 640px) {
   .ev-console[data-presenter] .ev-content:not(:has(.ev-inline)) {
     min-width: 0;
@@ -304,10 +308,10 @@
     min-width: 0;
     width: 96%;
   }
-  .ev-console[data-presenter] .ev-work {
+  .ev-console[data-presenter]:not([data-dynamic-panel]) .ev-work:not(:has(.ev-checkout)) {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ev-console[data-presenter] .ev-work:has(> .ev-vertical-guide) {
+  .ev-console[data-presenter]:not([data-dynamic-panel]) .ev-work:has(> .ev-vertical-guide):not(:has(.ev-checkout)) {
     grid-template-columns: minmax(0, 256fr) minmax(0, 81fr);
   }
 }

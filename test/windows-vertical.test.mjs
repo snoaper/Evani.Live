@@ -110,6 +110,171 @@ test('Stream now entries sort first, preserve the reviewed event and never creat
   }
 })
 
+const directId = 'Studio-ID_1'
+function missingEvent() {
+  const s = fixture()
+  s.b.id = directId
+  s.upcoming = []
+  return s
+}
+
+test('ID lookup can review a waiting event absent from the calendar without creating or replacing it', async () => {
+  const s = missingEvent()
+  assert.deepEqual(await s.picker.list(), [])
+  await assert.rejects(s.picker.pick(directId))
+  for (const raw of [
+    directId,
+    'https://studio.youtube.com/video/' + directId + '/livestreaming',
+    'https://www.youtube.com/watch?v=' + directId,
+  ]) {
+    const [option] = await s.picker.list(raw)
+    assert.equal(option.id, directId)
+    assert.equal(option.ready, true)
+    assert.doesNotMatch(JSON.stringify(option), /secret-|rtmps:|boundStreamId/)
+  }
+  const picked = await s.picker.pick(directId)
+  assert.equal(picked.outsideCalendar, true)
+  s.review = new WindowsVerticalReview(s.client, { ...s.identity, ...picked })
+  const run = await s.review.confirm(await s.choice())
+  assert.equal(run.event.id, directId)
+  assert.equal(run.event.privacy, 'private')
+  assert.equal(run.secondaryId, 'portrait')
+  s.upcoming.push(s.b)
+  await run.verify(false)
+  s.upcoming.push(broadcast('another', 'wide'))
+  await assert.rejects(run.verify(false))
+  assert.ok(s.calls.every((call) => call.method === 'GET'))
+})
+
+test('direct lookup validates the exact ID and channel and never reuses a stale selection', async () => {
+  const s = missingEvent()
+  for (const input of ['', null, {}, 'https://example.test/video/' + directId, 'rtmps://example.test/live2/secret']) {
+    await assert.rejects(s.picker.list(input), /Paste/)
+  }
+  assert.equal(s.calls.length, 0)
+  await assert.rejects(s.picker.list('NotThis-ID2'), /wasn’t found/)
+  await s.picker.list(directId)
+  await s.picker.list()
+  await assert.rejects(s.picker.pick(directId))
+  s.b.snippet.channelId = 'another'
+  await assert.rejects(s.picker.list(directId), /wasn’t found/)
+  s.b.snippet.channelId = 'owner'
+  s.b.status.lifeCycleStatus = 'complete'
+  await assert.rejects(s.picker.list(directId), /no longer waiting/)
+  s.b.status.lifeCycleStatus = 'ready'
+  await s.picker.list(directId)
+  s.owner = 'another'
+  await assert.rejects(s.picker.pick(directId), /channel/)
+})
+
+test('a reconnect to a directly selected event stays on its original channel, visibility and audience', async () => {
+  const s = missingEvent()
+  await s.picker.list(directId)
+  const picked = await s.picker.pick(directId)
+  s.review = new WindowsVerticalReview(s.client, { ...s.identity, ...picked })
+  const run = await s.review.confirm(await s.choice())
+  s.b.status.lifeCycleStatus = 'live'
+  s.active.push(s.b)
+  await run.verify(true)
+  s.owner = 'different'
+  await assert.rejects(run.verify(true))
+  s.owner = 'owner'
+  s.b.status.privacyStatus = 'public'
+  await assert.rejects(run.verify(true))
+  s.b.status.privacyStatus = 'private'
+  s.b.status.madeForKids = true
+  await assert.rejects(run.verify(true))
+})
+
+test('failed reads remain distinct from an empty calendar and redact raw YouTube errors', async () => {
+  for (const [status, reason, pattern] of [
+    [401, 'authError', /Reconnect/],
+    [403, 'quotaExceeded', /request limit/],
+    [404, 'liveBroadcastNotFound', /could not find/],
+  ]) {
+    const s = missingEvent()
+    s.client.fetch = async () => Response.json({ error: { message: 'secret-key', errors: [{ reason }] } }, { status })
+    await assert.rejects(s.picker.list(directId), (e) => {
+      assert.match(verticalProblem(e), pattern)
+      assert.doesNotMatch(verticalProblem(e), /secret-key/)
+      return true
+    })
+  }
+})
+
+test('direct lookup cannot skip active assignments, visibility, audience or idle key checks', async () => {
+  for (const change of [
+    (s) => {
+      s.active.push(s.b)
+    },
+    (s) => {
+      s.active.push(broadcast('other', 'wide'))
+    },
+    (s) => {
+      s.upcoming.push(broadcast('other', 'wide'))
+    },
+    (s) => {
+      s.upcoming.push(broadcast(directId, 'another'))
+    },
+    (s) => {
+      s.b.status.privacyStatus = 'public'
+    },
+    (s) => {
+      s.b.status.madeForKids = true
+    },
+    (s) => {
+      s.b.contentDetails.enableAutoStart = false
+    },
+    (s) => {
+      s.wide.status.streamStatus = 'active'
+    },
+  ]) {
+    const s = missingEvent()
+    change(s)
+    await s.picker.list(directId)
+    await assert.rejects(s.picker.pick(directId), String(change))
+  }
+  for (const change of [
+    (s) => {
+      s.owner = 'another'
+    },
+    (s) => {
+      s.current = false
+    },
+    (s) => {
+      s.b.status.privacyStatus = 'public'
+    },
+    (s) => {
+      s.b.status.madeForKids = true
+    },
+    (s) => {
+      s.active.push(broadcast('other', 'portrait'))
+    },
+    (s) => {
+      s.upcoming.push(broadcast('other', 'portrait'))
+    },
+    (s) => {
+      s.active.push(broadcast('other', 'wide'))
+    },
+    (s) => {
+      s.vertical.status.streamStatus = 'active'
+    },
+    (s) => {
+      s.vertical.cdn.ingestionInfo.streamName = 'secret-wide'
+    },
+  ]) {
+    const s = missingEvent()
+    await s.picker.list(directId)
+    const picked = await s.picker.pick(directId)
+    s.review = new WindowsVerticalReview(s.client, { ...s.identity, ...picked })
+    const selection = await s.choice()
+    const run = await s.review.confirm(selection)
+    change(s)
+    await assert.rejects(s.review.confirm(selection), String(change))
+    await assert.rejects(run.verify(false), String(change))
+  }
+})
+
 test('Windows uses the existing wide destination for Studio Fit and Crop without a second encoder', async () => {
   for (const mode of ['fit', 'center']) {
     const s = fixture()
@@ -394,6 +559,10 @@ test('Windows review IPC is single-use, cancels a stale approval and keeps wide 
     review('q')
     studio.confirm.view.verticalRequired = true
   }
+  assert.equal((await host.verticalEvents(id, 'initial')).events[0].id, 'event')
+  assert.equal((await host.verticalEvents(id, 'initial', 'not-an-id')).ok, false)
+  assert.equal((await host.verticalEvents(id, 'initial', directId)).ok, false)
+  assert.equal((await host.verticalPick(id, 'initial', 'event')).ok, false)
   assert.equal((await host.verticalEvents(id, 'initial')).events[0].id, 'event')
   assert.equal((await host.verticalPick(id, 'initial', 'event')).ok, true)
   assert.equal((await yes('initial')).ok, false)

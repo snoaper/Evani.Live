@@ -21,6 +21,8 @@
 import path from 'node:path'
 import type { LiveChatMessage } from '../shared/liveStream'
 import { presetById } from '../shared/liveQuality'
+import { PAIR_SCENE_ID, PRESET_LABEL, SCENE_NAME_MAX, SCENES_MAX, cleanSceneName } from '../shared/liveLayout'
+import { isCameraSourceId } from '../shared/phoneCam'
 import { DUCK_LIMITS, VOLUME_MAX, type LiveMixer } from '../shared/liveMixer'
 import { screenCropFor } from '../shared/liveScreenCrop'
 import { agendaTools } from '../shared/agendaLinks'
@@ -222,14 +224,10 @@ export interface DeckButton {
   label: string
   key: string | null // its shortcut, shown small
   active: boolean
+  disabled?: boolean
 }
 
-export const LAYOUT_WORDS: Record<string, string> = {
-  full: 'Screen only',
-  cameraCorner: 'Camera in corner',
-  cameraLeft: 'Camera left',
-  cameraRight: 'Camera right'
-}
+export const LAYOUT_WORDS: Record<string, string> = PRESET_LABEL
 
 // Ticked cameras up to this many (the in-use one first if it would be cut: deckOf).
 export const DECK_CAMERAS_MAX = 12
@@ -238,20 +236,22 @@ export function deckOf(o: {
   scenes: readonly { id: string; name: string; hotkey: string | null }[]
   sceneId: string
   presets: readonly string[]
+  preset?: string | null
   cameras: readonly { id: string; title: string; key: string | null; active: boolean }[]
   micOn: boolean
   micKey: string | null
   hidden?: readonly string[] // cameras left out of the side panel (the camera in use always shows)
 }): DeckButton[] {
   const out: DeckButton[] = []
-  for (const s of o.scenes.slice(0, 9)) out.push({ id: `scene:${s.id}`, kind: 'scene', label: s.name, key: s.hotkey, active: s.id === o.sceneId })
-  for (const p of o.presets) if (LAYOUT_WORDS[p]) out.push({ id: `layout:${p}`, kind: 'layout', label: LAYOUT_WORDS[p], key: null, active: false })
+  const paired = o.sceneId === PAIR_SCENE_ID
+  for (const s of o.scenes.slice(0, SCENES_MAX)) out.push({ id: `scene:${s.id}`, kind: 'scene', label: s.name, key: s.hotkey, active: s.id === o.sceneId })
+  for (const p of o.presets) if (Object.hasOwn(LAYOUT_WORDS, p)) out.push({ id: `layout:${p}`, kind: 'layout', label: LAYOUT_WORDS[p], key: null, active: !paired && p === o.preset, ...(paired && { disabled: true }) })
   const hidden = new Set(o.hidden ?? [])
   const cams = o.cameras.filter((c) => c.active || !hidden.has(c.id))
   const shown = cams.slice(0, DECK_CAMERAS_MAX)
   const inUse = cams.find((c) => c.active)
   if (inUse && !shown.includes(inUse)) shown[shown.length - 1] = inUse
-  for (const c of shown) out.push({ id: `cam:${c.id}`, kind: 'camera', label: c.title, key: c.key, active: c.active })
+  for (const c of shown) out.push({ id: `cam:${c.id}`, kind: 'camera', label: c.title, key: c.key, active: c.active, ...(paired && { disabled: true }) })
   out.push({ id: 'mic:toggle', kind: 'mic', label: o.micOn ? 'Microphone on' : 'Microphone off', key: o.micKey, active: o.micOn })
   return out
 }
@@ -260,7 +260,7 @@ export function deckOf(o: {
 export function deckPressOf(raw: unknown, deck: readonly DeckButton[]): DeckButton | null {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
   if (!r || r.type !== 'deck' || typeof r.id !== 'string') return null
-  return deck.find((b) => b.id === r.id) ?? null
+  return deck.find((b) => !b.disabled && b.id === r.id) ?? null
 }
 
 // ---- What the panels show ----
@@ -306,6 +306,11 @@ export interface StripBanner {
 }
 
 export interface StripTools {
+  scene?: { id: string; name: string; canAdd: boolean; canRename: boolean; canRemove: boolean; paired: boolean }
+  // Only names and current choices cross the bridge. Images, video files
+  // and camera settings remain in the main process.
+  backgrounds?: { id: string; name: string; mode: 'off' | 'blur' | 'replace'; template?: string }[]
+  templates?: string[]
   camera: { on: boolean; name: string | null; canSwitch: boolean }
   sounds: StripSound[]
   duckAmount: number // dB
@@ -387,6 +392,10 @@ export type StripAction =
   | { type: 'readerSettings'; settings: ReaderSettings }
   | { type: 'readerRewrite'; token: number; script: string }
   | { type: 'deck'; id: string }
+  | { type: 'scene'; op: 'add' | 'rename'; id: string; name: string }
+  | { type: 'scene'; op: 'remove'; id: string; confirmed: true }
+  | { type: 'background'; sceneId: string; id: string; mode: 'off' | 'blur' }
+  | { type: 'background'; sceneId: string; id: string; mode: 'template'; name: string }
   | { type: 'switch'; what: 'camera' | StripSoundId; on: boolean }
   | { type: 'volume'; id: StripSoundId; value: number }
   | { type: 'mute'; id: 'mic' | 'desktop'; on: boolean }
@@ -404,6 +413,7 @@ const SOUND_IDS: readonly StripSoundId[] = ['desktop', 'mic', 'music', 'intro']
 // eslint-disable-next-line no-control-regex
 const typed = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim().slice(0, max) : '')
 const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const sceneId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id)
 
 export function stripActionOf(raw: unknown): StripAction | null {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
@@ -429,6 +439,19 @@ export function stripActionOf(raw: unknown): StripAction | null {
     }
     case 'deck':
       return typeof r.id === 'string' && r.id.length <= 500 ? { type: 'deck', id: r.id } : null
+    case 'scene': {
+      if (!sceneId(r.id) || (r.id === PAIR_SCENE_ID && r.op !== 'rename')) return null
+      if (r.op === 'remove') return r.confirmed === true ? { type: 'scene', op: 'remove', id: r.id, confirmed: true } : null
+      if ((r.op !== 'add' && r.op !== 'rename') || typeof r.name !== 'string' || r.name.length > SCENE_NAME_MAX || unsafeScript(r.name)) return null
+      const name = cleanSceneName(r.name)
+      return name ? { type: 'scene', op: r.op, id: r.id, name } : null
+    }
+    case 'background':
+      if (!sceneId(r.sceneId) || !isCameraSourceId(r.id)) return null
+      if (r.mode === 'off' || r.mode === 'blur') return { type: 'background', sceneId: r.sceneId, id: r.id, mode: r.mode }
+      if (r.mode === 'template' && typeof r.name === 'string' && r.name && !unsafeScript(r.name) && cleanSceneName(r.name) === r.name)
+        return { type: 'background', sceneId: r.sceneId, id: r.id, mode: 'template', name: r.name }
+      return null
     case 'switch':
       return (r.what === 'camera' || SOUND_IDS.includes(r.what as StripSoundId)) && typeof r.on === 'boolean' ? { type: 'switch', what: r.what as 'camera' | StripSoundId, on: r.on } : null
     case 'volume': {
@@ -502,7 +525,7 @@ export function stripWords(st: StripStatus): string {
 // ---- The panels' page (drawn by WebView2 in the strip; data arrives as JSON messages) ----
 //
 // Top: private producer cues, then "For you" beside the stream deck. Middle: the tools, one
-// tab at a time (Sound, Quality, Banner helper, Agenda, Director). Bottom: the live chat with a box to answer it
+// tab at a time (Sound, Scenes, Quality, Banner helper, Agenda, Director). Bottom: the live chat with a box to answer it
 // (clicking a line answers that person). The page sends only the checked actions of stripActionOf (and
 // where its typing boxes are, which the strip program keeps for itself);
 // the boxes and sliders are built once and only their values follow the feed, so a slider being
@@ -546,7 +569,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #dg button .k{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #dg button.scene.on{background:#2f6bff26;border-color:var(--blue)}#dg button.camera.on{background:#b6f23a1c;border-color:var(--lime)}
 #dg button.mic.on{background:#b6f23a1c;border-color:var(--lime)}#dg button.mic:not(.on){background:#ff3b3022;border-color:var(--red)}
-#dg button.layout{border-style:dashed}
+#dg button.layout{border-style:dashed}#dg button.layout.on{background:#2f6bff26;border-color:var(--blue)}
 .sep{grid-column:1/-1;font-size:11px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin-top:2px}
 #tools{max-height:36vh;min-height:150px;flex:0 1 auto}
 #tools.setup{min-height:clamp(222px,30vh,330px)}
@@ -557,6 +580,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .tabs button{padding:5px 12px;border-radius:999px;font-size:13px;font-weight:600;color:var(--muted)}
 .tabs button.on{background:#2f6bff26;border-color:var(--blue);color:var(--text)}
 .pane{overflow-y:auto;padding:8px 10px 10px;min-height:0;flex:1}
+#p-scenes button{font-size:13px;font-weight:600;padding:6px 11px}
+#p-scenes .danger{color:#ffb6ad}
+#scCurrent,#scQuestion{overflow-wrap:anywhere;color:var(--text);font-size:14px}
+#scCurrent{flex:1 1 124px}
+#scForm,#scConfirm{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
+#scForm input{flex:1 1 140px}
+#scQuestion{flex:1 1 180px}
+#scBackgrounds{border-top:1px solid var(--line);margin-top:5px;padding-top:8px}
+#scCameras{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:7px}
+#scCameras label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;overflow-wrap:anywhere;font-weight:600;font-size:13px}
+#scCameras select{font-weight:400}
 .intro{background:#8a4dff26;border:1px solid var(--violet);border-radius:10px;padding:6px 10px;font-size:13px;margin-bottom:8px}
 .row{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(70px,150px) 40px 112px;align-items:center;gap:6px 8px;padding:6px 0;border-bottom:1px solid var(--line)}
 .row:last-child{border-bottom:0}.row>span:last-child{justify-self:end}
@@ -775,6 +809,7 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <section id="tools">
 <div class="tabs" role="tablist" id="tabs">
 <button type="button" role="tab" data-tab="sound" aria-controls="p-sound" aria-selected="true" class="on">Sound</button>
+<button type="button" role="tab" data-tab="scenes" aria-controls="p-scenes" aria-selected="false" id="scTab" disabled>Scenes</button>
 <button type="button" role="tab" data-tab="quality" aria-controls="p-quality" aria-selected="false">Quality</button>
 <button type="button" role="tab" data-tab="banner" aria-controls="p-banner" aria-selected="false">Banner helper</button>
 <button type="button" role="tab" data-tab="agenda" aria-controls="p-agenda" aria-selected="false" id="aTab" disabled>Agenda</button>
@@ -785,6 +820,29 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <div class="row" id="camRow"><button type="button" class="sw" id="camSw" aria-label="Camera on or off"></button><span class="name">Camera<small id="camName"></small></span><span></span><span></span><span></span></div>
 <div id="sounds"></div>
 <div class="line" id="duckLine"><span>Dip by</span><input type="range" id="duckAmt" min="3" max="40" step="1" aria-label="How far sounds dip while you talk"><span id="duckPc" class="pc"></span></div>
+</div>
+<div class="pane hide" id="p-scenes" role="tabpanel" aria-labelledby="scTab">
+<div class="line">
+<strong id="scCurrent"></strong>
+<button type="button" id="scAdd">Add scene</button>
+<button type="button" id="scRename">Rename</button>
+<button type="button" id="scRemove" class="danger">Delete</button>
+</div>
+<form class="hide" id="scForm">
+<input type="text" id="scName" maxlength="${SCENE_NAME_MAX}" aria-label="Scene name" placeholder="Scene name" autocomplete="off" required>
+<button type="submit" class="primary" id="scSave">Save</button>
+<button type="button" id="scCancel">Cancel</button>
+</form>
+<div class="hide" id="scConfirm" role="group" aria-labelledby="scQuestion">
+<span id="scQuestion"></span>
+<button type="button" class="danger" id="scDelete">Delete scene</button>
+<button type="button" id="scKeep">Cancel</button>
+</div>
+<div class="small" id="scHelp"></div>
+<div id="scBackgrounds">
+<div id="scCameras"></div>
+<div class="stat" id="scBackgroundNote"></div>
+</div>
 </div>
 <div class="pane hide" id="p-quality" role="tabpanel">
 <div class="q">
@@ -902,7 +960,8 @@ cl.addEventListener('scroll', function(){ stick = cl.scrollHeight - cl.scrollTop
 var tabs = document.querySelectorAll('#tabs button');
 function selectTab(name){
   tab = name;
-  $('tools').classList.toggle('setup',tab === 'agenda' || tab === 'director');
+  $('tools').classList.toggle('setup',tab === 'agenda' || tab === 'director' || tab === 'scenes');
+  if(tab !== 'scenes' && sceneEdit === 'remove') editScene('');
   tabs.forEach(function(b){
     var selected = name === b.dataset.tab;
     b.classList.toggle('on', selected);
@@ -1716,8 +1775,97 @@ $('aSave').addEventListener('click',function(){
 function follow(input, v){ if(document.activeElement !== input && input.__drag !== true) input.value = String(v) }
 function slider(input, onMove){ var t = 0; input.addEventListener('pointerdown', function(){ input.__drag = true }); input.addEventListener('pointerup', function(){ input.__drag = false }); input.addEventListener('input', function(){ var now = Date.now(); if(now - t > 120){ t = now; onMove(Number(input.value)) } }); input.addEventListener('change', function(){ input.__drag = false; onMove(Number(input.value)) }) }
 function sw(btn, on){ btn.className = 'sw' + (on ? ' on' : ''); btn.setAttribute('aria-pressed', on ? 'true' : 'false') }
-$('camSw').addEventListener('click', function(){ if(last && last.tools) send({type:'switch', what:'camera', on:!last.tools.camera.on}) });
+$('camSw').addEventListener('click', function(){ if(last && last.tools && !$('camSw').disabled) send({type:'switch', what:'camera', on:!last.tools.camera.on}) });
 slider($('duckAmt'), function(v){ $('duckPc').textContent = v + ' dB'; send({type:'duckAmount', value:v}) });
+
+// Keep the editor mounted while chat, meters and previews update. A different
+// scene invalidates the draft and any pending confirmation for the old one.
+var sceneEdit = '', sceneKey = '', backgroundKey = '';
+function currentScene(){ return last && last.live && last.tools && last.tools.scene }
+function sceneAllowed(s, op){
+  return s && (op === 'add' ? s.canAdd && !s.paired : op === 'rename' ? s.canRename : op === 'remove' && s.canRemove && !s.paired);
+}
+function editScene(op){
+  var s = currentScene();
+  if(op && !sceneAllowed(s, op)) return;
+  sceneEdit = op;
+  var naming = op === 'add' || op === 'rename', input = $('scName');
+  $('scForm').classList.toggle('hide', !naming);
+  $('scConfirm').classList.toggle('hide', op !== 'remove');
+  input.value = op === 'rename' ? s.name : '';
+  $('scSave').textContent = op === 'add' ? 'Create and use' : 'Save name';
+  $('scQuestion').textContent = op === 'remove' ? 'Delete “' + s.name + '” and switch scenes?' : '';
+  if(naming){ input.focus(); input.select() }
+  boxesSoon();
+}
+$('scAdd').addEventListener('click', function(){ editScene('add') });
+$('scRename').addEventListener('click', function(){ editScene('rename') });
+$('scRemove').addEventListener('click', function(){ editScene('remove') });
+$('scCancel').addEventListener('click', function(){ editScene('') });
+$('scKeep').addEventListener('click', function(){ editScene('') });
+$('scName').addEventListener('keydown', function(e){ if(e.key === 'Escape' && !e.isComposing){ e.preventDefault(); editScene('') } });
+$('scForm').addEventListener('submit', function(e){
+  e.preventDefault();
+  var s = currentScene(), name = $('scName').value.trim();
+  if(!name || (sceneEdit !== 'add' && sceneEdit !== 'rename') || !sceneAllowed(s, sceneEdit)) return;
+  send({type:'scene', op:sceneEdit, id:s.id, name:name});
+  editScene('');
+});
+$('scDelete').addEventListener('click', function(){
+  var s = currentScene();
+  if(sceneEdit !== 'remove' || !sceneAllowed(s, 'remove')) return;
+  send({type:'scene', op:'remove', id:s.id, confirmed:true});
+  editScene('');
+});
+function drawScenes(t){
+  var s = t && t.scene;
+  $('scTab').disabled = !s;
+  var key = s ? JSON.stringify([s.id, s.name]) : '';
+  if(key !== sceneKey || (sceneEdit && !sceneAllowed(s, sceneEdit))) editScene('');
+  sceneKey = key;
+  if(!s){
+    if(tab === 'scenes') selectTab('sound');
+    return;
+  }
+  $('scCurrent').textContent = s.name;
+  $('scAdd').disabled = !sceneAllowed(s, 'add');
+  $('scRename').disabled = !sceneAllowed(s, 'rename');
+  $('scRemove').disabled = !sceneAllowed(s, 'remove');
+  $('scHelp').textContent = s.paired ? 'Choose another scene on the deck to change cameras or layout.' : 'Use the deck above to switch scenes or layouts. Add scene copies this setup.';
+  var cameras = (t.backgrounds || []).slice(0, s.paired ? 2 : 1);
+  var templates = t.templates || [];
+  var list = $('scCameras');
+  // Rebuild only for a different source or list of options. A stale
+  // selection may never apply to a new camera in the same position.
+  var next = JSON.stringify([s.id, cameras.map(function(c){return [c.id,c.name]}), templates]);
+  if(next !== backgroundKey){
+    backgroundKey = next;
+    list.textContent = '';
+    cameras.forEach(function(c){
+      var label = el('label', '', c.name + ' · Background'), pick = el('select');
+      function option(value, text){
+        var o = el('option','',text); o.value = value; pick.appendChild(o); return o;
+      }
+      option('off', 'Off'); option('blur', 'Blur');
+      var custom = option('replace','Custom background'); custom.disabled = true; custom.hidden = true;
+      templates.forEach(function(name){ option('template:' + name, 'Template · ' + name) });
+      pick.addEventListener('change', function(){
+        var now = currentScene(), value = pick.value;
+        if(!now || now.id !== s.id || next !== backgroundKey) return;
+        if(value === 'off' || value === 'blur') send({type:'background', sceneId:s.id, id:c.id, mode:value});
+        else if(value.indexOf('template:') === 0 && templates.indexOf(value.slice(9)) >= 0)
+          send({type:'background', sceneId:s.id, id:c.id, mode:'template', name:value.slice(9)});
+      });
+      label.appendChild(pick);
+      list.appendChild(label);
+    });
+  }
+  cameras.forEach(function(c,i){
+    var pick = list.children[i].children[0];
+    follow(pick, c.template && templates.indexOf(c.template) >= 0 ? 'template:' + c.template : c.mode);
+  });
+  $('scBackgroundNote').textContent = cameras.length ? 'Background changes apply immediately and are saved for each camera.' : 'Choose a camera to set its background.';
+}
 // sounds: rows built when the set of sounds changes, values followed after
 function buildSounds(list){
   var box = $('sounds'); box.textContent = '';
@@ -1740,7 +1888,7 @@ function find(id){ var l = last && last.tools ? last.tools.sounds : []; for(var 
 function drawTools(t){
   $('tools').classList.toggle('hide',false);
   $('introNote').className = 'intro' + (t.intro ? '' : ' hide');
-  sw($('camSw'), t.camera.on); $('camSw').disabled = !t.camera.canSwitch;
+  sw($('camSw'), t.camera.on); $('camSw').disabled = !t.camera.canSwitch || !!(t.scene && t.scene.paired);
   $('camName').textContent = t.camera.on ? (t.camera.name || 'On') : 'Off';
   var key = t.sounds.map(function(s){ return s.id + (s.duck === null ? '' : 'd') }).join(',');
   if(key !== soundsKey){ soundsKey = key; buildSounds(t.sounds) }
@@ -1777,6 +1925,25 @@ $('bUndo').addEventListener('click', function(){ send({type:'bannerUndo'}) });
 function reply(author){ replyTo = author; $('toName').textContent = '@' + author; $('to').className = 'to'; var a = $('cText'); var pre = '@' + author.replace(/^@+/,'').replace(/\\s+/g,'') + ' '; if(a.value.indexOf(pre) !== 0) a.value = pre + a.value.replace(/^@\\S+\\s*/, ''); a.focus(); a.setSelectionRange(a.value.length, a.value.length) }
 $('toX').addEventListener('click', function(){ replyTo = ''; $('to').className = 'to hide'; var a = $('cText'); a.value = a.value.replace(/^@\\S+\\s*/, '') });
 submitOn($('cForm'), $('cText'), function(v){ send({type:'chat', text:v}); replyTo = ''; $('to').className = 'to hide' });
+var deckKey = '';
+function drawDeck(s){
+  var paired = !!(s.tools && s.tools.scene && s.tools.scene.paired);
+  var key = JSON.stringify([paired, s.deck]);
+  if(key === deckKey) return;
+  deckKey = key;
+  var dg = $('dg'); dg.textContent='';
+  var kinds = {scene:'Scenes', layout:'Layouts', camera:'Cameras', mic:'Sound'}, seen = {};
+  s.deck.forEach(function(b){
+    if(!seen[b.kind]){seen[b.kind]=1;dg.appendChild(el('div','sep',kinds[b.kind]||''))}
+    var x = el('button', b.kind + (b.active ? ' on' : '')); x.type = 'button';
+    x.disabled = !!b.disabled || (paired && (b.kind === 'camera' || b.kind === 'layout'));
+    x.title = b.label; x.appendChild(el('span','l',b.label)); x.appendChild(el('span','k', b.key || (b.active && b.kind!=='mic' ? 'On now' : ' ')));
+    x.addEventListener('click', function(){ if(!x.disabled && key === deckKey) send({type:'deck', id:b.id}) });
+    x.setAttribute('data-id', b.id);
+    x.setAttribute('aria-pressed', String(b.active));
+    dg.appendChild(x);
+  });
+}
 function draw(s){
   last = s;
   drawProducer(s.producer);
@@ -1786,16 +1953,8 @@ function draw(s){
   $('mn').textContent = s.mentions.length;
   if(!s.mentions.length) ml.appendChild(el('div','empty', s.names.length ? 'Messages that say @' + s.names[0] + ' show here. Click one to answer it.' : 'Set your chat name in the Live tab to see mentions here.'));
   s.mentions.forEach(function(m){var d=el('div','m'+(seenM[m.id]?'':' new'));seenM[m.id]=1;d.title='Answer '+m.author;d.appendChild(el('span','w',ago(m.at)));d.appendChild(el('span','a',m.author));d.appendChild(el('span','t',m.text));d.addEventListener('click',function(){reply(m.author)});ml.appendChild(d)});
-  var dg = $('dg'); dg.textContent='';
-  var kinds = {scene:'Scenes', layout:'Layouts', camera:'Cameras', mic:'Sound'}, seen = {};
-  s.deck.forEach(function(b){
-    if(!seen[b.kind]){seen[b.kind]=1;dg.appendChild(el('div','sep',kinds[b.kind]||''))}
-    var x = el('button', b.kind + (b.active ? ' on' : '')); x.type = 'button';
-    x.title = b.label; x.appendChild(el('span','l',b.label)); x.appendChild(el('span','k', b.key || (b.active && b.kind!=='mic' ? 'On now' : ' ')));
-    x.addEventListener('click', function(){ send({type:'deck', id:b.id}) });
-    x.setAttribute('data-id', b.id);
-    dg.appendChild(x);
-  });
+  drawDeck(s);
+  drawScenes(s.live ? s.tools : undefined);
   if(s.tools) drawTools(s.tools); else $('tools').className = 'hide';
   var fs = $('fs');
   fs.className = s.fullscreen ? 'warn' : 'warn hide';
@@ -1814,7 +1973,7 @@ function reportBoxes(){
   boxesDue = false;
   var dpr = window.devicePixelRatio || 1, list = [];
   var replyOpen = !$('cText').disabled;
-  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #tRail, #tMode, #gTopic, #gTarget, #ml, #cl'), function(e){
+  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #scAdd, #scRename, #scCameras select, #tRail, #tMode, #gTopic, #gTarget, #ml, #cl'), function(e){
     if(e.disabled || ((e.id === 'ml' || e.id === 'cl') && !replyOpen)) return;
     var r = e.getBoundingClientRect(); if(!r.width || !r.height) return;
     r = clipTo(clipTo(clipTo({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.closest('.pane')), e.closest('section')), document.documentElement);
@@ -1826,7 +1985,7 @@ function reportBoxes(){
 }
 function boxesSoon(){ if(!boxesDue){ boxesDue = true; requestAnimationFrame(reportBoxes) } }
 window.__boxes = function(){ reportBoxes(); return JSON.parse(boxesKey || '[]') };
-if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','producer','top','tools','chat','p-banner','p-quality','p-agenda','p-director','aText','teleprompter','tText','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
+if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','producer','top','tools','chat','p-scenes','p-banner','p-quality','p-agenda','p-director','aText','teleprompter','tText','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
 window.addEventListener('resize', boxesSoon);
 document.addEventListener('scroll', boxesSoon, true);
 document.addEventListener('click', boxesSoon, true);

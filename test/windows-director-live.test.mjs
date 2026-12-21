@@ -58,6 +58,7 @@ async function windowsStudio(t) {
           },
           done() { live=null; clearTimeout(emitTimer); stripRun=null },
           studioOf, directorInputs, sceneOp, setOptions, setSource, takeBreak, setLayout, startCapture,
+          deckFor, stripAct, stripSceneTools, stripActionOf, sceneViewOf, defaultsOf,
           reopen(id) { studios.delete(id); return studioOf(id).saved }
         }
         `,
@@ -299,4 +300,62 @@ test('a late desktop restart cannot interrupt a camera pair, and a break release
   assert.equal(session.sourceId, 'screen:123')
   assert.equal(session.screen.on, true)
   assert.deepEqual(session.sound, audio)
+})
+
+test('Dynamic controls, Project Setup and Studio see one saved scene list and the same camera backgrounds', async t => {
+  const { fixture, studio, project, session, cameraId, cleanLayout, webcamSourceId } = await windowsStudio(t)
+  const saved = studio.saved
+  const second = webcamSourceId('Second camera')
+  const view = () => fixture.sceneViewOf(project, studio)
+  const deck = () => fixture.deckFor(studio).filter(x => x.id.startsWith('scene:'))
+  const tools = () => fixture.stripSceneTools(studio)
+  const post = raw => fixture.stripAct(fixture.stripActionOf(raw))
+  saved.sourceId = 'screen:123'
+  saved.scenes[0].layout = cleanLayout({ camera: { sourceId: cameraId } })
+  await fixture.sceneOp(project, { op: 'standard' })
+  saved.defaults = fixture.defaultsOf(saved, {}, Date.now())
+  const buttons = fixture.deckFor(studio).filter(x => x.kind === 'scene')
+  assert.deepEqual(buttons.map(b => b.label), ['Intro', 'Screen + camera', 'Screen only', 'Camera only', 'Break', 'Main'])
+  assert.equal(buttons[0].disabled, true)
+  session.producer.sync = () => {}
+  await fixture.takeBreak(project, true)
+  assert.equal(fixture.deckFor(studio).find(b => b.kind === 'scene' && b.active).label, 'Break')
+  assert.equal(tools().scene.canAdd, false)
+  await fixture.takeBreak(project, false)
+  await post({ type: 'scene', op: 'add', id: 'main', name: 'Insert' })
+  const id = saved.sceneId
+  assert.notEqual(id, 'main')
+  assert.equal(tools().scene.name, 'Insert')
+  await post({ type: 'scene', op: 'rename', id: 'main', name: 'Stale' })
+  assert.equal(tools().scene.name, 'Insert')
+  await fixture.sceneOp(project, { op: 'rename', id, name: 'Bench' })
+  assert.equal(deck().find(x => x.active).label, 'Bench')
+  assert.deepEqual(deck().map(x => x.label), view().scenes.map(x => x.name))
+  await post({ type: 'scene', op: 'remove', id, confirmed: true })
+  assert.equal(view().scenes.some(x => x.id === id), false)
+  await post({ type: 'scene', op: 'rename', id: 'main', name: 'Wide' })
+  assert.equal(view().scenes.find(x => x.id === 'main').name, 'Wide')
+  const image = 'data:image/jpeg;base64,/9j/AAAA'
+  fixture.setOptions(project, { cam: { backgroundLibrary: {
+    cameras: { [cameraId]: 0 }, templates: [{ name: 'Office', index: 0 }],
+    styles: [{ background: 'replace', backgroundImage: image }]
+  } } })
+  const bg = { type: 'background', sceneId: 'main', id: cameraId, mode: 'blur' }
+  assert.equal(tools().backgrounds[0].template, 'Office')
+  assert.doesNotMatch(JSON.stringify(tools()), /base64/)
+  await post(bg)
+  assert.equal(tools().backgrounds[0].mode, 'blur')
+  await post({ ...bg, mode: 'template', name: 'Office' })
+  assert.equal(tools().backgrounds[0].template, 'Office')
+  await fixture.sceneOp(project, { op: 'pair', id: second })
+  assert.equal(tools().scene.canAdd, false)
+  assert.equal(tools().scene.canRemove, false)
+  await post(bg)
+  assert.equal(tools().backgrounds[0].template, 'Office')
+  await post({ ...bg, sceneId: 'two-cameras', id: second })
+  assert.deepEqual(tools().backgrounds.map(c => c.mode), ['replace', 'blur'])
+  assert.equal(session.screen.on, false)
+  const reopened = fixture.reopen(project.id)
+  assert.equal(reopened.scenes.find(x => x.id === 'main').name, 'Wide')
+  assert.equal(reopened.scenes.some(x => x.id === id), false)
 })

@@ -3,10 +3,12 @@ import { useProducer } from './Producer'
 import { paintScreen, type PortraitLayout } from './portrait'
 import { publishVertical } from './verticalUpload'
 import { VerticalPreview, verticalDelivery } from './VerticalPreview'
-import { isDual } from './Discovery'
+import { formatName, isDual } from './Discovery'
+import { FormatCheck } from './FormatCheck'
 import { Replays } from './Replays'
 import type { Vertical } from './preferences'
-import { drawClosedScene, studioScenes as scenes, type ProgramMode } from './scenes'
+import { drawClosedScene, type ProgramMode } from './scenes'
+import { useStudioScenes } from './useStudioScenes'
 import { createProgramClock } from './programClock'
 import { CalendarIcon, Schedules } from './Schedules'
 import type { CalendarEvent } from './calendarTypes'
@@ -569,7 +571,49 @@ function Studio() {
       setMode('normal')
     }
   }
+  const library = useStudioScenes({
+    setup: { kind: scene, screenBox: layout.screen.box, frame, portrait },
+    active, sourceName: source, picture, peers: link.peers, screens: mac.screens,
+    camera: sources.camera, second: sources.second, panel, setPanel,
+    busy: !!pending.camera,
+    override: !!(producer.shot || producer.poster || opening),
+    apply(saved, screen, feeds) {
+      setNotice('')
+      if (screen) choose(screen)
+      else producer.manual()
+      // Break, like its built-in, keeps the primary camera ready behind the slate.
+      if (saved.kind !== 'break') {
+        for (const old of [inputs.current.camera, inputs.current.second]) {
+          if (old && !feeds.includes(old)) stop(old)
+        }
+        inputs.current.camera = feeds[0]
+        inputs.current.second = feeds[1]
+        setSources({ ...inputs.current })
+      }
+      setDragFrame(undefined)
+      setMovingPortrait(undefined)
+      setInfo((old) => ({ ...old, frame: saved.frame, portrait: saved.portrait }))
+      const on = !!inputs.current.camera
+      setLayout((old) => cleanLayout({
+        screen: { box: saved.screenBox },
+        camera: { on, box: saved.frame.box, crop: saved.frame.crop },
+      }, old))
+      setMode(saved.kind === 'full' || saved.kind === 'cameraCorner' ? 'normal' : saved.kind)
+    },
+  })
+  const namedScene = library.selected !== scene && !opening && !producer.shot && !producer.poster
+    ? library.list.find((item) => item.id === library.selected)?.name
+    : undefined
+  function previewName() {
+    if (opening) return 'Intro → ' + programName
+    if (producer.poster) return 'Today’s agenda'
+    if (producer.shotName) return (producer.guided ? 'Lineup · ' : 'Director · ') + producer.shotName
+    if (mode !== 'normal') return (namedScene || programName) + (desktop ? ' · Desktop audio on' : '')
+    const label = namedScene ? namedScene + ' · ' + source : source
+    return active.startsWith('link:') && link.signalInfo ? label + ' · ' + link.signalInfo : label
+  }
   async function pickScene(id: string) {
+    if (library.pick(id)) return
     if (id === 'twoCameras') {
       if (twoCameras) producer.manual()
       setPanel('twoCameras')
@@ -989,7 +1033,7 @@ function Studio() {
         viewers={yt?.viewers}
         inline={
           panel &&
-          !['review', 'screens', 'layout', 'settings', 'twoCameras'].includes(panel) && (
+          !library.editor && !['review', 'screens', 'layout', 'settings', 'twoCameras'].includes(panel) && (
             <section className="ev-sheet ev-inline" ref={panelRef}>
               <div>
                 <header>
@@ -1116,6 +1160,8 @@ function Studio() {
         }}
         local={{
           producer,
+          formatName: formatName[format],
+          overrideName: opening ? 'Intro' : producer.poster ? 'Today’s agenda' : producer.shotName || undefined,
           wallpaper:sunrise,
           banner,
           verticalToggle: (
@@ -1270,6 +1316,7 @@ function Studio() {
             <SpeakingSettings request={studioProfile} mac revision={yt?.accountRevision} channel={yt?.channel} locked={locked || recording} />
             <OutputSettings
               options={{ ...info, vertical: format }}
+              scheduled={scheduled}
               update={(patch) => {
                 if (patch.vertical !== undefined) setReviewFormat(undefined)
                 setInfo((old) => ({ ...old, ...patch }))
@@ -1285,7 +1332,7 @@ function Studio() {
           introActive: onProgram,
           back: () => setPanel(''),
           sidePanel:
-            panel === 'screens' ? (
+            library.editor ? library.editor : panel === 'screens' ? (
               <ScreenSources
                 peers={link.peers}
                 status={link.status}
@@ -1346,6 +1393,11 @@ function Studio() {
               panel === 'review' && (
                 <Review
                   lineup={producer.preflight()}
+                  categoryId={info.categoryId}
+                  formatCheck={format === 'custom' && (
+                    <FormatCheck key={info.height+'-'+kbps} wide={canvas} portrait={portraitRef}
+                      disabled={locked || recording || !!opening} bitrate={kbps * 1000} />
+                  )}
                   discovery={{
                     mode: format,
                     change: setReviewFormat,
@@ -1366,7 +1418,7 @@ function Studio() {
                   setAudience={setAudience}
                   startWithPoll={startWithPoll}
                   changePoll={changePoll}
-                  source={programName}
+                  source={namedScene || programName}
                   quality={quality}
                   latency={info.latency}
                   mic={mic}
@@ -1394,7 +1446,7 @@ function Studio() {
         bitrate={
           live && yt && (yt.encoderFps || yt.deliveryIssue)
             ? yt.encoderFps + ' fps encoded · ' + yt.encoderKbps + ' kbps'
-            : kbps + ' kbps target'
+            : format === 'custom' ? kbps + ' kbps per feed · ' + (kbps * 2) + ' total' : kbps + ' kbps target'
         }
         chooseLayout={() => setPanel(panel === 'layout' ? '' : 'layout')}
         chooseScreen={() => (panel === 'screens' ? setPanel('') : screenPanel())}
@@ -1556,20 +1608,13 @@ function Studio() {
         mic={mic}
         muted={false}
         camera={camera}
-        source={
-          opening
-            ? 'Intro → ' + programName
-            : producer.poster ? 'Today’s agenda' : producer.shotName ? (producer.guided?'Lineup · ':'Director · ')+producer.shotName : mode !== 'normal'
-              ? programName + (desktop ? ' · Desktop audio on' : '')
-              : active.startsWith('link:') && link.signalInfo
-                ? source + ' · ' + link.signalInfo
-                : source
-        }
-        scene={scene}
+        source={previewName()}
+        scene={library.selected}
         cameraPair={twoCameras}
-        scenes={scenes}
+        scenes={library.list}
+        sceneTools={library.tools}
         busy={{
-          scene: !!pending.camera,
+          scene: !!pending.camera || library.switching,
           review: locked || !!intro.busy,
           'set:mic': pending.mic,
           'layout:cameraOn': pending.camera,

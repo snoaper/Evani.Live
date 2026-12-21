@@ -2,7 +2,7 @@ import { Discovery, isDual, type DiscoveryOptions } from './Discovery'
 import { studioHeaders } from './windowId'
 import { OpeningPoll } from '../src/renderer/src/components/BroadcastControls'
 import { LevelMeter } from '../src/renderer/src/components/LevelMeter'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { introTime } from './introPlayback'
 import type { IntroClip } from './introStore'
 import type { CalendarEvent } from './calendarTypes'
@@ -12,6 +12,8 @@ import type { StreamListing } from '../src/shared/liveSeo'
 import { PRIVACY_NAME, type LivePrivacy } from '../src/shared/liveStream'
 
 interface Props {
+  categoryId?: string
+  formatCheck?: ReactNode
   lineup?: string
   channel?: string
   discovery?: DiscoveryOptions
@@ -133,6 +135,8 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
   const verticalStreamId = custom && assignment?.mode === mode ? assignment.id : undefined
   const formatReady = scheduled ? !(dual || scheduled.bound) || (confirmed && (!custom || !!verticalStreamId)) : !dual
   const [skipId, setSkipId] = useState<string>()
+  const [creating, setCreating] = useState(false)
+  const busy = p.busy || creating
   const playIntro = !!p.intro?.enabled && p.intro.id !== skipId
   useEffect(() => {
     panel.current?.scrollIntoView({ block: 'nearest' })
@@ -150,7 +154,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
       kids !== null &&
       (scheduled.instant ? !!scheduled.bound : Number.isFinite(Date.parse(scheduled.start)))
     : review?.ready && p.audience
-  const ready = eligible && formatReady && !p.busy && !unavailable
+  const ready = eligible && formatReady && !busy && !unavailable
   const audienceHint = p.audience ? '' : 'Choose who the stream is made for.'
   return (
     <aside
@@ -159,7 +163,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
       aria-label="Review stream"
       className="ev-checkout ev-review-panel"
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && e.target === e.currentTarget) p.onBack()
+        if (!busy && e.key === 'Escape' && e.target === e.currentTarget) p.onBack()
       }}
     >
       <header>
@@ -170,7 +174,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
         ) : (
           <h2>Review stream</h2>
         )}
-        <button onClick={p.onBack} aria-label="Close review" disabled={p.busy}>
+        <button onClick={p.onBack} aria-label="Close review" disabled={busy}>
           ×
         </button>
       </header>
@@ -180,14 +184,14 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
           <button
             className="ev-review-title"
             onClick={() => review.setOpen(true)}
-            disabled={p.busy}
+            disabled={busy}
             aria-label="Edit stream details"
           >
             {p.thumbnail && <img src={p.thumbnail} alt="Stream thumbnail" />}
             <b>{review.fields.title.trim() || 'Add a title to go live'}</b>
           </button>
         )}
-        {review && <AutoSeo review={review} busy={p.busy} onDetails={p.onEdit} />}
+        {review && <AutoSeo review={review} busy={busy} onDetails={p.onEdit} />}
         {!review?.open && (
           <>
             <div className="ev-check-list">
@@ -246,7 +250,9 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                       <small role="status">
                         Turn off Auto-stop in{' '}
                         <a
-                          href={'https://studio.youtube.com/video/' + encodeURIComponent(scheduled.id) + '/livestreaming'}
+                          href={
+                            'https://studio.youtube.com/video/' + encodeURIComponent(scheduled.id) + '/livestreaming'
+                          }
                           target="_blank"
                           rel="noopener noreferrer"
                         >
@@ -261,7 +267,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                     <label className="ev-line">
                       Visibility
                       <select
-                        disabled={p.busy}
+                        disabled={busy}
                         value={p.privacy}
                         onChange={(e) => p.changePrivacy(e.target.value as LivePrivacy)}
                       >
@@ -274,7 +280,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                     </label>
                     <label className="ev-line">
                       Audience
-                      <select disabled={p.busy} value={p.audience} onChange={(e) => p.setAudience(e.target.value)}>
+                      <select disabled={busy} value={p.audience} onChange={(e) => p.setAudience(e.target.value)}>
                         <option value="">Choose audience</option>
                         <option value="general">Not made for kids</option>
                         <option value="kids">Made for kids</option>
@@ -287,7 +293,23 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                 )}
                 {p.discovery && (
                   <Discovery
+                    key={JSON.stringify([mode, privacy, p.audience])}
                     {...p.discovery}
+                    creating={creating}
+                    onCreating={setCreating}
+                    channel={p.channel}
+                    formatCheck={p.formatCheck}
+                    draft={
+                      review
+                        ? {
+                            listing: review.ready ? (review.listing ?? undefined) : undefined,
+                            thumbnail: p.thumbnail,
+                            categoryId: p.categoryId ?? '',
+                            latency: p.latency,
+                            audience: p.audience,
+                          }
+                        : undefined
+                    }
                     disabled={p.busy}
                     event={scheduled}
                     privacy={privacy}
@@ -301,12 +323,13 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                 <OpeningPoll checked={p.startWithPoll} onChange={p.changePoll} kids={kids !== false} busy={p.busy} />
               </>
             )}
+            {!p.channel && custom && p.formatCheck}
             {!p.channel && (
               <button className="ev-yt-connect" onClick={p.onConnect} disabled={p.busy}>
                 Connect YouTube
               </button>
             )}
-            <button className="ev-record-local" disabled={p.busy} onClick={p.onRecord}>
+            <button className="ev-record-local" disabled={busy} onClick={p.onRecord}>
               {custom || portrait ? 'Start local recording · 9:16 only' : 'Start local recording'}
             </button>
             <small>Keep this tab visible. Break keeps audio on.</small>
@@ -324,7 +347,9 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
             <strong data-privacy={privacy}>{PRIVACY_NAME[privacy]}</strong>
           </div>
           {scheduled && eligible && formatReady && <small>Go live starts this event now.</small>}
-          {dual && !scheduled && <small>Use Find stream to select your YouTube Studio event.</small>}
+          {dual && !scheduled && (
+            <small>{custom && p.formatCheck ? 'Test locally above. ' : ''}Select an event to stream on YouTube.</small>
+          )}
           {scheduled && eligible && !formatReady && (
             <small role="status">
               {custom && !verticalStreamId

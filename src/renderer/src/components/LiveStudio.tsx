@@ -12,7 +12,7 @@ import type { LiveResult, LiveView, LivePrivacy, LiveSource } from '../../../sha
 import { PRIVACY_HELP, PRIVACY_NAME, TITLE_MAX } from '../../../shared/liveStream'
 import { openingOf } from '../../../shared/liveOpening'
 import { readyChecks, wholeScreenId, type ReadyCheck } from '../../../shared/liveGoLive'
-import { PAIR_SCENE_ID, STANDARD_SCENES, isStandardScene } from '../../../shared/liveLayout'
+import { PAIR_SCENE_ID, isStandardScene } from '../../../shared/liveLayout'
 import { bitrateSource, kbpsWords } from '../../../shared/liveBitrate'
 import { watchLinkText } from '../../../shared/liveWatchLink'
 import { api } from '../util'
@@ -28,6 +28,7 @@ import LiveLayoutPanel, { cameraFrameFor } from './LiveLayoutPanel'
 import { CameraLayoutPanel } from './CameraFrame'
 import { CameraBackground } from './CameraBackground'
 import { CameraPairSetup, isCameraPair, pairNames } from './CameraPair'
+import { SceneActions } from './SceneActions'
 import type { CameraFrame } from '../../../shared/cameraFrame'
 import { LiveSoundMixer } from './LiveSoundMixer'
 import { introCall, useIntro } from './LiveIntroVideo'
@@ -138,15 +139,14 @@ export function useMicLevel(name: string | null, on: boolean): number | null {
 
 // ---- The scene strip ----
 
-type StripItem = { id: string; name: string; kind: 'intro' | 'scene' | 'break'; icon: string; key?: string | null; missing?: boolean }
+type StripItem = { id: string; name: string; kind: 'intro' | 'scene' | 'break'; icon: string; key?: string | null }
 
 function stripItems(v: LiveView): StripItem[] {
   const sc = v.scene
   const scenes = sc?.scenes ?? []
-  const std: StripItem[] = STANDARD_SCENES.map((s) => {
-    const have = scenes.find((x) => x.id === s.id)
-    return { id: s.id, name: s.name, kind: 'scene', icon: s.id === 'screen-camera' ? '▣◉' : s.id === 'screen-only' ? '▣' : '◉', key: have?.hotkey ?? null, missing: !have }
-  })
+  const std: StripItem[] = scenes.filter(s => isStandardScene(s.id)).map(s => ({
+    id: s.id, name: s.name, kind: 'scene', icon: s.id === 'screen-camera' ? '▣◉' : s.id === 'screen-only' ? '▣' : '◉', key: s.hotkey
+  }))
   const own: StripItem[] = scenes.filter((x) => !isStandardScene(x.id)).map((x) => ({ id: x.id, name: x.name, kind: 'scene', icon: '◆', key: x.hotkey }))
   return [{ id: 'intro', name: 'Intro', kind: 'intro', icon: '▶' }, ...std, { id: 'break', name: 'Break', kind: 'break', icon: '☕' }, ...own]
 }
@@ -168,6 +168,7 @@ export interface StudioProps {
   onEnd: () => void
   setTab: (t: LiveTab) => void
   onEditDetails: () => void
+  onEditScenes: () => void
   home?: { navigate: (to: Destination) => void; status: string; dismiss: boolean }
   ask?: { what: 'share' | 'mic' | 'camera' | 'mixer' | 'health' | 'chat' | 'studio' | 'fullPreview'; n: number }
 }
@@ -263,15 +264,6 @@ export default function LiveStudio(p: StudioProps) {
     setPop(page === 'chat' || page === 'health' || page === 'studio' || page === 'fullPreview' ? null : page)
   }, [p.ask?.n]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // the three standard scenes are made once, from the layout on show (the owner's own scenes stay)
-  const missing = !!sc && STANDARD_SCENES.some((s) => !sc.scenes.some((x) => x.id === s.id))
-  const asked = useRef<string | null>(null)
-  useEffect(() => {
-    if (!missing || !p.visible || asked.current === pid) return
-    asked.current = pid
-    void api.liveScene(pid, { op: 'standard' }).catch(() => undefined)
-  }, [missing, pid, p.visible])
-
   // the intro ends: the scene picked for after it (Project Setup › Show setup), while live
   const wasPlaying = useRef(false)
   useEffect(() => {
@@ -306,20 +298,15 @@ export default function LiveStudio(p: StudioProps) {
       else p.setPreviewBreak(!p.previewBreak)
       return
     }
-    if (it.missing) {
-      act('scene', async () => api.liveScene(pid, { op: 'standard' }))
-      return
-    }
     act('scene', async () => {
       // Set the destination under the break card before resuming so neither the old desktop nor a
       // stopped camera pair flashes back on air.
-      if (onBreak && (paired || it.id === PAIR_SCENE_ID)) {
+      if (onBreak) {
         const selected = await api.liveScene(pid, { op: 'pick', id: it.id })
         if (!selected.ok) return selected
         p.setPreviewBreak(false)
         return api.liveBreak(pid, false)
       }
-      if (onBreak) await api.liveBreak(pid, false)
       p.setPreviewBreak(false)
       if (introOn) await introCall({ kind: 'stop' })
       return api.liveScene(pid, { op: 'pick', id: it.id })
@@ -356,13 +343,22 @@ export default function LiveStudio(p: StudioProps) {
   )
 
   const items = stripItems(view)
-  const sceneTools = (close?: () => void) => (
-    <CameraPairSetup key={sc?.sceneId} view={view} disabled={busy.scene || busy.break || busy.intro || onBreak || !!intro?.playing}
-      choose={id => {
-        close?.()
-        p.setPreviewBreak(false)
-        act('scene', () => api.liveScene(pid, { op: 'pair', id }))
-      }} />
+  const sceneTools = (close?: () => void) => sc && (
+    <>
+      <SceneActions key={sc.sceneId} sc={sc} live={streaming} disabled={busy.scene || busy.break || busy.intro || onBreak || !!intro?.playing}
+        edit={() => { close?.(); p.onEditScenes() }}
+        run={op => act('scene', () => api.liveScene(pid, op))} />
+      <CameraPairSetup key={'pair-' + sc.sceneId} view={view} disabled={busy.scene || busy.break || busy.intro || onBreak || !!intro?.playing}
+        choose={id => {
+          close?.()
+          p.setPreviewBreak(false)
+          act('scene', () => api.liveScene(pid, { op: 'pair', id }))
+        }} />
+      <details className="ls-scene-background">
+        <summary>Camera background</summary>
+        <CameraBackground view={view} pid={pid} act={act} busy={busy} />
+      </details>
+    </>
   )
   const preview = sc ? (
     <LiveLayoutPanel
@@ -599,7 +595,7 @@ export default function LiveStudio(p: StudioProps) {
           <div ref={tiles} className="ls-scenes" role="group" aria-label="Scenes" data-test="ls-scenes" data-tour="live-scenes">
             {items.map((it) => {
               const on = it.id === current
-              const title = it.kind === 'intro' ? (intro?.file ? `Intro: ${intro.name ?? 'your intro video'}${live ? '' : ' (offline: previews it, then plays as you go live)'}` : 'Pick an intro video in Project Setup') : it.kind === 'break' ? 'Be right back card' : it.missing ? 'Make this scene from the layout on show' : `${it.name}${it.key ? ` · ${it.key}` : ''}`
+              const title = it.kind === 'intro' ? (intro?.file ? `Intro: ${intro.name ?? 'your intro video'}${live ? '' : ' (offline: previews it, then plays as you go live)'}` : 'Pick an intro video in Project Setup') : it.kind === 'break' ? 'Be right back card' : `${it.name}${it.key ? ` · ${it.key}` : ''}`
               return (
                 <button key={it.id} type="button" className={`ls-scene${on ? ' on' : ''}${it.kind !== 'scene' || isStandardScene(it.id) ? '' : ' own'}`} aria-pressed={on} title={title} disabled={busy.scene || busy.break || busy.intro} onClick={() => pick(it)} data-test="ls-scene" data-id={it.id}>
                   <span className="ls-scene-ico" aria-hidden="true">

@@ -30,6 +30,7 @@ import { stageMarks } from '../../../shared/liveGoLive'
 import { CameraHandles, CropControls } from './CameraFrame'
 import { CameraBackground } from './CameraBackground'
 import { CameraPairSetup, isCameraPair, pairNames } from './CameraPair'
+import { SceneActions } from './SceneActions'
 import { cameraGeometry, defaultCrop, frameRadius, type CameraFrame } from '../../../shared/cameraFrame'
 
 type Act = (key: string, fn: () => Promise<LiveResult | { ok: boolean }>, ok?: string) => void
@@ -84,7 +85,6 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
   const [drag, setDrag] = useState<{ part: Part; box: LayoutBox } | null>(null)
   const [error, setError] = useState('')
   const [said, setSaid] = useState('')
-  const [naming, setNaming] = useState<string | null>(null)
   const [listOrder, setListOrder] = useState<LayerId[] | null>(null) // the order while a row is being dragged
   const [bigOwn, setBigOwn] = useState(false)
   // 'studio' (the Live Studio's preview): its Full screen button is outside, so the bigger view is driven from there
@@ -297,27 +297,9 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
           Open bigger
         </button>
       </div>
-      <SceneBar sc={sc} pid={pid} busy={busy} scene={scene} onRename={() => setNaming(sc.scenes.find((s) => s.id === sc.sceneId)?.name ?? '')} setError={setError} setSaid={setSaid} />
+      <SceneBar sc={sc} pid={pid} busy={busy} scene={scene} live={isStreamingPhase(view.phase)} setError={setError} setSaid={setSaid} />
       <CameraPairSetup key={sc.sceneId} view={view} disabled={busy.scene || view.onBreak}
         choose={id => scene('scene', { op: 'pair', id })} />
-      {naming !== null && (
-        <form
-          className="row live-layout-rename"
-          onSubmit={(e) => {
-            e.preventDefault()
-            scene('scene', { op: 'rename', id: sc.sceneId, name: naming })
-            setNaming(null)
-          }}
-        >
-
-            <input value={naming} maxLength={40} autoFocus onChange={(e) => setNaming(e.target.value)} aria-label="Scene name" />
-
-          <button type="submit">Save</button>
-          <button type="button" onClick={() => setNaming(null)}>
-            Cancel
-          </button>
-        </form>
-      )}
 
       <Stage {...stageProps} live={!big} note={big ? 'Shown in the bigger view' : null} />
       {bigView}
@@ -502,11 +484,9 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
 
 type SceneOp = Parameters<typeof api.liveScene>[1]
 
-function SceneBar({ sc, pid, busy, scene, onRename, setError, setSaid }: { sc: LiveSceneView; pid: string; busy: Busy; scene: (key: string, op: SceneOp) => void; onRename: () => void; setError: (s: string) => void; setSaid: (s: string) => void }) {
+function SceneBar({ sc, pid, busy, scene, live, setError, setSaid }: { sc: LiveSceneView; pid: string; busy: Busy; scene: (key: string, op: SceneOp) => void; live: boolean; setError: (s: string) => void; setSaid: (s: string) => void }) {
   const [keying, setKeying] = useState(false)
-  const [sure, setSure] = useState(false) // Delete asks once more
   const cur = sc.scenes.find((s) => s.id === sc.sceneId) ?? sc.scenes[0]
-  const full = sc.scenes.length >= 9
 
   // Setting a key: the scene keys pause meanwhile (else pressing another scene's key would switch to it).
   useEffect(() => {
@@ -528,7 +508,6 @@ function SceneBar({ sc, pid, busy, scene, onRename, setError, setSaid }: { sc: L
       void api.liveScene(pid, { op: 'hold', on: false }).catch(() => undefined)
     }
   }, [keying, pid, sc.sceneId])
-  useEffect(() => setSure(false), [sc.sceneId])
 
   return (
     <div className="live-scenes" role="group" aria-label="Scenes" data-tour="live-scenes" data-test="live-scenes">
@@ -551,22 +530,7 @@ function SceneBar({ sc, pid, busy, scene, onRename, setError, setSaid }: { sc: L
             <ShortcutTools combo={cur.hotkey} waiting={keying} what={`“${cur.name}”`} stays="scene" test="live-scene" onToggle={() => (setError(''), setKeying(!keying))} onClear={() => scene('scene', { op: 'key', id: sc.sceneId, key: null })} />
           </span>
         )}
-        <button className="small" disabled={busy.scene || full || isCameraPair(sc)} onClick={() => scene('scene', { op: 'add' })} title={isCameraPair(sc) ? 'Choose another scene before making a copy' : full ? 'Nine scenes at most: delete one first' : 'A new scene with this setup and the next free key'} data-test="live-scene-new">
-          New
-        </button>
-        <button className="small" onClick={onRename} title={`Rename “${cur?.name ?? ''}”`}>
-          Rename
-        </button>
-        {sc.scenes.length > 1 &&
-          (sure ? (
-            <button className="small danger-text" disabled={busy.scene} onClick={() => (setSure(false), scene('scene', { op: 'remove', id: sc.sceneId }))} data-test="live-scene-delete-sure">
-              Delete “{cur?.name}”?
-            </button>
-          ) : (
-            <button className="small" disabled={busy.scene} onClick={() => setSure(true)} title={`Delete “${cur?.name ?? ''}”`} data-test="live-scene-delete">
-              Delete
-            </button>
-          ))}
+        <SceneActions key={sc.sceneId} sc={sc} live={live} disabled={busy.scene || keying} run={op => scene('scene', op)} />
       </div>
       {sc.keyProblems.map((p) => (
         <p key={p} className="error-line small live-scene-note" role="alert" data-test="live-scene-key-problem">

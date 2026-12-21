@@ -196,6 +196,7 @@ const calendar = createCalendar(() => ({
   channelId,
   channel: state.channel,
   accountRevision: account.view().accountRevision,
+  pending: account.view().pending,
   sending: !!session,
 }))
 const replays = createReplayQueue(() => ({
@@ -545,13 +546,30 @@ async function idleStream(c: yt.YtClient, id: string) {
 
 // A single YouTube ingest can be bound to multiple broadcasts, including ones
 // that never appear on the calendar. Do not send to any shared assignment.
-async function checkAssignment(c: yt.YtClient, eventId: string, streamId: string, verticalId?: string, bound = true) {
+async function checkAssignment(
+  c: yt.YtClient,
+  event: yt.YtBroadcast & { directLookup: boolean },
+  streamId: string,
+  verticalId?: string,
+) {
   const [upcoming, active] = await Promise.all([yt.listUpcomingCalendar(c), yt.listUpcomingCalendar(c, 'active')])
-  const owners = upcoming.filter((b) => b.boundStreamId === streamId)
+  // Studio can return a waiting broadcast by ID before its listing catches
+  // up. The caller verifies the exact reviewed event by ID on both sides of
+  // this check. Only fill a missing row, never replace a conflicting one.
+  const listed = upcoming.find((b) => b.id === event.id)
+  const waiting = !listed && event.directLookup ? [...upcoming, event] : upcoming
+  const owners = waiting.filter((b) => b.boundStreamId === streamId)
   if (
-    (bound ? owners.length !== 1 || owners[0].id !== eventId : owners.length !== 0) ||
-    active.some((b) => b.id === eventId || b.boundStreamId === streamId) ||
-    (verticalId && [...upcoming, ...active].some((b) => b.boundStreamId === verticalId))
+    (listed &&
+      (listed.channelId !== event.channelId ||
+        listed.privacy !== event.privacy ||
+        listed.madeForKids !== event.madeForKids ||
+        listed.autoStart !== event.autoStart ||
+        !['created', 'ready'].includes(listed.life) ||
+        listed.boundStreamId !== event.boundStreamId)) ||
+    (event.boundStreamId ? owners.length !== 1 || owners[0].id !== event.id : owners.length !== 0) ||
+    active.some((b) => b.id === event.id || b.boundStreamId === streamId) ||
+    (verticalId && [...waiting, ...active].some((b) => b.boundStreamId === verticalId))
   )
     throw new AssignmentError(
       'This event needs its own stream key. Check active and upcoming events in YouTube Studio.',
@@ -612,7 +630,7 @@ async function start(c: yt.YtClient, data: any) {
       if (!chosen) throw new AssignmentError('Select a separate idle vertical encoder in YouTube Studio.')
       // Never retain a key now dedicated to vertical as the default wide encoder.
       if (reusable && sameDestination(reusable, chosen)) reusable = undefined
-      if (available.some((item) => item.id !== chosen.id && item.title === chosen.title))
+      if (available.some((item) => item.id !== chosen.id && item.title.trim() === chosen.title.trim()))
         throw new AssignmentError('Give the vertical key a unique name in YouTube Studio.')
       portrait = await idleStream(c, chosen.id)
       if (
@@ -639,7 +657,7 @@ async function start(c: yt.YtClient, data: any) {
       const streamId = saved.boundStreamId
       if (reusable?.id === streamId) reusable = undefined
       const first = await idleStream(c, streamId)
-      await checkAssignment(c, saved.id, streamId, portrait?.id)
+      await checkAssignment(c, saved, streamId, portrait?.id)
       // Pagination may take time. Revalidate consent, binding and the actual
       // idle destination immediately before handing it to this encoder only.
       const [current, checked] = await Promise.all([review(), idleStream(c, streamId), checkVertical(first)])
@@ -653,27 +671,40 @@ async function start(c: yt.YtClient, data: any) {
       activeStreamId = stream.id
       broadcast = current
     } else {
-      // An unbound event may reuse a wide key from a previous show. Studio
-      // can replace or activate that key between shows without changing its ID.
-      if (portrait && reusable) {
-        const cached = reusable
+      // Check every reviewed event, including Fit/Crop and wide-only shows.
+      // Unlike a cached key, one just issued by insert may still be "created".
+      const cached = reusable
+      stream = cached ?? (await yt.createStream(c))
+      if (saved) {
+        // A failed check must also retire the key from future reuse.
         reusable = undefined
-        const checked = await idleStream(c, cached.id)
-        if (
-          checked.ingestUrl !== cached.ingestUrl ||
-          client !== c ||
-          account.view().accountRevision !== data.accountRevision
-        )
-          throw new AssignmentError('The widescreen key changed. Refresh the event and check YouTube Studio.')
-        reusable = checked
-      }
-      reusable ??= await yt.createStream(c)
-      stream = reusable
-      if (portrait && saved) {
-        if (sameDestination(stream, portrait)) reusable = undefined
-        await checkAssignment(c, saved.id, stream.id, portrait.id, false)
-        await Promise.all([review(), checkVertical(stream)])
-      }
+        // A new key may have no status yet. Never accept a busy key,
+        // unexpected status or a blocking health report, even on insert.
+        if (!cached && !isIdleStream(stream)) {
+          if (
+            (stream.status !== 'created' && stream.status !== null) ||
+            (stream.health !== null && stream.health !== 'noData') ||
+            stream.issues.some((issue) => issue.severity === 'error')
+          )
+            throw new AssignmentError('Check the new widescreen encoder in YouTube Studio.')
+        }
+        const checkOwner = () => {
+          if (client !== c || account.view().pending || account.view().accountRevision !== data.accountRevision)
+            throw Error()
+        }
+        const checkCached = async () => {
+          if (!cached) return
+          const checked = await idleStream(c, cached.id)
+          if (checked.ingestUrl !== cached.ingestUrl)
+            throw new AssignmentError('The widescreen key changed. Refresh the event and check YouTube Studio.')
+        }
+        await checkCached()
+        checkOwner()
+        await checkAssignment(c, saved, stream.id, portrait?.id)
+        checkOwner()
+        await Promise.all([review(), checkCached(), checkVertical(stream)])
+        checkOwner()
+      } else reusable = stream
       activeStreamId = stream.id
       broadcast =
         saved ??
@@ -693,12 +724,18 @@ async function start(c: yt.YtClient, data: any) {
       if (
         bound.id !== broadcast.id ||
         bound.privacy !== data.privacy ||
-        (portrait &&
-          (bound.channelId !== channelId || client !== c || account.view().accountRevision !== data.accountRevision)) ||
-        (scheduledSession &&
-          (bound.boundStreamId !== stream.id || bound.madeForKids !== data.madeForKids || !bound.autoStart))
+        (saved &&
+          (bound.channelId !== channelId ||
+            client !== c ||
+            account.view().pending ||
+            account.view().accountRevision !== data.accountRevision ||
+            !['created', 'ready'].includes(bound.life) ||
+            bound.boundStreamId !== stream.id ||
+            bound.madeForKids !== data.madeForKids ||
+            !bound.autoStart))
       )
         throw Error()
+      if (saved) reusable = stream
       broadcast = bound
     }
     const { tags } = listing
@@ -1057,8 +1094,22 @@ export async function youtube(path: string, body: Buffer) {
   }
   if (path === 'verticalOptions' && !session && client && !account.view().pending) {
     const revision = account.view().accountRevision
-    const options = (await verticalStreams(client, channelId)).map(({ id, title }) => ({ id, title }))
-    if (revision !== account.view().accountRevision) throw new StaleAccount()
+    const owner = client
+    const { scheduled } = JSON.parse(body.toString())
+    // A broadcast found directly may be missing from the list of reserved
+    // primary assignments. Keep its reviewed wide key out of the picker.
+    const [available, wide] = await Promise.all([
+      verticalStreams(owner, channelId),
+      scheduled === undefined ? null : calendar.primaryStream(scheduled),
+    ])
+    // The operator identifies keys by name. A duplicate of a hidden wide
+    // key would appear unique here but fail the same check at start.
+    const wideTitle = available.find(({ id }) => id === wide)?.title.trim()
+    const options = available
+      .filter(({ id, title }) => id !== wide && title.trim() !== wideTitle)
+      .map(({ id, title }) => ({ id, title }))
+    if (client !== owner || account.view().pending || revision !== account.view().accountRevision)
+      throw new StaleAccount()
     return { options }
   }
   if (path === 'upgradeCaptions' && !session && client && !account.view().pending) {

@@ -90,7 +90,8 @@ import {
 } from './liveStreamCore'
 import { portraitPairCommand } from './liveVerticalCore'
 import { cameraPairCapture } from './phoneCam'
-import { cameraPairProblem, pairLayout, PAIR_SCENE_ID, defaultScenes } from '../shared/liveLayout'
+import { cameraPairProblem, pairLayout, PAIR_SCENE_ID, defaultScenes, isStandardScene, orderedScenes, sceneToolsFor } from '../shared/liveLayout'
+import { assignedTemplate, editCameraLibrary } from '../shared/cameraBackgrounds'
 import {
   SEED_AFTER_MS,
   audioStartOf,
@@ -1429,15 +1430,52 @@ function deckFor(s: Studio): DeckButton[] {
   const set = s.saved.settings
   const picked = camPickOf(s)
   const cams = visibleCameras(cameraView(picked, set.cam).choices, set.hiddenCameras, picked)
-  return deckOf({
-    scenes: s.saved.scenes.map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey ?? null })),
+  const l = live?.projectId === s.projectId && !live.ended ? live : null
+  const intro = introPlaying(l)
+  const paused = breaks.has(s.projectId)
+  const scenes = orderedScenes(s.saved.scenes)
+  const deck = deckOf({
+    scenes,
     sceneId: s.saved.sceneId,
     presets: LAYOUT_PRESETS,
+    preset: presetOf(sceneOf(s.saved).layout),
     cameras: cams.map((c) => ({ id: c.id, title: c.title, key: set.hotkeys[`cam:${c.id}`] ?? null, active: c.id === picked })),
     micOn: set.mic,
     micKey: set.hotkeys[MIC_MUTE_ACTION] ?? null,
     hidden: set.strip?.hidden ?? []
   })
+  // Intro and Break are temporary live overlays in Studio. Keep them out of the nine saved slots.
+  if (intro || paused) for (const b of deck) if (b.kind === 'scene') b.active = false
+  const ready = l?.phase === 'live'
+  deck.splice(scenes.filter(sc => isStandardScene(sc.id)).length, 0,
+    { id: 'action:break', kind: 'scene', label: 'Break', key: null, active: paused && !intro, disabled: !ready || intro })
+  deck.unshift({ id: 'action:intro', kind: 'scene', label: 'Intro', key: null, active: intro, disabled: !ready || paused || (!intro && !introKept().file) })
+  return deck
+}
+
+// Send camera names and template labels to the private panel. The media and the assignment
+// library stay here. Apply edits against the latest library, including changes made in Setup.
+function stripSceneTools(s: Studio) {
+  const { settings, scenes, sceneId } = s.saved
+  const camera = sceneOf(s.saved).layout.camera
+  const primary = camera.sourceId ?? followedCameraOf(s.projectId, s)
+  const ids = isCameraSourceId(primary) ? [...new Set([primary, camera.secondId].filter(isCameraSourceId))] : []
+  const cam = migrateCameraBackground(settings.cam, primary)
+  const library = cam.backgroundLibrary
+  const backgrounds = ids.map(id => {
+    const { background = 'off' } = cameraSettingsFor(cam, id)
+    const template = assignedTemplate(library, id)
+    return { id, name: cameraTitle(id) ?? 'Camera', mode: background, template }
+  })
+  const scene = sceneToolsFor(scenes, sceneId, true)
+  if (live?.projectId !== s.projectId || live.phase !== 'live' || introPlaying(live) || breaks.has(s.projectId)) {
+    scene.canAdd = scene.canRename = scene.canRemove = false
+  }
+  return {
+    scene,
+    backgrounds,
+    templates: library?.templates.map(t => t.name) ?? []
+  }
 }
 
 // The side panel's tools (liveStripCore.ts StripTools): the camera and each sound with its switch,
@@ -1453,8 +1491,10 @@ function stripToolsFor(l: Live, s: Studio): StripTools {
   const work = aiWork.get(l.projectId)
   const templateName = banner.on && banner.templateId && p ? (templateNameOf(p, banner.templateId) ?? banner.templateId) : null
   const qv = qualityViewOf(l, s, set)
+  const tools = stripSceneTools(s)
   return {
-    camera: { on: cam.on, name: camId ? (cameraTitle(camId) ?? 'Camera') : null, canSwitch: !(cam.on && !s.saved.sourceId) },
+    ...tools,
+    camera: { on: cam.on, name: tools.scene.paired ? tools.backgrounds.map(c => c.name).join(' + ') : camId ? (cameraTitle(camId) ?? 'Camera') : null, canSwitch: !tools.scene.paired && !(cam.on && !s.saved.sourceId) },
     sounds: stripSoundsOf({ mixer: set.mixer, desktopOn: set.desktopAudio, micOn: set.mic, music: { folder: set.mixer.music.playlist.length > 0, playing: !!musicPlays.get(l.projectId)?.playing }, intro: { playing: intro, volume: introKept().volume } }),
     duckAmount: set.mixer.duck.amount,
     intro,
@@ -1863,7 +1903,20 @@ function stripPress(btn: DeckButton): void {
     emit(p.id)
   }
   const failed = (e: unknown) => log(`deck: ${errText(e)}`)
-  if (btn.kind === 'scene') void sceneOp(p, { op: 'pick', id: btn.id.slice('scene:'.length) }).then(done, failed)
+  if (s.saved.sceneId === PAIR_SCENE_ID && (btn.kind === 'camera' || btn.kind === 'layout')) return
+  if (btn.kind === 'scene') {
+    const pick = async () => {
+      if (btn.disabled || live !== l || l.ended) return
+      if (btn.id === 'action:break') return takeBreak(p, !breaks.has(p.id))
+      if (btn.id === 'action:intro') return introOp({ kind: introPlaying(l) ? 'stop' : 'play' })
+      if (introPlaying(l)) await introOp({ kind: 'stop' })
+      if (live !== l || l.ended) return
+      const selected = await sceneOp(p, { op: 'pick', id: btn.id.slice('scene:'.length) })
+      if (selected.ok && live === l && breaks.has(p.id)) return takeBreak(p, false)
+      return selected
+    }
+    void pick().then(done, failed)
+  }
   else if (btn.kind === 'layout') void setLayout(p, { preset: btn.id.slice('layout:'.length) }).then(done, failed)
   else if (btn.kind === 'camera') deviceKeyPressed(p.id, btn.id)
   else if (btn.kind === 'mic') {
@@ -1996,6 +2049,24 @@ async function stripAct(a: StripAction): Promise<void> {
     return
   }
   switch (a.type) {
+    case 'scene': {
+      const { scene } = stripSceneTools(s)
+      if (a.id !== scene.id || l.phase !== 'live') return
+      if (a.op === 'remove') {
+        if (!a.confirmed || !scene.canRemove) return
+      } else if (!cleanSceneName(a.name) || (a.op === 'add' ? !scene.canAdd : !scene.canRename)) return
+      return said(await sceneOp(p, a))
+    }
+    case 'background': {
+      const { scene, backgrounds, templates } = stripSceneTools(s)
+      if (l.phase !== 'live' || scene.id !== a.sceneId || !backgrounds.some(c => c.id === a.id)) return
+      if (a.mode === 'template' && !templates.includes(a.name)) return
+      const current = migrateCameraBackground(s.saved.settings.cam, backgrounds[0]?.id)
+      const edit = a.mode === 'template' ? { apply: a.name } : { set: { background: a.mode } }
+      const backgroundLibrary = editCameraLibrary(current.backgroundLibrary, a.id, edit)
+      setOptions(p, { cam: { backgroundLibrary } })
+      return
+    }
     case 'readerRewrite':
       return rewriteForReader(l, a.token, a.script)
     case 'readerSettings': {
@@ -3275,7 +3346,7 @@ async function askGoLive(project: Project, useIntro = introArmed): Promise<LiveR
     const event = reviewedExtras.useBroadcast
     if (picked) q.verticalRequired = true
     if (event) q.verticalEvent = { ...event }
-    const formats = event ? new WindowsVerticalReview(yt, { ...identity, event, original: picked?.original }) : undefined
+    const formats = event ? new WindowsVerticalReview(yt, { ...identity, event, original: picked?.original, outsideCalendar: picked?.outsideCalendar }) : undefined
     ask(s, q, (poll, listing, vertical) =>
       goLiveNow(project, reviewedPlan, poll, reviewedExtras, listing, opening, vertical), formats)
     if (s.confirm && !isRoomSource(plan.sourceId)) {
@@ -4935,13 +5006,13 @@ function ask(s: Studio, view: LiveConfirm, runIt: (withPoll: boolean, listing?: 
   emit(s.projectId)
 }
 
-async function verticalEvents(rawProjectId: unknown, id: unknown) {
+async function verticalEvents(rawProjectId: unknown, id: unknown, eventId?: unknown) {
   const project = projectOf(rawProjectId)
   const s = project && studioOf(project.id)
   const c = s?.confirm
   if (!s || live || !c?.picker || c.view.id !== id || c.view.kind !== 'goLive') return { ok: false, error: 'Open Review stream first.' }
   try {
-    const events = await c.picker.list()
+    const events = await c.picker.list(eventId)
     if (s.confirm === c && !live) return { ok: true, events }
     return { ok: false, error: 'That review has closed.' }
   } catch (e) {
@@ -6277,7 +6348,7 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
   const paired = next.camera.secondId !== undefined
   const pairChanged = before?.camera.secondId !== next.camera.secondId
   // Keep the break card untouched. Resume into the latest selected scene.
-  if (breaks.has(l.projectId) && (paired || pairChanged || l.restoreSceneAfterBreak)) {
+  if (breaks.has(l.projectId)) {
     l.restoreSceneAfterBreak = true
     return []
   }
@@ -6486,6 +6557,7 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     syncCamPreview(project.id)
     return { ok: true, words: `${words}${shareNote}`.trim() }
   } else if (op === 'add') {
+    if (r.id !== undefined && r.id !== s.saved.sceneId) return { ok: false, error: 'The current scene changed. Choose it again.' }
     if (s.saved.sceneId === PAIR_SCENE_ID) return { ok: false, error: 'Choose another scene before making a copy.' }
     if (s.saved.scenes.length >= SCENES_MAX) return { ok: false, error: `At most ${SCENES_MAX} scenes.` }
     const id = newSceneId(s.saved.scenes)
@@ -6499,7 +6571,8 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     const cur = sceneOf(s.saved).layout
     const cam = cur.camera.sourceId ?? s.saved.settings.cameraId ?? camPickOf(s) ?? null
     const next = withStandardScenes(s.saved.scenes, cur, cam, Object.values(s.saved.settings.hotkeys))
-    if (next.length === s.saved.scenes.length) return { ok: true, words: '' }
+    if (next.length === s.saved.scenes.length && s.saved.scenesReady) return { ok: true, words: '' }
+    s.saved.scenesReady = true
     s.saved.scenes = next
     save(s)
     syncSceneKeys()
@@ -6533,7 +6606,12 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     const name = cleanSceneName(r.name)
     if (!sc || !name) return { ok: false, error: 'Give the scene a name.' }
     sc.name = name
+    // Renaming is metadata only. In particular it must not interrupt a Director shot.
+    save(s)
+    emit(project.id)
+    return { ok: true, words: '' }
   } else if (op === 'remove') {
+    if (!s.saved.scenes.some(x => x.id === r.id)) return { ok: false, error: 'There’s no such scene.' }
     if (s.saved.scenes.length <= 1) return { ok: false, error: 'A studio keeps at least one scene.' }
     const remaining = s.saved.scenes.filter(x => x.id !== r.id)
     const fallback = remaining.find(x => x.id !== PAIR_SCENE_ID)
@@ -6542,8 +6620,12 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
       return { ok: false, error: 'Switch to another scene before removing Two cameras.' }
     }
     s.saved.scenes = remaining
+    for (const key of ['startScene', 'introThen'] as const) {
+      if (s.saved.settings[key] === r.id) delete s.saved.settings[key]
+    }
     if (r.id === s.saved.sceneId) s.saved.sceneId = fallback.id
   } else return { ok: false, error: 'Unknown scene step.' }
+  syncSceneKeys()
   return { ok: true, words: await applySceneNow(project, s) }
 }
 
@@ -6750,7 +6832,8 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
     numbers,
     numberSources,
     own: s.saved.banner.own,
-    scenes: s.saved.scenes.map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey, share: x.share ? sourceTitle(sources, x.share) : null })),
+    scenesReady: s.saved.scenesReady,
+    scenes: orderedScenes(s.saved.scenes).map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey, share: x.share ? sourceTitle(sources, x.share) : null })),
     sceneId: sc.id,
     keyProblems: sceneKeys?.problems(project.id) ?? [],
     keysOn: !headless && keysProject() === project.id,

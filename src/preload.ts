@@ -78,8 +78,8 @@ export const bridge = {
   liveStop: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:stop', projectId),
   liveVerticalOptions: (projectId: string, confirmId: string): Promise<import('./shared/liveStream').LiveVerticalOptions> =>
     invoke('live:verticalOptions', projectId, confirmId),
-  liveVerticalEvents: (projectId: string, confirmId: string): Promise<import('./shared/liveStream').LiveVerticalEvents> =>
-    invoke('live:verticalEvents', projectId, confirmId),
+  liveVerticalEvents: (projectId: string, confirmId: string, eventId?: string): Promise<import('./shared/liveStream').LiveVerticalEvents> =>
+    invoke('live:verticalEvents', projectId, confirmId, eventId),
   liveVerticalPick: (projectId: string, confirmId: string, eventId: string): Promise<import('./shared/liveStream').LiveResult> =>
     invoke('live:verticalPick', projectId, confirmId, eventId),
   liveAnswer: (projectId: string, id: string, yes: boolean, withPoll?: boolean, listing?: import('./shared/liveSeo').StreamListing, vertical?: import('./shared/liveStream').LiveVerticalChoice): Promise<import('./shared/liveStream').LiveResult> =>

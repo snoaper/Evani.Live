@@ -99,6 +99,7 @@ function fixture(patch = {}) {
     detach: controls.find((c) => c.children === 'Use a new stream instead'),
     record: controls.find((c) => c.children === 'Start local recording'),
     refresh: controls.find((c) => c.children === 'Refresh event'),
+    find: controls.find((c) => c.children === 'Find stream'),
   }
 }
 
@@ -240,23 +241,53 @@ test('refresh after Studio setup only reselects the same eligible event on the s
   const selections = []
   const ready = { ...event, version: 'after setup', bound: true }
   const other = { ...ready, id: 'another' }
-  const snapshot = { accountRevision: 'same', events: [other, ready] }
+  const replies = [
+    { event: ready },
+    { event: other },
+    { event: { ...ready, canUse: false } },
+    { event: { ...ready, privacy: 'public' } },
+    { event: { ...ready, madeForKids: true } },
+    { error: 'Account changed' },
+  ]
   t.mock.method(globalThis, 'fetch', async (path, { body }) => {
     requests.push([path, JSON.parse(body)])
-    return Response.json({ snapshot })
+    return Response.json(replies.shift())
   })
   const discovery = { mode: 'custom', accountRevision: 'same', change() {}, select: (row) => selections.push(row) }
   const { refresh, calls } = fixture({ discovery })
-  await refresh.onClick()
-  snapshot.events = [other]
-  await refresh.onClick()
-  snapshot.events = [{ ...ready, canUse: false }]
-  await refresh.onClick()
-  snapshot.events = [ready]
-  snapshot.accountRevision = 'different'
-  await refresh.onClick()
-  assert.deepEqual(requests, Array(4).fill(['/youtube/calendar', { action: 'list' }]))
+  for (let i = 0; i < 6; i++) await refresh.onClick()
+  assert.deepEqual(
+    requests,
+    Array(6).fill(['/youtube/calendar', { action: 'findEvent', accountRevision: 'same', id: event.id }]),
+  )
   assert.deepEqual(selections, [ready])
+  assert.deepEqual(calls, [])
+})
+
+test('empty dual discovery offers local testing and explicit alternatives without creating or starting an event', async (t) => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (path, { body }) => {
+    requests.push([path, JSON.parse(body)])
+    return Response.json({ snapshot: { accountRevision: 'same', events: [] } })
+  })
+  const discovery = {
+    mode: 'custom',
+    accountRevision: 'same',
+    change() {},
+    select() {
+      assert.fail('selected an event')
+    },
+  }
+  const props = { scheduled: undefined, discovery, formatCheck: 'Test both formats' }
+  const { html, live, calls, find } = fixture(props)
+  assert.match(html, /Test both formats/)
+  assert.match(html, /Use YouTube link or ID/)
+  assert.match(html, /Prepare private event/)
+  assert.doesNotMatch(fixture({ ...props, privacy: 'public' }).html, /Prepare private event/)
+  assert.match(fixture({ ...props, channel: undefined }).html, /Test both formats/)
+  await find.onClick()
+  assert.deepEqual(requests, [['/youtube/calendar', { action: 'findEvents', accountRevision: 'same' }]])
+  assert.ok(live.disabled)
   assert.deepEqual(calls, [])
 })
 

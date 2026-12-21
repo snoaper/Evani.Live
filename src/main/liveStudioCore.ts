@@ -141,6 +141,7 @@ export interface LiveSaved {
   sourceId: string | null
   scenes: LiveScene[] // a screen layout each (src/shared/liveLayout.ts)
   sceneId: string
+  scenesReady?: true // the starter scenes have been installed, including any subsequent user edits
   banner: LiveBannerPrefs
   // What each picked window was (its program and title), so the same window is found again when it
   // comes back with a new number (after it or Evani.App restarts): refindWindow.
@@ -277,6 +278,7 @@ export function cleanSaved(raw: unknown): LiveSaved {
     sourceId,
     scenes,
     sceneId,
+    ...(r.scenesReady === true && { scenesReady: true as const }),
     banner: cleanBannerPrefs(r.banner),
     windows: cleanKnownWindows(r.windows),
     ...(r.defaults ? defaultsField(r.defaults) : {})
@@ -364,13 +366,21 @@ export function withDefaults(saved: LiveSaved, d: LiveDefaults, o: { keepTicks?:
     else delete strip.hidden
     settings.strip = strip
   }
-  const startingScenes = structuredClone(d.scenes)
+  // Scene edits save immediately. On launch retain the edited collection and use the project's
+  // preferred starting scene if it still exists. Explicit Reset still restores the original copy.
+  const startingScenes = structuredClone(o.keepTicks && saved.scenesReady ? saved.scenes : d.scenes)
   if (o.keepTicks && settings.introThen && !startingScenes.some((scene) => scene.id === settings.introThen)) {
     // A scene added after saving defaults still needs to exist at handoff.
     const target = saved.scenes.find((scene) => scene.id === settings.introThen)
     if (target) startingScenes.push(target)
   }
   const scenes = cleanScenes(startingScenes, Object.values(settings.hotkeys))
+  if (o.keepTicks && saved.scenesReady) {
+    for (const key of ['startScene', 'introThen'] as const) {
+      const target = settings[key]
+      if (target && target !== 'intro' && !scenes.some(scene => scene.id === target)) delete settings[key]
+    }
+  }
   return {
     ...saved,
     settings,

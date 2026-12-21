@@ -4,6 +4,7 @@ import * as yt from '../src/main/youtubeLiveCore'
 import { thumbnailBytes } from '../src/main/producerThumbnails'
 import { listingProblem } from '../src/shared/liveSeo'
 import { cleanTags, isCategory } from '../src/shared/liveShow'
+import { youtubeEventId } from '../src/shared/youtubeEventId'
 import { CalendarStoreError, createCalendarStore } from './calendarStore'
 import type {
   CalendarFields,
@@ -18,15 +19,21 @@ type Context = {
   channelId: string
   channel: string
   accountRevision: string
+  pending?: boolean
   sending: boolean
 }
 class Problem extends Error {}
 const changed = 'This stream changed. Refresh Schedules and review it again.'
 const stale = 'The connected channel changed. Refresh Schedules before continuing.'
+const staleReview = 'The connected channel changed. Reopen Review and find the stream again.'
+const notFound = 'YouTube couldn’t find this stream on the connected channel. Check its link and channel in Studio.'
 const uncertain = 'Could not confirm the change. Refresh Schedules and check YouTube Studio before trying again.'
 const key = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v)
 const privacy = (v: unknown): v is CalendarFields['privacy'] => v === 'private' || v === 'unlisted' || v === 'public'
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+// A direct Review reference remains tied to the exact event and login.
+// Calendar selections and edits keep their existing version checks.
+const reviewVersion = (ctx: Context, event: CalendarEvent) => hash(['findEvent', ctx.accountRevision, event.version])
 
 function thumbnail(value: unknown) {
   try {
@@ -105,18 +112,23 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     writing = false
   const shorts = createShortSchedule()
   const recent = new Map<string, number>()
-  function current(ctx: Context) {
+  function current(ctx: Context, discovery = false) {
     const c = context()
-    if (c.accountRevision !== ctx.accountRevision || c.client !== ctx.client || c.channelId !== ctx.channelId)
-      throw new Problem(stale)
+    if (
+      c.accountRevision !== ctx.accountRevision ||
+      c.client !== ctx.client ||
+      c.channelId !== ctx.channelId ||
+      (discovery && c.pending)
+    )
+      throw new Problem(discovery ? staleReview : stale)
   }
-  async function list(ctx: Context): Promise<CalendarResponse> {
+  async function list(ctx: Context, discovery = false): Promise<CalendarResponse> {
     const snapshot: CalendarSnapshot = {
       channel: ctx.channel,
       accountRevision: ctx.accountRevision,
       revision,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      drafts: store.list(),
+      drafts: discovery ? [] : store.list(),
       events: [],
       instant: [],
     }
@@ -126,10 +138,14 @@ export function createCalendar(context: () => Context, store = createCalendarSto
         const events = items.map((b) => entry(b, ctx.channelId)).filter((v): v is CalendarEvent => !!v)
         snapshot.events = events.filter((event) => !event.instant)
         snapshot.instant = events.filter((event) => event.instant)
-      } catch {
+        if (discovery && items.length && !events.length)
+          throw new Problem('No waiting streams matched this channel. Check the channel and stream status in Studio.')
+      } catch (error) {
+        if (discovery) throw error
         snapshot.warning = 'Could not load upcoming streams from YouTube. Your local drafts are still here.'
       }
-      current(ctx)
+      current(ctx, discovery)
+      if (discovery) return { snapshot }
       try {
         const releases = await shorts.list(ctx.channelId, ctx.client, () => current(ctx))
         if (releases.length) snapshot.shorts = releases
@@ -145,16 +161,47 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     }
     return { snapshot }
   }
-  async function read(ctx: Context, id: unknown, version: unknown) {
+  // Review reads only YouTube broadcasts. Recheck the account before an ID
+  // lookup, even when the pasted watch link points to a public video.
+  async function find(
+    ctx: Context,
+    input: Extract<CalendarRequest, { action: 'findEvents' | 'findEvent' }>,
+  ): Promise<CalendarResponse> {
+    if (!ctx.client?.token || ctx.client.apiKey || !ctx.channelId)
+      throw new Problem('Connect your YouTube channel to find a stream.')
+    if (ctx.pending || !input.accountRevision || input.accountRevision !== ctx.accountRevision)
+      throw new Problem(staleReview)
+    if (input.action === 'findEvent' && (!input.id || youtubeEventId(input.id) !== input.id))
+      throw new Problem('Use a YouTube video ID or the link to a specific stream in Studio.')
+    const me = await yt.myChannel(ctx.client)
+    current(ctx, true)
+    if (me?.id !== ctx.channelId) throw new Problem('Check which channel is signed in and reconnect YouTube.')
+    if (input.action === 'findEvents') return list(ctx, true)
+    const b = await yt.getBroadcast(ctx.client, input.id)
+    current(ctx, true)
+    if (!b || b.id !== input.id) throw new Problem(notFound)
+    if (b.channelId !== ctx.channelId) throw new Problem('This stream does not match the connected YouTube channel.')
+    if (b.life === 'live' || b.life === 'liveStarting') throw new Problem('This stream is already live or starting.')
+    if (b.life === 'testing' || b.life === 'testStarting')
+      throw new Problem('This stream is already testing in Studio.')
+    if (b.life === 'complete') throw new Problem('This stream has ended. Choose a waiting stream.')
+    if (b.life === 'revoked') throw new Problem('YouTube removed this stream. Choose a different one.')
+    const event = entry(b, ctx.channelId)
+    if (!event?.title.trim()) throw new Problem('Check this stream’s details and status in YouTube Studio.')
+    return { event: { ...event, version: reviewVersion(ctx, event) } }
+  }
+  async function read(ctx: Context, id: unknown, version: unknown, review = false) {
     if (!ctx.client || !key(id) || !key(version)) throw new Problem(changed)
     const b = await yt.getBroadcast(ctx.client, id)
     current(ctx)
     const event = entry(b, ctx.channelId)
-    if (!b || !event || b.id !== id || event.version !== version) throw new Problem(changed)
-    return { b, event }
+    if (!b || !event || b.id !== id) throw new Problem(changed)
+    const directLookup = review && reviewVersion(ctx, event) === version
+    if (!directLookup && event.version !== version) throw new Problem(changed)
+    return { b, event, directLookup }
   }
   async function apply(
-    input: Exclude<CalendarRequest, { action: 'list' | 'draftThumbnail' }>,
+    input: Exclude<CalendarRequest, { action: 'list' | 'draftThumbnail' | 'findEvents' | 'findEvent' }>,
     ctx: Context,
   ): Promise<CalendarResponse> {
     const { id, version } = input
@@ -210,6 +257,7 @@ export function createCalendar(context: () => Context, store = createCalendarSto
         input.action !== 'create' ||
         typeof extras.tags !== 'string' ||
         typeof extras.thumbnail !== 'string' ||
+        (extras.latency !== undefined && extras.latency !== 'low' && extras.latency !== 'ultraLow') ||
         (extras.categoryId !== '' && !isCategory(extras.categoryId))
       )
         throw new Problem('Check the studio thumbnail, category and tags.')
@@ -252,7 +300,7 @@ export function createCalendar(context: () => Context, store = createCalendarSto
       recent.set(duplicate, Date.now() + 120000)
       b = await yt.createBroadcast(c, {
         ...plan,
-        latency: 'low',
+        latency: extras?.latency ?? 'low',
         dvr: true,
         madeForKids: f.madeForKids,
         enableAutoStop: false,
@@ -317,6 +365,7 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     try {
       if (!input || typeof input !== 'object') throw new Problem('Invalid calendar request.')
       if (input.action === 'list') return await list(ctx)
+      if (input.action === 'findEvents' || input.action === 'findEvent') return await find(ctx, input)
       if (input.action === 'draftThumbnail') {
         const data = store.thumbnail(input.id, input.version)
         if (!data) throw new Problem(changed)
@@ -335,6 +384,14 @@ export function createCalendar(context: () => Context, store = createCalendarSto
       }
     } catch (error) {
       if (error instanceof Problem || error instanceof CalendarStoreError) return { error: error.message }
+      if (input?.action === 'findEvent' || input?.action === 'findEvents') {
+        if (error instanceof yt.YtError) {
+          if (input.action === 'findEvent' && error.status === 404) return { error: notFound }
+          if (error.status === 401) return { error: 'Reconnect your YouTube channel to find streams.' }
+          if (error.status === 403) return { error: 'Check YouTube permissions, livestream access and daily quota.' }
+        }
+        return { error: 'Could not verify streams with YouTube. Check the connection and try again.' }
+      }
       if (input?.action === 'thumbnail')
         return { error: 'Could not confirm the thumbnail change. Check YouTube Studio before trying again.' }
       if (error instanceof yt.YtError) {
@@ -379,11 +436,16 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     run,
     revision: () => revision,
     writing: () => writing,
+    async primaryStream(ref: { id: string; version: string }) {
+      const { b, event } = await read(context(), ref?.id, ref?.version, true)
+      if (!event.canUse) throw new Problem(changed)
+      return b.boundStreamId
+    },
     async forStart(ref: { id: string; version: string }, privacy: string, kids: boolean, useAssignedStream = false) {
-      const { event, b } = await read(context(), ref.id, ref.version)
+      const { event, b, directLookup } = await read(context(), ref.id, ref.version, true)
       if (!event.canUse || event.privacy !== privacy || event.madeForKids !== kids || event.bound !== useAssignedStream)
         throw new Problem(changed)
-      return b
+      return { ...b, directLookup }
     },
   }
 }

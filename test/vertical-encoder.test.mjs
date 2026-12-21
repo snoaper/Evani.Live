@@ -106,7 +106,7 @@ async function setup(bound = true) {
       const route = u.pathname.split('/').pop()
       if (init.method !== 'GET') {
         writes.push(route)
-        if (route === 'liveStreams') return Response.json(feed(fake.newId ?? 'newWide'))
+        if (route === 'liveStreams') return Response.json(fake.newStream ?? feed(fake.newId ?? 'newWide'))
         if (route === 'bind') {
           event.contentDetails.boundStreamId = u.searchParams.get('streamId')
           return Response.json(event)
@@ -153,8 +153,145 @@ async function setup(bound = true) {
     rate: 'standard',
     mp4: true,
   }
-  return { start, call, events, writes, feeds, portrait, fake, check, tick, advance }
+  return { start, call, events, writes, feeds, portrait, fake, check, tick, advance, client }
 }
+
+// Simulate a Studio event returned by ID while YouTube's upcoming index
+// lags. All requests, including both encoder launches, stay in the fixture.
+async function directEvent() {
+  const f = await setup()
+  const event = f.events[0]
+  event.id = 'Studio-ID_1'
+  event.snippet.scheduledStartTime = '1970-01-01T00:00:00Z'
+  const fetch = f.client.fetch
+  const queries = []
+  const listed = { upcoming: [], active: [] }
+  f.client.fetch = async (url, init) => {
+    const u = new URL(url)
+    if (u.pathname.endsWith('/channels')) return Response.json({ items: [{ id: 'owner' }] })
+    if (u.pathname.endsWith('/liveBroadcasts')) {
+      const status = u.searchParams.get('broadcastStatus')
+      queries.push(status ?? u.searchParams.get('id'))
+      if (status) return Response.json({ items: listed[status] })
+    }
+    return fetch(url, init)
+  }
+  const accountRevision = 'rev'
+  const { snapshot } = await f.call('calendar', { action: 'findEvents', accountRevision })
+  assert.deepEqual(snapshot.instant, [])
+  const result = await f.call('calendar', { action: 'findEvent', accountRevision, id: event.id })
+  assert.equal(result.event.instant, true)
+  f.start.scheduled = { id: event.id, version: result.event.version }
+  queries.length = 0
+  return { ...f, event, listed, queries }
+}
+
+test('a direct Studio event missing from the list requires two matching ID reads around the key checks', async () => {
+  const { call, start, event, queries, fake, writes } = await directEvent()
+  const { id, vertical } = await call('start', start)
+  assert.equal(vertical, true)
+  assert.equal(fake.procs.length, 2)
+  assert.equal(queries[0], event.id)
+  assert.equal(queries.at(-1), event.id)
+  assert.ok(queries.includes('active') && queries.includes('upcoming'))
+  await call('stop', { id })
+  assert.deepEqual(writes, [])
+})
+
+test('a calendar selection missing from the list still fails without an exact direct lookup', async () => {
+  const { call, start, client, fake, writes } = await setup()
+  const fetch = client.fetch
+  client.fetch = (url, init) =>
+    new URL(url).searchParams.has('broadcastStatus') ? Response.json({ items: [] }) : fetch(url, init)
+  await assert.rejects(call('start', start))
+  assert.deepEqual(fake.procs, [])
+  assert.deepEqual(writes, [])
+})
+
+test('the portrait picker excludes a missing Studio event’s primary key and rejects stale versions', async () => {
+  const { call, start, event } = await directEvent()
+  const options = { accountRevision: 'rev', scheduled: start.scheduled }
+  assert.deepEqual(await call('verticalOptions', options), { options: [{ id: 'portrait', title: 'portrait' }] })
+  event.contentDetails.boundStreamId = 'newWide'
+  await assert.rejects(call('verticalOptions', options))
+})
+
+test('a portrait key sharing a hidden wide key’s title cannot be picked or used', async () => {
+  const { call, start, feeds, fake, writes } = await directEvent()
+  feeds[0].snippet.title = feeds[1].snippet.title
+  feeds.push(feed('unique'))
+  const options = { accountRevision: 'rev', scheduled: start.scheduled }
+  assert.deepEqual(await call('verticalOptions', options), { options: [{ id: 'unique', title: 'unique' }] })
+  await assert.rejects(call('start', start))
+  assert.deepEqual(fake.procs, [])
+  assert.deepEqual(writes, [])
+})
+
+test('missing event listing cannot hide a late conflict on either encoder or an inconsistent target', async () => {
+  for (const [status, key, sameEvent] of [
+    ['active', 'wide', false],
+    ['upcoming', 'wide', false],
+    ['active', 'portrait', false],
+    ['upcoming', 'portrait', false],
+    ['active', 'unrelated', true],
+    ['upcoming', 'replaced', true],
+  ]) {
+    const { call, start, fake, writes, listed, event } = await directEvent()
+    fake.beforeRead = () => {
+      fake.beforeRead = undefined
+      listed[status].push({
+        ...event,
+        id: sameEvent ? event.id : 'other',
+        contentDetails: { boundStreamId: key },
+        status: { ...event.status, lifeCycleStatus: status === 'active' ? 'live' : 'ready' },
+      })
+    }
+    await assert.rejects(call('start', start))
+    assert.deepEqual(fake.procs, [])
+    assert.deepEqual(writes, [])
+  }
+})
+
+test('a direct event changed during key checks cannot start even when both lists are empty', async () => {
+  for (const change of [
+    (event) => {
+      event.contentDetails.boundStreamId = 'new'
+    },
+    (event) => {
+      event.status.lifeCycleStatus = 'live'
+    },
+    (event) => {
+      event.status.privacyStatus = 'public'
+    },
+    (event) => {
+      event.snippet.channelId = 'other'
+    },
+  ]) {
+    const { call, start, fake, writes, event } = await directEvent()
+    fake.beforeRead = () => change(event)
+    await assert.rejects(call('start', start))
+    assert.deepEqual(fake.procs, [])
+    assert.deepEqual(writes, [])
+  }
+})
+
+test('direct lookup cannot bypass incomplete lists or a visibility conflict in Studio', async () => {
+  for (const reason of ['active', 'upcoming', 'visibility']) {
+    const { call, start, event, fake, writes, listed, client } = await directEvent()
+    const fetch = client.fetch
+    if (reason === 'visibility') {
+      listed.upcoming.push({ ...event, status: { ...event.status, privacyStatus: 'public' } })
+    } else {
+      client.fetch = (url, init) =>
+        new URL(url).searchParams.get('broadcastStatus') === reason
+          ? Response.json({ items: [], pageInfo: { totalResults: 1 } })
+          : fetch(url, init)
+    }
+    await assert.rejects(call('start', start))
+    assert.deepEqual(fake.procs, [])
+    assert.deepEqual(writes, [])
+  }
+})
 
 test('Review lists only owned idle reusable options, paginates and never returns keys', async () => {
   const { call, feeds } = await setup()
@@ -259,6 +396,95 @@ test('an unassigned event binds only one new wide stream and never the portrait 
   assert.deepEqual(writes, ['liveStreams', 'bind'])
   assert.equal(events[0].contentDetails.boundStreamId, 'newWide')
   await call('stop', { id })
+})
+
+// Fit, Crop and single-format events all send one feed to the bridge.
+function oneFeed(start) {
+  return { ...start, verticalStreamId: undefined, confirmVertical: undefined }
+}
+
+test('freshly issued keys may still be created for one or two feeds, but a busy or unhealthy key is blocked', async () => {
+  for (const dual of [false, true]) {
+    for (const situation of ['created', 'active', 'error']) {
+      const { call, start, fake, writes } = await setup(false)
+      fake.newStream = feed('fresh')
+      fake.newStream.status.streamStatus = situation === 'active' ? 'active' : 'created'
+      if (situation === 'error') fake.newStream.status.healthStatus.configurationIssues = [{ severity: 'error' }]
+      const request = call('start', dual ? start : oneFeed(start))
+      if (situation === 'created') {
+        const { id } = await request
+        assert.deepEqual(writes, ['liveStreams', 'bind'])
+        assert.equal(fake.procs.length, dual ? 2 : 1)
+        await call('stop', { id })
+      } else {
+        await assert.rejects(request)
+        assert.deepEqual(writes, ['liveStreams'])
+        assert.deepEqual(fake.procs, [])
+      }
+    }
+  }
+})
+
+test('unbound single-feed events recheck the cached destination and every owner before binding', async () => {
+  for (const problem of ['changed', 'busy', 'created', 'upcoming', 'active', 'late', 'none']) {
+    const { call, start, feeds, events, fake, writes } = await setup(false)
+    const request = oneFeed(start)
+    const { id } = await call('start', request)
+    await call('stop', { id })
+    delete events[0].contentDetails.boundStreamId
+    const previous = feed('newWide')
+    feeds.push(previous)
+    if (problem === 'changed') previous.cdn.ingestionInfo.streamName = 'CHANGED_SECRET'
+    if (problem === 'busy') previous.status.streamStatus = 'active'
+    if (problem === 'created') previous.status.streamStatus = 'created'
+    if (problem === 'active' || problem === 'upcoming') {
+      events.push({
+        ...events[0],
+        id: 'other',
+        status: { ...events[0].status, lifeCycleStatus: problem === 'active' ? 'live' : 'ready' },
+        contentDetails: { boundStreamId: previous.id },
+      })
+    }
+    let reads = 0
+    fake.beforeRead = () => {
+      if (++reads === 2 && problem === 'late') previous.status.streamStatus = 'active'
+    }
+    writes.length = 0
+    if (problem === 'none') {
+      const next = await call('start', request)
+      assert.deepEqual(writes, ['bind'])
+      assert.equal(reads, 2)
+      await call('stop', { id: next.id })
+    } else {
+      await assert.rejects(call('start', request))
+      assert.deepEqual(writes, [])
+      assert.equal(fake.procs.length, 1)
+      assert.doesNotMatch(JSON.stringify(await call('state')), /SECRET|rtmps:/)
+    }
+  }
+})
+
+test('unbound single-feed events reject changes during pagination and inconsistent bind replies', async () => {
+  for (const problem of ['event', 'owner', 'alreadyLive']) {
+    const { call, start, events, client, fake, writes } = await setup(false)
+    const fetch = client.fetch
+    client.fetch = async (url, init) => {
+      const u = new URL(url)
+      const reply = await fetch(url, init)
+      if (problem === 'event' && u.searchParams.get('broadcastStatus') === 'active')
+        events[0].snippet.title = 'Changed during checks'
+      if (u.pathname.endsWith('/bind') && u.searchParams.has('streamId')) {
+        const event = await reply.json()
+        if (problem === 'owner') event.snippet.channelId = 'wrong'
+        if (problem === 'alreadyLive') event.status.lifeCycleStatus = 'live'
+        return Response.json(event)
+      }
+      return reply
+    }
+    await assert.rejects(call('start', oneFeed(start)))
+    assert.deepEqual(fake.procs, [])
+    if (problem === 'event') assert.deepEqual(writes, ['liveStreams'])
+  }
 })
 
 test('a late primary binding to the portrait stream prevents both encoders from starting', async () => {

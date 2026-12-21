@@ -2,10 +2,12 @@ import { outputKbps, type Delay, type Rate } from './output'
 import type { Vertical } from './preferences'
 import { FormatPicker } from './Discovery'
 import type { Channel } from './youtube'
+import type { CalendarEvent } from './calendarTypes'
 
 type Settings = { height: number; rate: Rate; latency: Delay; vertical: Vertical }
 interface Props {
   options: Settings
+  scheduled?: Pick<CalendarEvent, 'latency' | 'dvr'>
   update: (patch: Partial<Settings>) => void
   disabled: boolean
   channel?: Channel | null
@@ -22,7 +24,7 @@ const names = {
   unavailable: 'Unavailable',
   stale: 'Check overdue',
 }
-export function OutputSettings({ options, update, disabled, channel, cadence, link }: Props) {
+export function OutputSettings({ options, scheduled, update, disabled, channel, cadence, link }: Props) {
   const live = channel?.phase ? channel : null
   return (
     <div className="ev-output-details">
@@ -51,10 +53,12 @@ export function OutputSettings({ options, update, disabled, channel, cadence, li
       <label>
         Latency
         <select
-          value={options.latency}
-          disabled={disabled}
+          value={scheduled ? (scheduled.latency ?? '') : options.latency}
+          disabled={disabled || !!scheduled}
           onChange={(e) => update({ latency: e.currentTarget.value as Delay })}
         >
+          {scheduled?.latency === null && <option value="">Unconfirmed on YouTube</option>}
+          {scheduled?.latency === 'normal' && <option value="normal">Normal</option>}
           <option value="low">Low · smoother playback</option>
           <option value="ultraLow">Ultra-low · faster chat</option>
         </select>
@@ -92,8 +96,10 @@ export function OutputSettings({ options, update, disabled, channel, cadence, li
             DVR {live.dvr == null ? 'unconfirmed' : live.dvr ? 'on' : 'off'}
           </span>
         </>
+      ) : scheduled ? (
+        <span>YouTube event · DVR {scheduled.dvr == null ? 'unconfirmed' : scheduled.dvr ? 'on' : 'off'}</span>
       ) : (
-        <span>Viewer rewind (DVR) is requested for every stream.</span>
+        <span>Viewer rewind (DVR) is requested for every new stream.</span>
       )}
     </div>
   )

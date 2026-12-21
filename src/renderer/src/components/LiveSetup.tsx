@@ -376,6 +376,10 @@ function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet
               ))}
             </select>
           </label>
+          <details className="ls-scene-background">
+            <summary>Camera background</summary>
+            <CameraBackground view={view} pid={pid} act={act} busy={busy} />
+          </details>
           <div className="lsu-entries">
             <button type="button" className="lsu-entry" onClick={() => setSheet('scenes')} data-test="lsu-edit-scenes">
               <span className="lsu-entry-ico" aria-hidden="true">🖥</span>
@@ -481,7 +485,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
         })
         if (!r.ok) return r
         computerDraft = null
-        if (camChanged && d.cameraId) return api.liveSetSource(pid, d.cameraId)
+        if (camChanged && d.cameraId && view.scene?.sceneId !== PAIR_SCENE_ID) return api.liveSetSource(pid, d.cameraId)
         return { ok: true }
       },
       'Saved for every project on this computer.'
@@ -550,7 +554,9 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
             </div>
           )}
           <p className="lsu-hint small muted" data-test="lsu-camera-hint">
-            Every scene in every project uses this camera{streaming ? '; saving changes it on air now' : ''}.
+            {view.scene?.sceneId === PAIR_SCENE_ID
+              ? 'Two cameras keeps its selected pair. Use Scenes to change the second camera.'
+              : streaming ? 'Saving changes the main camera on air now.' : 'The main camera is shared across projects. Two cameras keeps its selected pair.'}
           </p>
           {!mac && <CameraBackground view={view} pid={pid} act={act} busy={busy} cameraId={draft.cameraId} />}
           <label className="lsu-row">

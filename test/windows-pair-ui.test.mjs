@@ -50,7 +50,7 @@ function view(paired = true) {
       scenes: paired ? [...STANDARD_SCENES, pair] : STANDARD_SCENES,
       layout: paired ? pairLayout(first, second) : DEFAULT_LAYOUT,
       canvas: { width: 1920, height: 1080 }, cameraAspect: 16 / 9, screenAspect: 16 / 9,
-      screenThumb: 'private-desktop.png', templates: [], keyProblems: [],
+      screenThumb: 'private-desktop.png', templates: [], keyProblems: [], data: [],
     },
     camera: { choices: cameras, test: { state: 'idle' }, session: { sourceId: first, previewUrl: 'fake' } },
     youtube: { signedIn: true }, meta: { title: 'Test show', description: '' },
@@ -80,9 +80,13 @@ function controls(snapshot) {
     index = 0
     const { props } = mod.exports.Studio({
       view: snapshot, pid: 'p', busy: {}, home: {}, act: (_, fn) => fn(), setPreviewBreak() {},
+      onEditScenes: () => calls.push('editor')
     })
-    const tool = props.sceneTools()
+    const tools = React.Children.toArray(props.sceneTools(() => calls.push('close')).props.children)
+    const tool = tools.find(t => t.props.choose)
+    const manager = tools.find(t => t.props.run)
     const picker = tool.type(tool.props)
+    const form = manager.type(manager.props)
     const all = []
     function visit(node) {
       if (Array.isArray(node)) return node.forEach(visit)
@@ -91,10 +95,15 @@ function controls(snapshot) {
       visit(node.props.children)
     }
     visit(picker)
+    const selection = all.splice(0)
+    visit(form)
     return {
       ...props, html: renderToStaticMarkup(picker),
-      select: all.find(el => el.type === 'select')?.props,
-      submit: all.find(el => el.type === 'button')?.props,
+      select: selection.find(el => el.type === 'select')?.props,
+      submit: selection.find(el => el.type === 'button')?.props,
+      action: label => all.find(el => el.type === 'button' && el.props.children === label)?.props,
+      input: all.find(el => el.type === 'input')?.props,
+      commit: () => all.find(el => el.type === 'form').props.onSubmit({ preventDefault() {} }),
     }
   } }
 }
@@ -114,7 +123,7 @@ test('Pairing requires a distinct local webcam and an explicit choice, then uses
   assert.match(render().html, /Connect a second webcam/)
   snapshot.scene.cameras = cameras
   render().submit.onClick()
-  assert.deepEqual(calls, [['p', { op: 'pair', id: second }]])
+  assert.deepEqual(calls, ['close', ['p', { op: 'pair', id: second }]])
 
   const paired = controls(view())
   const active = paired.render()
@@ -126,7 +135,33 @@ test('Pairing requires a distinct local webcam and an explicit choice, then uses
   active.select.onChange({ currentTarget: { value: 'webcam:63' } })
   paired.render().submit.onClick()
   active.pick('camera-only')
-  assert.deepEqual(paired.calls, [['p', { op: 'pair', id: 'webcam:63' }], ['p', { op: 'pick', id: 'camera-only' }]])
+  assert.deepEqual(paired.calls, ['close', ['p', { op: 'pair', id: 'webcam:63' }], ['p', { op: 'pick', id: 'camera-only' }]])
+})
+
+test('Windows Scenes menu uses saved names, edits the current setup, and confirms destructive actions', () => {
+  const snapshot = view(false)
+  snapshot.scene.scenes = STANDARD_SCENES.map(s => s.id === 'screen-only' ? { ...s, name: 'Games' } : s)
+  const { calls, render } = controls(snapshot)
+  assert.equal(render().scenes.find(s => s.id === 'screen-only').name, 'Games')
+  render().action('Edit scene').onClick()
+  assert.deepEqual(calls.splice(0), ['close', 'editor'])
+  render().action('Add scene').onClick()
+  assert.equal(render().action('Add scene').disabled, true)
+  render().input.onChange({ currentTarget: { value: '  Demo   table ' } })
+  render().commit()
+  assert.deepEqual(calls.splice(0), [['p', { op: 'add', id: 'screen-only', name: 'Demo table' }]])
+  render().action('Rename').onClick()
+  assert.equal(render().input.value, 'Games')
+  render().input.onChange({ currentTarget: { value: 'Model Wars' } })
+  render().commit()
+  assert.deepEqual(calls.splice(0), [['p', { op: 'rename', id: 'screen-only', name: 'Model Wars' }]])
+  render().action('Delete').onClick()
+  assert.deepEqual(calls, [])
+  render().commit()
+  assert.deepEqual(calls, [['p', { op: 'remove', id: 'screen-only' }]])
+  const pair = controls({ ...view(), phase: 'live' }).render()
+  assert.equal(pair.action('Add scene').disabled, true)
+  assert.equal(pair.action('Delete').disabled, true)
 })
 
 test('Paired stage never mounts a desktop, even for an incomplete saved pair', () => {

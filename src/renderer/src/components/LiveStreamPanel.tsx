@@ -102,6 +102,13 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
   const [, tick] = useState(0)
   const [advanced, setAdvanced] = useState(false)
   const [tab, setTabState] = useState<LiveTab>(lastTab)
+  // Seed the shared list once, regardless of whether the host opens Setup or Studio first.
+  const sceneInit = useRef<string | null>(null)
+  useEffect(() => {
+    if (!visible || !view?.scene || view.projectId !== pid || view.lockedBy || view.scene.scenesReady || sceneInit.current === pid) return
+    sceneInit.current = pid
+    void api.liveScene(pid, { op: 'standard' }).catch(() => { sceneInit.current = null })
+  }, [pid, visible, view?.scene?.scenesReady, !!view?.scene, !!view?.lockedBy, view?.projectId])
   const setTab = (t: LiveTab) => {
     lastTab = t
     setTabState(t)
@@ -523,6 +530,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
               onEnd={() => setEnding(true)}
               setTab={setTab}
               onEditDetails={() => setDetails(true)}
+              onEditScenes={() => navigate('layout')}
               home={simple ? {navigate, status:status.word, dismiss:details || reviewOpen || ending || !!error} : undefined}
               ask={ask}
             />

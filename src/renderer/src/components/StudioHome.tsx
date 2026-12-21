@@ -79,6 +79,8 @@ interface Props {
   preview: ReactNode
   demo?: boolean
   local?: {
+    formatName?: string
+    overrideName?: string
     wallpaper?:string
     producer?: { top: ReactNode; panel: ReactNode }
     banner: ReactNode
@@ -132,16 +134,19 @@ export function StudioHome(p: Props) {
   // only Studio furniture, never an encoder or the selected source.
   const [demoOpen,setDemoOpen]=useState(false)
   const [presenting, present] = useState(false)
+  const [dynamicPanel, showDynamicPanel] = useState(false)
   const ownFullScreen = useRef(false)
   function leavePresenter() {
     present(false)
+    showDynamicPanel(false)
     if (ownFullScreen.current && document.fullscreenElement === document.documentElement)
       void document.exitFullscreen().catch(() => {})
     ownFullScreen.current = false
   }
-  function togglePresenter() {
-    if (presenting) return leavePresenter()
+  function enterPresenter(withPanel = false) {
     setSheet(null)
+    showDynamicPanel(withPanel)
+    if (withPanel) selectTab('Settings')
     present(true)
     if (document.fullscreenElement || !document.fullscreenEnabled) return
     // Embedded browsers can decline native full screen. Still fit the
@@ -185,6 +190,8 @@ export function StudioHome(p: Props) {
     p.navigate(to)
   }
   const mic = p.mic ? (p.muted ? 'Mic muted' : 'Mic on') : 'Mic off'
+  const currentScene = p.local?.overrideName || p.scenes.find((item) => item.id === p.scene)?.name
+  const sceneBusy = p.busy.scene || p.busy.break || p.busy.intro
   const tools: [Destination, string][] = [
     ['details', 'Stream details'],
     ['mixer', 'Audio mixer'],
@@ -195,7 +202,13 @@ export function StudioHome(p: Props) {
     ['advanced', p.onAir ? 'Chat, health & advanced controls' : 'Readiness & advanced controls'],
   ]
   return (
-    <section className={p.rail ? 'ev-home ev-console' : 'ev-home'} data-test="live-studio" data-presenter={presenting || undefined} aria-label="Live Studio">
+    <section
+      className={p.rail ? 'ev-home ev-console' : 'ev-home'}
+      data-test="live-studio"
+      data-presenter={presenting || undefined}
+      data-dynamic-panel={(presenting && dynamicPanel) || undefined}
+      aria-label="Live Studio"
+    >
       {demoOpen && !p.onAir && <DynamicWorkspace wallpaper={p.local?.wallpaper} close={()=>setDemoOpen(false)}/>}
       {p.local?.schedules}
       <header className="ev-head">
@@ -213,7 +226,7 @@ export function StudioHome(p: Props) {
           <small className="ev-chat-note">To control the studio by voice, talk to Codex in this chat.</small>
         )}
         {p.local?.producer && !p.local.sidePanel && !p.inline && (
-          <button onClick={togglePresenter} title="Full-screen presenter view" aria-label="Presenter view">
+          <button onClick={() => enterPresenter()} title="Full-screen presenter view" aria-label="Presenter view">
             <Icon name="expand" /> Presenter
           </button>
         )}
@@ -262,6 +275,9 @@ export function StudioHome(p: Props) {
               </span>
               <hr />
               {presenting && <button onClick={leavePresenter} title="Return to Studio (Esc)"><Icon name="expand" /> Exit</button>}
+              {presenting && <button aria-pressed={dynamicPanel} onClick={() => showDynamicPanel((open) => !open)}>
+                <Icon name="tools" /> Dynamic panel
+              </button>}
               {p.local?.verticalToggle}
               <button onClick={() => setSheet('Scenes')}>
                 <Icon name="scenes" />
@@ -305,6 +321,23 @@ export function StudioHome(p: Props) {
             )}
             {tab === 'Agenda' && p.local?.producer?.panel}
             <div className="ev-settings" hidden={tab !== 'Settings'}>
+              {p.sceneTools && (
+                <div className="ev-scene-row">
+                  <button type="button" onClick={() => setSheet('Scenes')} title="Switch, add or edit scenes">
+                    <Icon name="scenes" /> Scenes
+                  </button>
+                  <select
+                    aria-label="Current scene"
+                    title={currentScene}
+                    value={p.local?.overrideName || !currentScene ? '' : p.scene}
+                    disabled={sceneBusy}
+                    onChange={(e) => p.pick(e.currentTarget.value)}
+                  >
+                    {(p.local?.overrideName || !currentScene) && <option value="" disabled>{currentScene || 'Custom layout'}</option>}
+                    {p.scenes.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </div>
+              )}
               <button className="ev-info" onClick={() => go('details')} aria-label="Edit stream details">
                 <span>
                   Stream details <em>Edit</em>
@@ -326,6 +359,7 @@ export function StudioHome(p: Props) {
               >
                 <span>Output quality</span>
                 <strong>{p.quality}</strong>
+                {p.local?.formatName && <small className="ev-active-format">{p.local.formatName}</small>}
                 <small>{p.bitrate}</small>
               </button>
               {p.local?.output}
@@ -379,6 +413,9 @@ export function StudioHome(p: Props) {
                   ×
                 </button>
               </header>
+              {sheet === 'Studio tools' && p.local?.producer && !p.local.sidePanel && !p.inline && (
+                <button onClick={() => enterPresenter(true)}>Dynamic side view<Icon name="arrow" /></button>
+              )}
               {sheet === 'Studio tools' && !p.onAir && !p.local?.recording && (
                 <button onClick={()=>{close();setDemoOpen(true)}}>Dynamic demo<Icon name="arrow" /></button>
               )}
@@ -397,15 +434,15 @@ export function StudioHome(p: Props) {
                 p.scenes.map((s) => (
                   <button
                     key={s.id}
-                    aria-pressed={s.id === p.scene}
-                    disabled={p.busy.scene || p.busy.break || p.busy.intro}
+                    aria-pressed={!p.local?.overrideName && s.id === p.scene}
+                    disabled={sceneBusy}
                     onClick={() => {
                       close()
                       p.pick(s.id)
                     }}
                   >
                     {s.name}
-                    {p.scene === s.id ? ' ✓' : ''}
+                    {!p.local?.overrideName && p.scene === s.id ? ' ✓' : ''}
                   </button>
                 ))}
               {sheet === 'Scenes' && p.sceneTools?.(close)}

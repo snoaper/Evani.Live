@@ -10,6 +10,14 @@ Run a YouTube Live studio from a Codex conversation on Windows. Set up scenes, m
 
 The main preview uses the existing studio renderer. Click **Screen** to choose a source, **Scenes** to switch, **Layout** to arrange layers, or **Guests** to open Group Studio. Check the thumbnail, description, visibility, output quality and mic input beside the picture. Use voice or text in your Codex chat to control the studio. [Controls and examples](plugins/evani-live/README.md#controls-and-voice).
 
+### Save and switch scenes
+
+On Mac, arrange the picture in **Layout** and **Edit 9:16**, then choose **Scenes → Add scene**. Name the shot and save it. Under **Edit scenes**, rename a saved scene, replace its framing with **Use current setup**, or delete it. Editing a built-in saves a copy. After reopening the studio, approve the screen and camera sources before recalling them. Backgrounds follow each camera.
+
+Open **Studio tools → Dynamic side view** on Mac, or toggle **Dynamic panel** in Presenter. Its Settings tab shares the studio’s scene picker, camera backgrounds, sound and output controls. The separate **Dynamic demo** uses simulated sources for rehearsal.
+
+On Windows, **Scenes → Add scene** copies the current single-camera or screen layout. **Edit scene** opens the layer editor. Studio, Project Setup and the Dynamic panel use the same scene names and camera presets. Changes stay on the computer where you made them.
+
 ### Show two cameras
 
 Use this scene when you want two angles on air together, such as your face and a desk camera. The two pictures fill the frame side by side. Evani’s custom 9:16 output stacks them vertically. YouTube’s automatic vertical formats still use the widescreen picture.
@@ -193,6 +201,12 @@ A fresh setup starts at **Public**. Saved visibility and existing events take pr
 2. Open **YouTube Studio** from Review. For an immediate show, choose **Stream**, set up the title, thumbnail, visibility, audience and Auto-start with a dedicated idle encoder assignment. Check **Vertical canvas → Edit layout** and match **Fit to phone width** or **Center crop** before starting. YouTube generates the vertical view from the one widescreen feed, keeping a shared link and chat. See [YouTube’s format guide](https://support.google.com/youtube/answer/2474026?hl=en).
 3. Return to Evani Live, select **Find stream** and choose the exact event. Verify the event ID, channel, title, sound, visibility, vertical layout and any assigned encoder before clicking **Go live**. Studio events retain their own listing. If a Studio event is unavailable, check Auto-start, channel, audience and stream assignment in Studio and refresh. Scheduled events allow reminders, but [YouTube excludes them from its vertical live feed](https://support.google.com/youtube/answer/13822251?hl=en).
 4. **Widescreen only** skips the vertical check and allows a new broadcast with the local Auto SEO listing. For an existing event, set **Vertical stream off** in YouTube Studio if needed. Review overrides last for this review. To change the default, use **Output quality → Formats** and **Save as defaults**. YouTube’s public API does not expose a switch or a readback for Vertical canvas.
+
+#### Testing vertical video off air
+
+On Mac, choose **Wide + custom 9:16 → Test both formats** in Review. This encodes a short sample from both video canvases in memory. It needs no YouTube event, records no sound and saves no file. On Windows, **Preview 9:16 off air** shows a framing guide when no usable event is listed.
+
+**Find stream** lists existing events on the connected channel. If one is missing, paste its YouTube Studio or watch link, or its video ID. Check the visibility and audience against Review. Never paste a stream key. On Mac, **Prepare private event…** lets you review the channel, listing and local time before **Create private event** schedules a real private event. Select it, set up Vertical canvas in Studio, then **Refresh event** and choose the separate vertical key. The local test cannot verify the assignment or delivery on YouTube.
 
 #### Reconnecting a YouTube stream on Mac
 

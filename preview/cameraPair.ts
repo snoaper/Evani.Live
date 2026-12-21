@@ -72,6 +72,18 @@ export function cameraPairSetup() {
     return { stream, video }
   }
   return {
+    // A saved scene can reopen only the exact camera used this session.
+    async single(id: string) {
+      try {
+        if (!id || id === 'default') throw Error('Choose a camera.')
+        const source = await start(id)
+        if (!validCamera(source, id)) throw Error('The saved camera is unavailable.')
+        return source
+      } catch (e) {
+        release()
+        throw e
+      }
+    },
     async find() {
       try {
         await capture()

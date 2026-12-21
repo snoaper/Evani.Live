@@ -47,6 +47,10 @@ export function assignedStyle(library: CameraLibrary, id?: string | null): Camer
   return library.styles[library.cameras[id]] ?? { background: 'blur' }
 }
 
+export function assignedTemplate(library: CameraLibrary | undefined, id: string): string | undefined {
+  return library?.templates.find(item => item.index === library.cameras[id])?.name
+}
+
 const nameOf = (name: unknown) =>
   typeof name === 'string'
     ? name

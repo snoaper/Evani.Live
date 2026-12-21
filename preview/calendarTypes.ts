@@ -42,6 +42,8 @@ export interface CalendarSnapshot {
 }
 export type CalendarRequest =
   | { action: 'list' }
+  | { action: 'findEvents'; accountRevision: string }
+  | { action: 'findEvent'; accountRevision: string; id: string }
   | { action: 'save'; fields: CalendarFields; id?: string; version?: string; thumbnail?: string }
   | { action: 'draftThumbnail'; id: string; version: string }
   | {
@@ -60,7 +62,7 @@ export type CalendarRequest =
       version?: string
       accountRevision: string
       confirm: 'SCHEDULE'
-      extras?: { tags: string; categoryId: string; thumbnail: string }
+      extras?: { tags: string; categoryId: string; thumbnail: string; latency?: 'low' | 'ultraLow' }
     }
 export type CalendarResponse =
   | { snapshot: CalendarSnapshot }

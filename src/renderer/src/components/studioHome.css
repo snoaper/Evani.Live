@@ -722,6 +722,49 @@
 .ev-settings:not([hidden]) {
   display: contents;
 }
+.ev-console .ev-scene-row {
+  display: flex;
+  align-items: stretch;
+  grid-column: 1/-1;
+  min-width: 0;
+  gap: 6px;
+}
+.ev-console .ev-scene-row button,
+.ev-console .ev-scene-row select {
+  font: inherit;
+  color: #edf4fc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #1c232c;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+.ev-console .ev-scene-row button {
+  display: flex;
+  flex-direction: row;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+}
+.ev-console .ev-scene-row select {
+  flex: 1;
+  min-width: 0;
+  color-scheme: dark;
+  text-overflow: ellipsis;
+}
+.ev-console .ev-scene-row button:hover,
+.ev-console .ev-scene-row select:hover {
+  border-color: var(--mint);
+}
+.ev-console .ev-scene-row svg {
+  color: var(--mint);
+  width: 17px;
+  height: 17px;
+}
+.ev-console .ev-output small.ev-active-format {
+  color: var(--mint);
+}
 .ev-tabs,
 .ev-counts,
 .ev-emojis,

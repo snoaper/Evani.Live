@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { LiveSettings, LiveView } from '../../../shared/liveStream'
 import { cameraSettingsFor, isCameraSourceId, migrateCameraBackground } from '../../../shared/phoneCam'
-import { editCameraLibrary } from '../../../shared/cameraBackgrounds'
+import { assignedTemplate, editCameraLibrary } from '../../../shared/cameraBackgrounds'
 import { cameraVideoUrl } from '../../../shared/cameraVideo'
 import { checkCameraVideo } from '../cameraVideo'
 import { api } from '../util'
@@ -47,7 +47,7 @@ export function CameraBackground({ view, pid, act, busy, cameraId }: Props) {
   const [template, setTemplate] = useState('')
   const [naming, setNaming] = useState(false)
   const choices = view.scene?.cameras ?? view.camera?.choices ?? []
-  const primary = view.scene?.layout.camera.sourceId ?? view.settings.cameraId ?? ''
+  const primary = view.scene?.layout.camera.sourceId ?? view.show?.extras.camera?.id ?? view.settings.cameraId ?? ''
   const id = cameraId ?? (target || primary)
   const all = migrateCameraBackground(view.settings.cam, primary || id)
   const library = all.backgroundLibrary
@@ -55,6 +55,7 @@ export function CameraBackground({ view, pid, act, busy, cameraId }: Props) {
   const latest = useRef(library)
   latest.current = library
   const templates = library?.templates ?? []
+  const activeTemplate = assignedTemplate(library, id)
   const selected = templates.find((t) => t.name === template)
   const { background = 'off', backgroundImage, backgroundVideo } = cameraSettingsFor(all, id)
   const recording = view.camera?.test.state === 'recording' || !!busy.camTest
@@ -221,6 +222,7 @@ export function CameraBackground({ view, pid, act, busy, cameraId }: Props) {
           </button>
         </div>
       )}
+      {activeTemplate && <small>Current template · {activeTemplate}</small>}
       {templates.length > 0 && (
         <div className="ev-background-row">
           <select

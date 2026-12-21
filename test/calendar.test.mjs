@@ -37,7 +37,7 @@ const { outputFiles } = await build({
     resolveDir: resolve('preview'),
     loader: 'ts',
     contents:
-      'export * from "./youtube"; export * from "./calendarDates"; export * from "./calendar"; export * from "./calendarThumbnails"; export * from "./calendarStore"; export {fake} from "node:child_process"',
+      'export * from "./youtube"; export * from "./calendarDates"; export * from "./calendar"; export * from "./calendarThumbnails"; export * from "./calendarStore"; export * from "../src/shared/youtubeEventId"; export {fake} from "node:child_process"',
   },
   bundle: true,
   platform: 'node',
@@ -207,9 +207,20 @@ test('missing consent, invalid dates, unknown audience and stale revisions canno
     { action: 'delete' },
     { id: 'missing' },
     { extras: { thumbnail: 'file:///secret', tags: '', categoryId: '' } },
+    { extras: { thumbnail: '', tags: '', categoryId: '', latency: 'unsupported' } },
   ])
     assert.ok((await run({ ...create, ...patch })).error)
   assert.equal(calls.length, 0)
+})
+test('Review keeps the selected output latency for a new private event', async (t) => {
+  const { run } = setup(t)
+  const { event } = await run({
+    ...create, fields: { ...fields, privacy: 'private' },
+    extras: { tags: '', categoryId: '', thumbnail: '', latency: 'ultraLow' },
+  })
+  assert.equal(event.privacy, 'private')
+  assert.equal(event.latency, 'ultraLow')
+  assert.equal(event.dvr, true)
 })
 test('a saved draft becomes one unbound DVR event and reschedules under the same ID', async (t) => {
   const { run, calendar, calls, items } = setup(t)
@@ -558,6 +569,144 @@ async function reviewed(t, instant = false) {
   calls.length = 0
   return { ...fixture, item, start, event }
 }
+
+const studioId = 'Studio-ID_1'
+const discover = { action: 'findEvents', accountRevision: 'A' }
+const lookup = { action: 'findEvent', accountRevision: 'A', id: studioId }
+
+test('only a specific YouTube watch, live, short or Studio address yields one video ID', (t) => {
+  const { youtubeEventId } = setup(t).api
+  for (const raw of [
+    '  ' + studioId + '\n',
+    'https://studio.youtube.com/video/' + studioId + '/livestreaming?c=abc',
+    'https://studio.youtube.com/video/' + studioId + '/edit',
+    'https://www.youtube.com/watch?list=q&v=' + studioId + '&t=54',
+    'https://m.youtube.com/watch?v=' + studioId,
+    'youtube.com/live/' + studioId + '?feature=share',
+    'https://youtu.be/' + studioId + '?si=abc',
+  ])
+    assert.equal(youtubeEventId(raw), studioId)
+  for (const raw of [
+    undefined,
+    '',
+    'not-a-video-id',
+    studioId + ',',
+    'rtmps://example.com/live2/' + studioId,
+    'https://studio.youtube.com/channel/' + studioId + '/livestreaming',
+    'https://studio.youtube.com.evil.example/video/' + studioId + '/livestreaming',
+    'https://evil.example@www.youtube.com/watch?v=' + studioId,
+    'https://www.youtube.com/watch?v=' + studioId + '&v=' + studioId,
+    'https://youtu.be/' + studioId + '/other',
+    'https://youtu.be/' + studioId + '?v=SomeOtherID',
+    'https://www.youtube.com/watch?v=' + studioId + '&q=' + 'x'.repeat(2048),
+  ])
+    assert.equal(youtubeEventId(raw), undefined)
+})
+
+async function discoveryFixture(t) {
+  const fixture = await reviewed(t, true)
+  const { ctx, item } = fixture
+  item.id = studioId
+  const me = { id: ctx.channelId }
+  const fetch = ctx.client.fetch
+  const requests = []
+  ctx.client.fetch = async (url, init) => {
+    const u = new URL(url)
+    requests.push([init.method, u.pathname.split('/').pop(), u.searchParams.get('mine')])
+    if (u.pathname.endsWith('/channels')) return Response.json({ items: [me] })
+    return fetch(url, init)
+  }
+  return { ...fixture, requests, me }
+}
+
+test('Find stream verifies channel, returns private and incomplete waiting rows and skips drafts and Shorts', async (t) => {
+  const { run, items, item, requests, calendar, dispatch } = await discoveryFixture(t)
+  await run({ action: 'save', fields })
+  const revision = calendar.revision()
+  items.push({
+    ...item,
+    id: 'Other-ID_12',
+    snippet: { ...item.snippet, scheduledStartTime: fields.start },
+    contentDetails: { enableAutoStart: false },
+    status: { ...item.status, lifeCycleStatus: 'created' },
+  })
+  const { snapshot } = await run(discover)
+  assert.deepEqual(requests, [
+    ['GET', 'channels', 'true'],
+    ['GET', 'liveBroadcasts', null],
+  ])
+  assert.deepEqual(snapshot.drafts, [])
+  assert.equal(snapshot.shorts, undefined)
+  assert.equal(snapshot.events[0].canUse, false)
+  assert.equal(snapshot.instant[0].canUse, true)
+  assert.equal(snapshot.instant[0].privacy, 'private')
+  const { event } = await dispatch('calendar', lookup)
+  assert.notEqual(event.version, snapshot.instant[0].version)
+  assert.deepEqual(event, { ...snapshot.instant[0], version: event.version })
+  assert.doesNotMatch(JSON.stringify(event), /studio-feed|PRIVATE_KEY|rtmps:/)
+  assert.equal(calendar.revision(), revision)
+  item.contentDetails.enableAutoStart = false
+  const refreshed = (await run(lookup)).event
+  assert.equal(refreshed.canUse, false)
+  assert.notEqual(refreshed.version, event.version)
+  await assert.rejects(calendar.forStart(event, 'private', false, true))
+  assert.ok(requests.every(([method]) => method === 'GET'))
+})
+
+test('Find stream rejects malformed IDs, account changes, foreign events and stale sessions', async (t) => {
+  const { run, requests, me, ctx, item } = await discoveryFixture(t)
+  for (const id of [null, '', 'abc', 'https://youtu.be/' + studioId, [studioId], studioId + ',' + studioId])
+    assert.match((await run({ ...lookup, id })).error, /video ID/)
+  assert.match((await run({ ...discover, accountRevision: 'old' })).error, /changed/)
+  ctx.pending = true
+  assert.match((await run(lookup)).error, /changed/)
+  ctx.pending = false
+  const client = ctx.client
+  ctx.client = undefined
+  assert.match((await run(discover)).error, /Connect/)
+  assert.deepEqual(requests, [])
+  ctx.client = client
+  me.id = 'foreign'
+  assert.match((await run(discover)).error, /reconnect/)
+  assert.equal(requests.length, 1)
+  me.id = ctx.channelId
+  item.snippet.channelId = 'foreign'
+  assert.match((await run(lookup)).error, /connected YouTube channel/)
+  assert.match((await run(discover)).error, /channel/)
+  item.snippet.channelId = me.id
+  const fetch = client.fetch
+  client.fetch = async (url, init) => {
+    const r = await fetch(url, init)
+    if (url.includes('liveBroadcasts')) ctx.accountRevision = 'new'
+    return r
+  }
+  assert.match((await run(lookup)).error, /changed/)
+})
+
+test('direct lookup explains non-waiting states and missing events without leaking API errors', async (t) => {
+  const { run, item, ctx, items } = await discoveryFixture(t)
+  for (const [status, reason] of [
+    ['live', /live/],
+    ['liveStarting', /starting/],
+    ['testing', /testing/],
+    ['testStarting', /testing/],
+    ['complete', /ended/],
+    ['revoked', /removed/],
+    ['unknown', /status/],
+  ]) {
+    item.status.lifeCycleStatus = status
+    assert.match((await run(lookup)).error, reason)
+  }
+  items.length = 0
+  assert.match((await run(lookup)).error, /couldn’t find/)
+  assert.deepEqual((await run(discover)).snapshot.events, [])
+  for (const status of [401, 403, 404, 500]) {
+    ctx.client.fetch = async () => Response.json({ error: { message: 'SECRET' } }, { status })
+    const result = await run(lookup)
+    assert.ok(result.error)
+    assert.doesNotMatch(result.error, /SECRET/)
+  }
+})
 
 test('Stream now events stay off the calendar, cannot be edited and require a configured encoder', async (t) => {
   const { item, event, items, run, calls, calendar } = await reviewed(t, true)
