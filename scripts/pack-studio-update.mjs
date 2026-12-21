@@ -170,6 +170,8 @@ async function bundle() {
     ['desktop.cjs', 'studio:buildLineup'],
     ['studio.js', 'Build lineup'],
     ['studio.js', 'lp-context'],
+    ['studio.js', 'lp-panel'],
+    ['studio.js', 'scriptExcerpt'],
     ['studio.js', 'Open lineup file'],
     ['desktop.cjs', 'studio:segmentWindow'],
     ['studio.js', 'Save lineup'],
@@ -477,11 +479,13 @@ For a linked event check its name, channel and start time on screen, then
 say "Publish number two" to replace only its thumbnail without going live.
 
 Lineup and rehearsal
-Use Talk to Producer inside Lineup to discuss one show or type a brief.
+Talk to Producer opens below the lineup. Click in the large private
+script to edit while you talk. You can switch segments during the call.
 Start conversation shares your microphone and the current show with
 OpenAI. This includes unsaved edits, timing, scripts, shots, public
-links, selected segment, notes and the transcript in this dialog.
-Start a new call to share later edits. Paste exact links to demos.
+links, selected segment, notes and the transcript in the panel.
+During a call, Producer follows the selected topic, timing, shot and
+short script excerpts. Restart the call for a fresh full copy.
 Build lineup ends voice planning and sends the full draft, notes,
 conversation and any saved speaking guide to your Codex subscription.
 Review the scripts and links, then choose Use lineup. Verify links

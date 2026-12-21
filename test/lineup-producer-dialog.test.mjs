@@ -34,24 +34,27 @@ const proposal = {
   ],
 }
 
-// Mount the actual portal and conversation separately, including layout
-// effects and unmount cleanup. Keep signalling, the peer and files local.
+// Mount the header control and its in-editor dock separately, including
+// layout effects and unmount cleanup. Keep signalling, the peer and files local.
 async function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   const calls = [],
     requests = [],
     builds = [],
     applied = [],
+    updates = [],
     partial = new Map()
   let peer,
     tree,
+    header,
     portal,
     owner,
     cursor,
     peerStarts = 0,
     chosen = 0
-  const root = [],
-    dialog = [],
+  const dock = {},
+    root = [],
+    panel = [],
     effects = []
   function state(initial) {
     const slots = owner,
@@ -84,17 +87,22 @@ async function fixture(t, options = {}) {
       useLayoutEffect: effect,
     },
     'react-dom': {
-      createPortal(node) {
+      createPortal(node, container) {
+        assert.equal(container, dock, 'Producer must render in the lineup, never over the studio')
         portal = node
         return null
       },
     },
     './plannerPeer': {
+      LINEUP_UPDATE_BYTES: 480,
       startPlannerPeer(callbacks) {
         peerStarts++
         peer = callbacks
         void callbacks.exchange('local offer').then(() => callbacks.status('connected'))
         return {
+          lineup(content) {
+            updates.push(JSON.parse(content))
+          },
           close() {
             calls.push('close peer')
             // Match the real peer's synchronous final transcript on close.
@@ -115,6 +123,8 @@ async function fixture(t, options = {}) {
     network,
   )
   const props = {
+    dock: { current: dock },
+    revision: (options.current ?? current).segments,
     current: structuredClone(options.current ?? current),
     replacing: true,
     async request(command) {
@@ -137,35 +147,29 @@ async function fixture(t, options = {}) {
     },
     apply: (next) => applied.push(next),
   }
-  const modal = {
-    open: false,
-    showModal() {
-      this.open = true
-    },
-    close() {
-      this.open = false
-    },
-  }
   const file = {
     click() {
       chosen++
     },
   }
   const find = (type) => all(tree).find((n) => n.type === type)
-  const button = (name) => all(tree).find((n) => n.type === 'button' && text(n).trim() === name)
+  const button = (name) => all([header, tree]).find((n) => n.type === 'button' && text(n).trim() === name)
   function render() {
     portal = undefined
     owner = root
     cursor = 0
-    tree = mod.exports.LineupProducer(props)
+    header = mod.exports.LineupProducer(props)
+    tree = undefined
     if (portal) {
-      owner = dialog
+      owner = panel
       cursor = 0
       tree = portal.type(portal.props)
-      tree.props.ref.current = modal
+      assert.equal(tree.type, 'section')
+      assert.equal(tree.props['aria-label'], 'Lineup Producer')
+      assert.equal(find('dialog'), undefined)
       const input = find('input')
       if (input) input.props.ref.current = file
-    } else if (dialog.length) unmount(dialog)
+    } else if (panel.length) unmount(panel)
     effects.splice(0).forEach((run) => run())
   }
   async function settle() {
@@ -201,15 +205,14 @@ async function fixture(t, options = {}) {
     await settle()
   }
   t.after(() => {
-    unmount(dialog)
+    unmount(panel)
     unmount(root)
-    assert.equal(modal.open, false)
     assert.equal(network.mock.callCount(), 0)
   })
   render()
   assert.deepEqual(calls, [])
   await click('Talk to Producer')
-  assert.ok(modal.open)
+  assert.ok(portal)
   return {
     click,
     button,
@@ -223,10 +226,11 @@ async function fixture(t, options = {}) {
     load,
     calls,
     requests,
+    updates,
     peerStarts: () => peerStarts,
     builds,
     applied,
-    modal,
+    open: () => !!portal,
     chosen: () => chosen,
     body: () => text(tree),
   }
@@ -258,19 +262,22 @@ test('Build ends voice first and includes the final utterance, typed brief, link
   assert.deepEqual(f.applied, [])
   await f.click('Use lineup')
   assert.deepEqual(f.applied, [proposal])
-  assert.equal(f.modal.open, false)
+  assert.equal(f.open(), false)
 })
 
-test('Closing, Escape and losing the off-air gate each release voice exactly once', async (t) => {
+test('Closing from either control, Escape and losing the off-air gate each release voice once', async (t) => {
   const f = await fixture(t)
-  for (const action of ['button', 'escape', 'disabled']) {
-    if (!f.modal.open) await f.click('Talk to Producer')
+  for (const action of ['button', 'header', 'escape', 'disabled']) {
+    if (!f.open()) await f.click('Talk to Producer')
+    assert.equal(f.button('Close Producer').props['aria-expanded'], true)
     await f.click('Start conversation')
     if (action === 'button') await f.click('End & close')
+    if (action === 'header') await f.click('Close Producer')
     if (action === 'escape') {
       let prevented = false,
         stopped = false
-      f.find('dialog').props.onCancel({
+      f.find('section').props.onKeyDown({
+        key: 'Escape',
         preventDefault() {
           prevented = true
         },
@@ -285,9 +292,10 @@ test('Closing, Escape and losing the off-air gate each release voice exactly onc
       f.props.disabled = true
       await f.settle()
     }
-    assert.equal(f.modal.open, false)
+    assert.equal(f.open(), false)
+    assert.equal(f.button('Talk to Producer').props['aria-expanded'], false)
   }
-  assert.deepEqual(f.calls, Array(3).fill(['ready', 'begin', 'offer', 'close peer', 'stop']).flat())
+  assert.deepEqual(f.calls, Array(4).fill(['ready', 'begin', 'offer', 'close peer', 'stop']).flat())
   assert.deepEqual(f.applied, [])
 })
 
@@ -329,7 +337,7 @@ test('A malformed or invalid file and a rejected build leave the current outline
   assert.deepEqual(f.applied, [])
 })
 
-test('An old failure cannot replace a reopened dialog, and a changed outline cannot apply a stale draft', async (t) => {
+test('A reopened panel ignores old failures and can start or build again after declining a stale draft', async (t) => {
   const pending = Promise.withResolvers()
   let count = 0
   const f = await fixture(t, { build: () => (++count === 1 ? pending.promise : proposal) })
@@ -346,10 +354,15 @@ test('An old failure cannot replace a reopened dialog, and a changed outline can
   f.props.current = { ...current, title: 'New listing' }
   await f.settle()
   assert.ok(f.button('Use lineup').props.disabled)
-  assert.match(f.body(), /outline changed/)
+  assert.match(f.body(), /changed/i)
   await f.click('Back')
-  assert.ok(f.button('Build lineup').props.disabled)
-  assert.ok(f.button('Start conversation').props.disabled)
+  assert.ok(!f.button('Build lineup').props.disabled)
+  assert.ok(!f.button('Start conversation').props.disabled)
+  await f.click('Start conversation')
+  assert.deepEqual(f.requests.at(-1).context, { ...f.props.current, notes: 'New instructions' })
+  await f.click('Build lineup')
+  assert.deepEqual(f.builds.at(-1), { ...f.props.current, notes: 'New instructions' })
+  assert.ok(!f.button('Use lineup').props.disabled)
   assert.deepEqual(f.applied, [])
 })
 
@@ -368,6 +381,45 @@ test('Typed planning works without a microphone and rejects malformed model resp
   assert.deepEqual(f.applied, [])
 })
 
+test('Review protects changes made during a build, including edits excluded from the shared brief', async (t) => {
+  const pending = Promise.withResolvers()
+  const f = await fixture(t, { build: () => pending.promise })
+  f.props.revision = [{ topic: 'Gameplay', target: 'window:1' }]
+  await f.settle()
+  await f.click('Build lineup')
+  assert.deepEqual(f.builds, [{ ...current, notes: '' }])
+  f.props.revision = [{ topic: 'Gameplay', target: 'window:2' }]
+  await f.settle()
+  pending.resolve(proposal)
+  await f.settle()
+  assert.ok(f.button('Use lineup').props.disabled)
+  assert.match(f.body(), /changed/i)
+  assert.deepEqual(f.applied, [])
+  await f.click('Back')
+  await f.click('Build lineup')
+  assert.ok(!f.button('Use lineup').props.disabled)
+  await f.click('Use lineup')
+  assert.deepEqual(f.applied, [proposal])
+})
+
+test('Edits while reviewing a file also block replacement and keep the import available', async (t) => {
+  const f = await fixture(t, { current: working })
+  await f.load(JSON.stringify(proposal))
+  f.props.current = { ...working, selected: 1 }
+  await f.settle()
+  assert.ok(!f.button('Use lineup').props.disabled)
+  const edited = structuredClone(f.props.current)
+  edited.segments[0].script = 'Keep my latest edit.'
+  f.props.current = edited
+  await f.settle()
+  assert.ok(f.button('Use lineup').props.disabled)
+  await f.click('Back')
+  await f.load(JSON.stringify(proposal))
+  assert.ok(!f.button('Use lineup').props.disabled)
+  assert.deepEqual(f.calls, ['ready'])
+  assert.deepEqual(f.applied, [])
+})
+
 const working = {
   title: 'The unsaved game night',
   description: 'Chat chooses a challenge for our host.',
@@ -381,6 +433,41 @@ const working = {
     { topic: 'Goodbye', minutes: 2, shot: 'studio', script: 'Thanks for the challenge.' },
   ],
 }
+
+test('Switching segments and editing the large script keep the same call, transcript and latest draft', async (t) => {
+  const f = await fixture(t, { current: working })
+  await f.click('Start conversation')
+  f.say('you', 'Can you help me with the replay?')
+  const selected = { ...working, selected: 3 }
+  f.props.current = selected
+  await f.settle()
+  assert.match(f.body(), /03 · Replay/)
+  assert.match(f.body(), /Host — Can you help me with the replay/)
+  t.mock.timers.tick(500)
+  assert.equal(f.updates.at(-1)?.selected, 3)
+  assert.equal(f.updates.at(-1)?.topic, 'Replay')
+
+  const script = 'Give the audience five seconds to spot it.'
+  const edited = structuredClone(selected)
+  edited.segments[2].script = script
+  f.props.current = edited
+  f.props.revision = edited.segments
+  await f.settle()
+  t.mock.timers.tick(500)
+  assert.equal(f.updates.at(-1).scriptExcerpt, script)
+  assert.equal(f.peerStarts(), 1)
+  assert.deepEqual(f.calls, ['ready', 'begin', 'offer'])
+  assert.ok(f.button('End conversation'))
+  f.say('producer', 'Try a countdown.', false)
+  await f.click('Build lineup')
+  assert.deepEqual(f.calls, ['ready', 'begin', 'offer', 'close peer', 'stop', 'build'])
+  assert.deepEqual(f.builds, [
+    { ...edited, notes: 'Host — Can you help me with the replay?\nProducer — Try a countdown.' },
+  ])
+  assert.deepEqual(f.requests[2].context, { ...working, notes: '' })
+  assert.ok(!f.button('Use lineup').props.disabled)
+  assert.deepEqual(f.applied, [])
+})
 
 test('Voice receives the working lineup only on offer, then reconnect and Build share the updated brief', async (t) => {
   const f = await fixture(t, { current: working })

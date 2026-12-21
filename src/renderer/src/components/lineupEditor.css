@@ -13,8 +13,8 @@ button.lineup-open {
 dialog.ev-lineup {
   position: fixed;
   inset: 0;
-  width: min(1030px, calc(100vw - 32px));
-  height: min(850px, calc(100dvh - 36px));
+  width: calc(100vw - 32px);
+  height: calc(100dvh - 36px);
   max-width: none;
   max-height: none;
   padding: 0;
@@ -32,7 +32,7 @@ dialog.ev-lineup {
 }
 dialog.ev-lineup[open] {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 .ev-lineup::backdrop {
   background: #050a11bd;
@@ -59,8 +59,11 @@ dialog.ev-lineup {
   flex-wrap: nowrap;
   border-bottom: 1px solid #323e4a;
 }
-.ev-lineup footer {
+.ev-lineup > .lp-slot {
   grid-row: 3;
+}
+.ev-lineup footer {
+  grid-row: 4;
   border-top: 1px solid #323e4a;
 }
 .ev-lineup footer :is(span, strong) {
@@ -148,11 +151,11 @@ dialog.ev-lineup {
 }
 .ev-lineup .lu-work {
   display: grid;
-  grid-template-columns: minmax(260px, 32%) 1fr;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: clamp(256px, 22%, 400px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(310px, 1fr);
   border: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
 }
 .ev-lineup .lu-show {
   display: grid;
@@ -173,7 +176,7 @@ dialog.ev-lineup {
 }
 .ev-lineup .lu-topic {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 108px;
+  grid-template-columns: minmax(0, 1fr) 80px;
   gap: 12px;
 }
 .ev-lineup .lu-time {
@@ -199,7 +202,7 @@ dialog.ev-lineup {
 .ev-lineup .lu-order li + li {
   margin-top: 6px;
 }
-.ev-lineup li button {
+.ev-lineup .lu-order li button {
   display: flex;
   text-align: left;
   align-items: center;
@@ -209,44 +212,51 @@ dialog.ev-lineup {
   background: transparent;
   padding: 11px 9px;
 }
-.ev-lineup li button[aria-current='step'] {
+.ev-lineup .lu-order li button[aria-current='step'] {
   background: #193b36;
   border-color: #448e7e;
 }
-.ev-lineup li button span {
+.ev-lineup .lu-order li button span {
   font-variant-numeric: tabular-nums;
   flex: none;
   color: #8cadc1;
 }
-.ev-lineup li button[aria-current='step'] span {
+.ev-lineup .lu-order li button[aria-current='step'] span {
   color: #7ceacc;
 }
-.ev-lineup li strong,
-.ev-lineup li small {
+.ev-lineup .lu-order li strong,
+.ev-lineup .lu-order li small {
   display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ev-lineup li small {
+.ev-lineup .lu-order li small {
   font-size: 12px;
   margin-top: 4px;
   font-weight: 500;
 }
 .ev-lineup .lu-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 500px);
+  gap: 20px;
+  padding: 18px 20px;
+  min-height: 0;
+}
+.ev-lineup .lu-controls {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  padding: 15px 20px;
+  padding: 4px;
   overflow-y: auto;
 }
-.ev-lineup label {
+.ev-lineup .lu-work label {
   display: grid;
   gap: 6px;
   font-size: 13px;
   font-weight: 600;
 }
-.ev-lineup :is(input, textarea, select) {
+.ev-lineup .lu-work :is(input, textarea, select) {
   width: 100%;
   border: 1px solid #435260;
   border-radius: 8px;
@@ -257,16 +267,16 @@ dialog.ev-lineup {
     sans-serif;
   padding: 9px 11px;
 }
-.ev-lineup textarea {
-  min-height: 118px;
+.ev-lineup .lu-work textarea {
   resize: vertical;
 }
 .ev-lineup .lu-empty {
+  grid-column: 1 / -1;
   margin: auto;
   max-width: 325px;
   text-align: center;
 }
-.ev-lineup :is(.lu-empty, .lu-cue, .lu-script) {
+.ev-lineup :is(.lu-empty, .lu-cue) {
   display: grid;
   gap: 12px;
 }
@@ -276,7 +286,7 @@ dialog.ev-lineup {
   border-radius: 12px;
   padding: 22px;
 }
-.ev-lineup h3 {
+.ev-lineup .lu-work h3 {
   font-size: 23px;
   line-height: 1.25;
 }
@@ -285,27 +295,76 @@ dialog.ev-lineup {
   overflow-wrap: anywhere;
 }
 .ev-lineup .lu-script {
-  flex: 1 0 135px;
-  min-height: 135px;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: grid;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border: 1px solid #34414e;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1b242e;
 }
-.ev-lineup .lu-script p {
-  overflow-y: auto;
+.ev-lineup .lu-script :is(.lu-bar, .lu-next) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 20px;
+  color: #c4d2e0;
+  font-size: 13px;
+}
+.ev-lineup .lu-script :is(label, strong) {
+  color: #7ceacc;
+  flex: none;
+}
+.ev-lineup .lu-next span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ev-lineup .lu-script textarea {
+  height: 100%;
+  min-height: 0;
+  resize: none;
+  padding: clamp(16px, 1.6vw, 36px);
+  border: 0;
+  border-block: 1px solid #323e4a;
+  border-radius: 0;
+  background: #0c1117;
   color: #f0f3f8;
-  font-size: 18px;
-  line-height: 1.65;
-  white-space: pre-wrap;
+  font-size: clamp(18px, 1.4vw, 28px);
+  line-height: 1.45;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  outline-offset: -2px;
 }
-@media (max-height: 610px), (max-width: 690px) {
-  .ev-lineup .lu-work {
-    grid-template-rows: auto minmax(390px, 1fr);
+@media (max-width: 1050px) {
+  .ev-lineup .lu-edit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: start;
     overflow-y: auto;
+  }
+  .ev-lineup .lu-script {
+    height: clamp(240px, 39dvh, 500px);
+  }
+  .ev-lineup .lu-controls {
+    overflow: visible;
+  }
+}
+@media (max-height: 500px), (max-width: 500px) {
+  dialog.ev-lineup[open] {
+    grid-template-rows: auto minmax(225px, 1fr) auto auto;
+    overflow: auto;
   }
 }
 @media (max-width: 690px) {
+  dialog.ev-lineup {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+  }
   .ev-lineup .lu-work {
     grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto;
+    grid-template-rows: auto auto max-content;
   }
   .ev-lineup .lu-show {
     grid-template-columns: 1fr;

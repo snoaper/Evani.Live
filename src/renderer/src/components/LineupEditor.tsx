@@ -47,6 +47,7 @@ const stamp = (rows: LineupSegment[], fields: ReturnType<typeof showFields>) => 
 // assignments into a plan's public fields, playlist or agenda page.
 export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const producerDock = useRef<HTMLDivElement>(null)
   const topic = useRef<HTMLInputElement>(null)
   const date = useRef<HTMLInputElement>(null)
   const selected = useRef<HTMLButtonElement>(null)
@@ -89,6 +90,9 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
     () => lineupSnapshot('windows', fields, rows, index, at ? fields.when : undefined),
     [fields, rows, index, at],
   )
+  // Selecting a segment leaves the draft intact. Editing any field, even
+  // one withheld from Producer, invalidates a pending replacement.
+  const revision = useMemo(() => ({ rows, fields }), [rows, fields])
   const { starts, total } = estimatedStarts(rows, at)
   const needsDate = !!saved?.id || !!newShow
   const reviewLabel = saved?.linked
@@ -374,6 +378,8 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
             </button>
           )}
           <LineupProducer
+            dock={producerDock}
+            revision={revision}
             request={api.planVoice}
             build={api.buildLineup}
             current={current}
@@ -485,6 +491,32 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
             key={index + '-' + rehearsing}
             aria-label={rehearsing ? 'Rehearsal' : 'Edit segment'}
           >
+            {row && (
+              <div className="lu-script">
+                <div className="lu-bar">
+                  <label htmlFor="lu-script">Private script</label>
+                  <span>
+                    {[starts[index], row.minutes && row.minutes + ' min', shotName(row)].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+                <textarea
+                  id="lu-script"
+                  data-test="lu-script"
+                  maxLength={LINEUP_SCRIPT_LIMIT}
+                  value={row.script || ''}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => patch({ script: e.target.value || undefined })}
+                  placeholder="What do you want to say?"
+                />
+                {rows[index + 1]?.topic && (
+                  <div className="lu-next">
+                    <strong>Up next</strong>
+                    <span>{rows[index + 1].topic}</span>
+                  </div>
+                )}
+              </div>
+            )}
             {!row ? (
               <div className="lu-empty">
                 <h3>What opens the show?</h3>
@@ -494,7 +526,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
                 </button>
               </div>
             ) : rehearsing ? (
-              <>
+              <div className="lu-controls">
                 <div className="lu-bar">
                   <strong>
                     Rehearsal · {index + 1} of {rows.length}
@@ -517,10 +549,6 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
                   {row.link && <span className="lu-url">{row.link}</span>}
                   {linkTools}
                 </article>
-                <div className="lu-script">
-                  <strong>Private script</strong>
-                  <p>{row.script?.trim() || 'No script for this segment.'}</p>
-                </div>
                 <div className="lu-bar">
                   <button type="button" disabled={!index} onClick={() => go(index - 1)}>
                     ← Previous
@@ -535,9 +563,9 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
                     </button>
                   )}
                 </div>
-              </>
+              </div>
             ) : (
-              <>
+              <div className="lu-controls">
                 <div className="lu-bar">
                   <strong>Segment {index + 1}</strong>
                   <div className="lu-move">
@@ -611,28 +639,16 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
                   />
                 </label>
                 {linkTools}
-                <label>
-                  Private script · Optional
-                  <textarea
-                    data-test="lu-script"
-                    rows={6}
-                    maxLength={LINEUP_SCRIPT_LIMIT}
-                    value={row.script || ''}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(e) => patch({ script: e.target.value || undefined })}
-                    placeholder="Your teleprompter lines for this segment"
-                  />
-                </label>
                 <p>
                   Voice and Build lineup share these scripts with Producer. Scripts stay off the agenda page and
                   YouTube. Keep passwords and keys out of this lineup.
                 </p>
-              </>
+              </div>
             )}
           </section>
         </fieldset>
       )}
+      <div ref={producerDock} className="lp-slot" />
       <footer>
         {ask ? (
           <>

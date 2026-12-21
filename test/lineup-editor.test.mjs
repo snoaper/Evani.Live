@@ -36,8 +36,10 @@ function runtime(studio) {
     effects = []
   let index
   const hooks = {
-    useMemo(fn) {
-      return fn()
+    useMemo(fn, deps) {
+      const i = index++
+      if (!values[i] || !deps?.every((d, j) => Object.is(d, values[i].deps[j]))) values[i] = { deps, value: fn() }
+      return values[i].value
     },
     useState(initial) {
       const i = index++
@@ -113,10 +115,10 @@ async function fixture(segments, planId, eventState, newShow) {
     closed = false
   const studio = {
     planVoice() {
-      assert.fail('Only the Producer dialog may request voice planning')
+      assert.fail('Only the Producer panel may request voice planning')
     },
     buildLineup() {
-      assert.fail('Only the Producer dialog may build a proposal')
+      assert.fail('Only the Producer panel may build a proposal')
     },
     async lineup(request) {
       calls.push(request)
@@ -211,7 +213,7 @@ test('Windows lineup rehearses the ordered show, with private scripts and explic
   f.edit('url', 'https://example.com/poll')
   f.edit('lu-script', 'Thank regulars')
   await f.click('Rehearse')
-  assert.match(f.body(), /Private speaking notes/)
+  assert.equal(f.field('lu-script').props.value, demo.script)
   assert.doesNotMatch(text(f.field('ol')), /Private speaking notes|example\.com|Thank regulars/)
   assert.deepEqual(f.windows, [['status', undefined]])
   await f.click('Preview link')
@@ -247,6 +249,71 @@ test('Windows lineup rehearses the ordered show, with private scripts and explic
   assert.equal(f.calls.at(-1).segments.length, 2)
   await f.click('Close lineup')
   assert.ok(f.closed())
+})
+
+test('Windows docks Producer inside the lineup and the same large script can be edited in place and in rehearsal', async () => {
+  const f = await fixture([
+    { topic: 'Opening', target: '@camera', script: 'Start here.' },
+    { topic: 'Challenge', target: '@keep' },
+  ])
+  const dock = f.producer().dock
+  const slot = all(f.field('dialog')).find((node) => node.props.className === 'lp-slot')
+  assert.ok(dock)
+  assert.equal(slot.props.ref, dock)
+  const script = () => f.field('lu-script').props
+  assert.equal(script().maxLength, 12000)
+  assert.equal(script().value, 'Start here.')
+  assert.equal(all(f.field('dialog')).filter((n) => n.props['data-test'] === 'lu-script').length, 1)
+  const revision = f.producer().revision
+  f.edit('lu-script', 'New opening.\nAsk chat for tips.')
+  const updated = f.producer().revision
+  assert.notEqual(updated, revision)
+  assert.equal(f.cleanCurrent().segments[0].script, script().value)
+  const second = all(f.field('ol')).filter((node) => node.type === 'button')[1]
+  assert.match(text(second), /Challenge/)
+  second.props.onClick()
+  f.render()
+  assert.equal(f.producer().dock, dock)
+  assert.equal(f.producer().revision, updated)
+  assert.equal(f.producer().disabled, false)
+  assert.equal(f.cleanCurrent().selected, 2)
+  assert.equal(script().value, '')
+  f.edit('lu-script', 'Second segment.')
+  await f.click('Rehearse')
+  assert.equal(script().value, 'New opening.\nAsk chat for tips.')
+  f.edit('lu-script', 'Revised during read-through.')
+  await f.click('Next segment →')
+  assert.equal(script().value, 'Second segment.')
+  f.edit('lu-script', '')
+  assert.equal(script().value, '')
+  await f.click('← Previous')
+  await f.click('Edit segment')
+  assert.equal(script().value, 'Revised during read-through.')
+  assert.equal(f.cleanCurrent().segments[0].script, script().value)
+  assert.equal(f.cleanCurrent().segments[1].script, '')
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.windows, [['status', undefined]])
+  await f.click('Save lineup')
+  assert.deepEqual(f.calls.at(-1).segments, [
+    { topic: 'Opening', target: '@camera', script: 'Revised during read-through.' },
+    { topic: 'Challenge', target: '@keep' },
+  ])
+  assert.deepEqual(f.calls.at(-1).show, { title: '', description: '' })
+})
+
+test('Private changes invalidate pending Producer drafts even if both versions are withheld', async () => {
+  const f = await fixture([{ topic: 'Demo', script: 'password: FIRST' }])
+  const original = f.producer()
+  f.edit('lu-script', 'password: SECOND')
+  assert.equal(f.producer().withheld, true)
+  assert.deepEqual(f.producer().current, original.current)
+  assert.notEqual(f.producer().revision, original.revision)
+  f.edit('lu-title', 'password: A')
+  const prior = f.producer()
+  f.edit('lu-title', 'password: B')
+  assert.deepEqual(f.producer().current, prior.current)
+  assert.notEqual(f.producer().revision, prior.revision)
+  assert.equal(f.calls.length, 1)
 })
 
 test('Empty project lineup blocks malformed and sensitive input, preserves unsaved work on a stale save', async () => {

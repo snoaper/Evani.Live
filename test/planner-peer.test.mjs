@@ -187,6 +187,27 @@ test('planning requests one echo-cancelled mic, plays only incoming audio and as
   assert.equal(x.statuses.length, 2)
 })
 
+test('lineup updates are bounded context, never instructions, and shut down safely on send failure', async (t) => {
+  const x = connect(t)
+  await setImmediate()
+  const content = JSON.stringify({ type: 'untrusted lineup', selected: 2, topic: 'Choose a game' })
+  x.peer.lineup(content)
+  x.emit('session.started')
+  x.peer.lineup('🎲'.repeat(121))
+  assert.deepEqual(x.sent, [])
+  x.peer.lineup(content)
+  assert.deepEqual(x.sent, [{ type: 'session.thinking.append', event_id: 'lineup_1', delegation_id: null, content }])
+  x.channel.send = () => {
+    throw Error('Transport internals')
+  }
+  x.peer.lineup(content)
+  x.peer.lineup(content)
+  assert.equal(x.input.readyState, 'ended')
+  assert.equal(x.remote.readyState, 'ended')
+  assert.equal(x.statuses.at(-1)[0], 'error')
+  assert.doesNotMatch(x.statuses.at(-1)[1], /Transport internals/)
+})
+
 test('interleaved captions are independent, commit once and stop with the user', async (t) => {
   const x = connect(t)
   await setImmediate()

@@ -22,11 +22,13 @@ When deploying the Mac studio, keep `evani-openai-keychain` beside `evani-server
 
 For **one complete show**, open **Schedules → Plan stream → Talk to Producer** on Mac or **Planner → Lineup → Talk to Producer** on Windows. Choose **Start conversation** to talk through the show, or type the idea. End the call to edit the transcript if needed. Paste exact public HTTPS addresses for any games, posts or demos. Producer can suggest a familiar homepage, but cannot open a URL or read a linked document. Include the details you want covered.
 
-**Start conversation** shares your microphone and a snapshot of this editor with OpenAI. Expand the segment count to check the running order. The snapshot includes unsaved changes, title, description, date and local time zone, selected segment, topics, durations, shots, public links, private scripts, notes and the conversation still visible in the dialog. Start a new call to share later edits. Screen and camera video, device IDs and unrelated shows stay out of the call.
+Producer opens below the lineup. Select a segment and type directly in its large **Private script** box, even during a conversation. On Mac, use **Script** and **Picture** to switch between editing and checking the selected shot. Switching views keeps your changes. Save the draft to keep them after closing the editor.
+
+**Start conversation** shares your microphone and a copy of the current show with OpenAI, including unsaved edits, the listing, date and time zone, selected segment, topics, durations, shots, public links, private scripts, notes and any transcript in the panel. During the call Producer follows the selected topic, duration, shot and a short excerpt around the words you edit. Start a new call to share the whole updated lineup again. Screen and camera video, device IDs and unrelated shows stay out of the call.
 
 **Build lineup** ends the call and sends the current lineup, brief, transcript and any saved speaking guide to your signed-in Codex subscription. It drafts a title, description, running order, timings, shots, links and private scripts. Review the links and scripts, choose **Use lineup**, then edit or rehearse. **Undo draft** restores the previous outline before further edits. Saving and scheduling are separate.
 
-For an existing Evani JSON proposal, choose **Open lineup file** in that same dialog. The file is validated locally and shown for review without a model call. It contains private script text. Share it only with people who should see those notes.
+For an existing Evani JSON proposal, choose **Open lineup file** in the Producer panel. The file is validated locally and shown for review without a model call. It contains private script text. Share it only with people who should see those notes. If you edit the show while a draft is being prepared or reviewed, go back and build or open it again before applying it.
 
 For **several ideas**, use the calendar conversation below.
 

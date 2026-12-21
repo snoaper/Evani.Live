@@ -65,6 +65,7 @@ function Monitor({ source, vertical = false }: { source: Props['program']; verti
 
 export function Lineup(p: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const producerDock = useRef<HTMLDivElement>(null)
   const drag = useRef(-1)
   const [rows, set] = useState<Row[]>(() => (p.initial.length ? p.initial : [empty()]))
   const [index, select] = useState(0)
@@ -75,6 +76,10 @@ export function Lineup(p: Props) {
   const [discard, ask] = useState(false)
   const row = rows[index]
   const schedule = useLineupSchedule(p, rows)
+  const revision = useMemo(
+    () => ({ rows, ...schedule.listing }),
+    [rows, schedule.listing.title, schedule.listing.description],
+  )
   const { current, withheld } = useMemo(
     () => lineupSnapshot('mac', schedule.listing, rows, index, schedule.localStart),
     [schedule.listing.title, schedule.listing.description, schedule.localStart, rows, index],
@@ -123,6 +128,8 @@ export function Lineup(p: Props) {
     }
   }, [])
   const [unavailable, missing] = useState('')
+  const [scriptMode, showScript] = useState(false)
+  const editingScript = !playing && (scriptMode || !!unavailable)
   useLayoutEffect(() => {
     try {
       const shot = segmentShot(row.target, p.sources)
@@ -241,6 +248,8 @@ export function Lineup(p: Props) {
         {!discard && !playing && (
           <>
             <LineupProducer
+              dock={producerDock}
+              revision={revision}
               request={planVoice}
               build={(input) => studioBuildLineup(input, p.booking.channelName ? p.booking.accountRevision : undefined)}
               current={current}
@@ -270,251 +279,297 @@ export function Lineup(p: Props) {
           {!discard && schedule.controls}
         </div>
       </header>
-      {schedule.fields}
-      <div className="el-body" inert={schedule.busy}>
-        <aside>
-          <h2>
-            Running order{' '}
-            <span>
-              {rows.length}
-              {timing.total > 0 ? ' · ' + timing.total + ' min' : ''}
-            </span>
-          </h2>
-          <ol>
-            {rows.map((r, i) => (
-              <li
-                key={i}
-                data-chosen={i === index}
-                draggable={!playing}
-                onDragStart={() => {
-                  drag.current = i
-                }}
-                onDragEnd={() => {
-                  drag.current = -1
-                }}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  move(drag.current, i)
-                }}
-              >
-                <button
-                  className="el-pick"
-                  aria-current={index === i ? 'step' : undefined}
-                  onClick={() => {
-                    if (playing) return rehearse(i)
-                    select(i)
-                    note('')
+      <div className="el-page">
+        {schedule.fields}
+        <div className="el-body" inert={schedule.busy}>
+          <aside>
+            <h2>
+              Running order{' '}
+              <span>
+                {rows.length}
+                {timing.total > 0 ? ' · ' + timing.total + ' min' : ''}
+              </span>
+            </h2>
+            <ol>
+              {rows.map((r, i) => (
+                <li
+                  key={i}
+                  data-chosen={i === index}
+                  draggable={!playing}
+                  onDragStart={() => {
+                    drag.current = i
+                  }}
+                  onDragEnd={() => {
+                    drag.current = -1
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    move(drag.current, i)
                   }}
                 >
-                  <b>{number(i)}</b>
-                  <div>
-                    <strong>{r.topic || 'New segment'}</strong>
-                    <small>
-                      {timing.labels[i] && <time>{timing.labels[i]} · </time>}
-                      {label(r.target)}
-                      {!!r.minutes && ' · ' + r.minutes + ' min'}
-                      {r.script.trim() ? ' · Script' : ''}
-                    </small>
-                  </div>
-                </button>
-                {!playing && (
-                  <div>
-                    <button disabled={!i} aria-label={'Move segment ' + (i + 1) + ' up'} onClick={() => move(i, i - 1)}>
-                      ↑
-                    </button>
-                    <button
-                      disabled={i === rows.length - 1}
-                      aria-label={'Move segment ' + (i + 1) + ' down'}
-                      onClick={() => move(i, i + 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ol>
-          {!playing && (
-            <button
-              disabled={rows.length >= TOPIC_LIMIT}
-              className="el-add"
-              onClick={() => {
-                set([...rows, empty()])
-                select(rows.length)
-                note('')
-                check([])
-              }}
-            >
-              + Add segment
-            </button>
-          )}
-        </aside>
-        <div className="el-work">
-          <section>
-            <div className="el-tools">
-              <h2>
-                {playing ? 'Rehearsal' : 'Preview'} · {number(index)}
-              </h2>
-              <div>
-                {playing ? (
-                  <>
-                    <button onClick={() => play(false)}>Edit segment</button>
-                    <button disabled={!index} onClick={() => rehearse(index - 1)}>
-                      Back
-                    </button>
-                    <button className="el-main" onClick={() => rehearse(index + 1)}>
-                      {index === rows.length - 1 ? 'Finish rehearsal' : 'Next'}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button onClick={test}>Check show</button>
-                    <button className="el-main" onClick={() => rehearse(0)}>
-                      ▶ Rehearse
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="el-monitor">
-              {unavailable && !playing && row.script.trim() ? (
-                <div className="el-readthrough">
-                  <div>
-                    <strong>Private script</strong>
-                    <span>
-                      {[timing.labels[index], row.minutes ? row.minutes + ' min' : '', label(row.target)]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </div>
-                  <p key={index} tabIndex={0} aria-label="Script preview">
-                    {row.script}
-                  </p>
-                  {rows[index + 1]?.topic && (
+                  <button
+                    className="el-pick"
+                    aria-current={index === i ? 'step' : undefined}
+                    onClick={() => {
+                      if (playing) return rehearse(i)
+                      select(i)
+                      note('')
+                    }}
+                  >
+                    <b>{number(i)}</b>
                     <div>
-                      <strong>Up next</strong>
-                      <span>{rows[index + 1].topic}</span>
+                      <strong>{r.topic || 'New segment'}</strong>
+                      <small>
+                        {timing.labels[i] && <time>{timing.labels[i]} · </time>}
+                        {label(r.target)}
+                        {!!r.minutes && ' · ' + r.minutes + ' min'}
+                        {r.script.trim() ? ' · Script' : ''}
+                      </small>
+                    </div>
+                  </button>
+                  {!playing && (
+                    <div>
+                      <button
+                        disabled={!i}
+                        aria-label={'Move segment ' + (i + 1) + ' up'}
+                        onClick={() => move(i, i - 1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        disabled={i === rows.length - 1}
+                        aria-label={'Move segment ' + (i + 1) + ' down'}
+                        onClick={() => move(i, i + 1)}
+                      >
+                        ↓
+                      </button>
                     </div>
                   )}
-                </div>
-              ) : unavailable ? (
-                <p>{unavailable}</p>
-              ) : (
-                <>
-                  <Monitor source={p.program} />
-                  {p.portrait && <Monitor source={p.portrait} vertical />}
-                </>
-              )}
-            </div>
-            {unavailable && !playing && !!row.script.trim() && <p>{unavailable}</p>}
-            {playing && <h2>{row.topic}</h2>}
-            {playing && !!row.script.trim() && (
-              <Teleprompter
-                identity={'rehearsal:' + index}
-                initial={row.script}
-                guided={{ paused: false, autoPlay: true, title: row.topic }}
-                waiting="Voice following needs a live Producer"
-                rewrite={p.rewrite}
-                onSave={(script) => change({ script })}
-              />
+                </li>
+              ))}
+            </ol>
+            {!playing && (
+              <button
+                disabled={rows.length >= TOPIC_LIMIT}
+                className="el-add"
+                onClick={() => {
+                  set([...rows, empty()])
+                  select(rows.length)
+                  note('')
+                  check([])
+                }}
+              >
+                + Add segment
+              </button>
             )}
-            {(!!msg || !!report.length) && (
-              <div className="el-report" role="status">
-                {msg}
-                {report.map((text, i) => (
-                  <div key={i}>{text}</div>
-                ))}
-              </div>
-            )}
-          </section>
-          {!playing && (
-            <section className="el-details">
+          </aside>
+          <div className="el-work">
+            <section>
               <div className="el-tools">
-                <h2>Segment {number(index)}</h2>
-                <button disabled={rows.length === 1} onClick={remove}>
-                  Remove
-                </button>
-              </div>
-              <div className="el-topic">
-                <label>
-                  Topic
-                  <input
-                    maxLength={TOPIC_LENGTH}
-                    value={row.topic}
-                    onChange={(e) => change({ topic: e.target.value })}
-                    placeholder="What are we doing?"
-                  />
-                </label>
-                <label>
-                  Minutes
-                  <input
-                    type="number"
-                    min={1}
-                    max={720}
-                    step={1}
-                    placeholder="—"
-                    value={row.minutes ?? ''}
-                    onChange={(e) => change({ minutes: e.target.value === '' ? undefined : e.target.valueAsNumber })}
-                  />
-                </label>
-              </div>
-              <label>
-                Show on screen
-                <select value={row.target} onChange={(e) => change({ target: e.target.value })}>
-                  {!choices.some(([id]) => id === row.target) && <option value={row.target}>Choose a screen</option>}
-                  {choices.map(([id, text]) => (
-                    <option key={id} value={id}>
-                      {text}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Web link
-                <input
-                  type="url"
-                  maxLength={2048}
-                  value={row.link}
-                  placeholder="https://"
-                  onChange={(e) => {
-                    const link = e.target.value
-                    change({
-                      link,
-                      target: !row.link && link && row.target === 'studio' ? 'link' : row.target,
-                    })
-                  }}
-                />
-              </label>
-              {row.target === 'link' && (
-                <div className="el-link">
-                  <div>
-                    <button onClick={prepare}>Open show window</button>
-                    <button disabled={picking} onClick={() => void share()}>
-                      Share window
+                <h2>
+                  {playing ? 'Rehearsal' : 'Preview'} · {number(index)}
+                </h2>
+                {!playing && (
+                  <div className="el-view" role="group" aria-label="Preview mode">
+                    <button type="button" aria-pressed={editingScript} onClick={() => showScript(true)}>
+                      Script
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={!editingScript}
+                      disabled={!!unavailable}
+                      title={unavailable || 'Preview the selected shot'}
+                      onClick={() => showScript(false)}
+                    >
+                      Picture
                     </button>
                   </div>
-                  <p>
-                    Use Full screen in the show window once. Share just that window. If a site blocks embedding, open it
-                    separately and choose its shared screen above.
-                  </p>
+                )}
+                <div>
+                  {playing ? (
+                    <>
+                      <button onClick={() => play(false)}>Edit segment</button>
+                      <button disabled={!index} onClick={() => rehearse(index - 1)}>
+                        Back
+                      </button>
+                      <button className="el-main" onClick={() => rehearse(index + 1)}>
+                        {index === rows.length - 1 ? 'Finish rehearsal' : 'Next'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button onClick={test}>Check show</button>
+                      <button className="el-main" onClick={() => rehearse(0)}>
+                        ▶ Rehearse
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="el-monitor">
+                {editingScript ? (
+                  <div className="el-readthrough">
+                    <div>
+                      <strong>
+                        <svg
+                          aria-hidden="true"
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M4 16 16.5 3.5a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4" />
+                        </svg>
+                        Private script
+                      </strong>
+                      <span>
+                        {[timing.labels[index], row.minutes ? row.minutes + ' min' : '', label(row.target)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                    <textarea
+                      key={index}
+                      aria-label="Private script"
+                      rows={8}
+                      maxLength={12000}
+                      value={row.script}
+                      placeholder="What do you want to say?"
+                      onFocus={() => showScript(true)}
+                      onChange={(e) => change({ script: e.target.value })}
+                    />
+                    {rows[index + 1]?.topic && (
+                      <div>
+                        <strong>Up next</strong>
+                        <span>{rows[index + 1].topic}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : unavailable ? (
+                  <p>{unavailable}</p>
+                ) : (
+                  <>
+                    <Monitor source={p.program} />
+                    {p.portrait && <Monitor source={p.portrait} vertical />}
+                  </>
+                )}
+              </div>
+              {editingScript && unavailable && <p>{unavailable}</p>}
+              {playing && <h2>{row.topic}</h2>}
+              {playing && !!row.script.trim() && (
+                <Teleprompter
+                  identity={'rehearsal:' + index}
+                  initial={row.script}
+                  guided={{ paused: false, autoPlay: true, title: row.topic }}
+                  waiting="Voice following needs a live Producer"
+                  rewrite={p.rewrite}
+                  onSave={(script) => change({ script })}
+                />
+              )}
+              {(!!msg || !!report.length) && (
+                <div className="el-report" role="status">
+                  {msg}
+                  {report.map((text, i) => (
+                    <div key={i}>{text}</div>
+                  ))}
                 </div>
               )}
-              <label>
-                Private script
-                <textarea
-                  rows={6}
-                  maxLength={12000}
-                  value={row.script}
-                  onChange={(e) => change({ script: e.target.value })}
-                  placeholder="What do you want to say?"
-                />
-              </label>
-              <p>Scripts stay off screen. Rehearsal leaves live progress untouched.</p>
             </section>
-          )}
+            {!playing && (
+              <section className="el-details">
+                <div className="el-tools">
+                  <h2>Segment {number(index)}</h2>
+                  <button disabled={rows.length === 1} onClick={remove}>
+                    Remove
+                  </button>
+                </div>
+                <div className="el-topic">
+                  <label>
+                    Topic
+                    <input
+                      maxLength={TOPIC_LENGTH}
+                      value={row.topic}
+                      onChange={(e) => change({ topic: e.target.value })}
+                      placeholder="What are we doing?"
+                    />
+                  </label>
+                  <label>
+                    Minutes
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      step={1}
+                      placeholder="—"
+                      value={row.minutes ?? ''}
+                      onChange={(e) => change({ minutes: e.target.value === '' ? undefined : e.target.valueAsNumber })}
+                    />
+                  </label>
+                </div>
+                <label>
+                  Show on screen
+                  <select value={row.target} onChange={(e) => change({ target: e.target.value })}>
+                    {!choices.some(([id]) => id === row.target) && <option value={row.target}>Choose a screen</option>}
+                    {choices.map(([id, text]) => (
+                      <option key={id} value={id}>
+                        {text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Web link
+                  <input
+                    type="url"
+                    maxLength={2048}
+                    value={row.link}
+                    placeholder="https://"
+                    onChange={(e) => {
+                      const link = e.target.value
+                      change({
+                        link,
+                        target: !row.link && link && row.target === 'studio' ? 'link' : row.target,
+                      })
+                    }}
+                  />
+                </label>
+                {row.target === 'link' && (
+                  <div className="el-link">
+                    <div>
+                      <button onClick={prepare}>Open show window</button>
+                      <button disabled={picking} onClick={() => void share()}>
+                        Share window
+                      </button>
+                    </div>
+                    <p>
+                      Use Full screen in the show window once. Share just that window. If a site blocks embedding, open
+                      it separately and choose its shared screen above.
+                    </p>
+                  </div>
+                )}
+                {!editingScript && (
+                  <label>
+                    Private script
+                    <textarea
+                      rows={6}
+                      maxLength={12000}
+                      value={row.script}
+                      onChange={(e) => change({ script: e.target.value })}
+                      placeholder="What do you want to say?"
+                    />
+                  </label>
+                )}
+                <p>Scripts stay off screen. Rehearsal leaves live progress untouched.</p>
+              </section>
+            )}
+          </div>
         </div>
       </div>
+      <div ref={producerDock} className="lp-slot" />
     </dialog>,
     document.body,
   )

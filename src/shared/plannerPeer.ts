@@ -15,9 +15,14 @@ export interface PlannerCallbacks {
 }
 export interface PlannerPeer {
   artwork(state: 'ready' | 'local' | 'done' | 'failed'): void
+  lineup(content: string): void
   summarize(): void
   close(): void
 }
+
+// Bound encoded context below the same 500-token ceiling as the live peer,
+// regardless of script language or JSON escaping.
+export const LINEUP_UPDATE_BYTES = 480
 
 // A separate, user-initiated off-air conversation. Neither this input nor
 // the assistant's audible replies are connected to the studio audio graph.
@@ -233,6 +238,22 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
   return {
     close() {
       finish()
+    },
+    lineup(content) {
+      if (!started || !timeRemaining() || channel?.readyState !== 'open') return
+      if (!content || new TextEncoder().encode(content).length > LINEUP_UPDATE_BYTES) return
+      try {
+        channel.send(
+          JSON.stringify({
+            type: 'session.thinking.append',
+            event_id: 'lineup_' + ++request,
+            delegation_id: null,
+            content,
+          }),
+        )
+      } catch {
+        lost()
+      }
     },
     artwork(state) {
       if (!started || !timeRemaining() || channel?.readyState !== 'open') return

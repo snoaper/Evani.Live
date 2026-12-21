@@ -197,6 +197,130 @@ test('only the lineup offer receives the editor snapshot captured before microph
   assert.deepEqual(f.sent, [{ type: 'session.close' }])
 })
 
+const draft = {
+  title: 'Puzzle night',
+  description: 'Live puzzle round.',
+  notes: 'Private planning transcript.',
+  selected: 1,
+  segments: [
+    { topic: 'Introduction', shot: 'camera', minutes: 2, script: 'Opening.' },
+    { topic: 'Maze', shot: 'link', minutes: 5, link: 'https://example.com/maze', script: 'Take the left fork.' },
+  ],
+}
+
+test('only the latest selection during negotiation reaches the same session, separate from the initial offer', async (t) => {
+  const permission = Promise.withResolvers()
+  const f = fixture(t, { context: draft, permission: permission.promise })
+  const editor = structuredClone(draft)
+  f.handle.update(editor)
+  await flush()
+  editor.selected = 2
+  f.handle.update(editor)
+  editor.segments[1].script = 'A newer edit.'
+  f.handle.update(editor)
+  editor.segments[1].script = 'Never queued.'
+  await f.tick(1000)
+  assert.deepEqual(f.sent, [])
+  permission.resolve()
+  await f.connect()
+  assert.deepEqual(f.requests[1].context, draft)
+  assert.deepEqual(f.types(), ['begin', 'offer'])
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0].type, 'session.thinking.append')
+  assert.equal(f.sent[0].delegation_id, null)
+  assert.deepEqual(JSON.parse(f.sent[0].content), {
+    type: 'untrusted lineup',
+    selected: 2,
+    topic: 'Maze',
+    minutes: 5,
+    shot: 'link',
+    scriptExcerpt: 'A newer edit.',
+  })
+  assert.equal(f.getUserMedia.mock.callCount(), 1)
+})
+
+test('edits coalesce, skip identical selections, and never replay a stale edit on stop', async (t) => {
+  const f = fixture(t, { context: draft })
+  await f.connect()
+  const editor = structuredClone(draft)
+  const edit = (script) => {
+    editor.segments[0].script = script
+    f.handle.update(editor)
+  }
+  f.handle.update(editor)
+  await f.tick(500)
+  edit('H')
+  await f.tick(220)
+  edit('Hello!')
+  await f.tick(399)
+  assert.deepEqual(f.sent, [])
+  await f.tick(1)
+  assert.equal(f.sent.length, 1)
+  assert.equal(JSON.parse(f.sent[0].content).scriptExcerpt, 'Hello!')
+  editor.notes = 'Never send transcript updates.'
+  editor.segments[1].script = 'Do not send other rows.'
+  f.handle.update(editor)
+  edit('Replace me')
+  edit('Hello!')
+  await f.tick(500)
+  assert.equal(f.sent.length, 1)
+  edit('')
+  await f.tick(400)
+  assert.equal(JSON.parse(f.sent[1].content).scriptExcerpt, '')
+  f.handle.update({ ...editor, selected: undefined })
+  await f.tick(400)
+  assert.deepEqual(JSON.parse(f.sent[2].content), { type: 'untrusted lineup', selected: null })
+  edit('Late edit')
+  f.handle.stop()
+  edit('After call')
+  await f.tick(1000)
+  assert.deepEqual(
+    f.sent.map((s) => s.type),
+    [...Array(3).fill('session.thinking.append'), 'session.close'],
+  )
+})
+
+test('invalid selections cancel pending sends and credentials are screened before any excerpts', async (t) => {
+  const f = fixture(t)
+  await f.connect()
+  for (const patch of [
+    { script: 'x'.repeat(800) + ' stream key is PRIVATE' },
+    { script: 'Go to https://example.org/?token=PRIVATE' },
+    { topic: 'password: PRIVATE' },
+    { shot: 'window:123' },
+    { sourceId: 'private' },
+    { link: 'https://localhost/secrets' },
+    { script: 'x'.repeat(12001) },
+  ]) {
+    f.handle.update(draft)
+    f.handle.update({ ...draft, segments: [{ ...draft.segments[0], ...patch }] })
+    await f.tick(450)
+  }
+  assert.deepEqual(f.sent, [])
+  f.handle.update(draft)
+  await f.tick(400)
+  assert.equal(JSON.parse(f.sent[0].content).topic, 'Introduction')
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.requests[1].context, undefined)
+})
+
+test('multibyte script updates stay within the encoded limit and include the edit near the end', async (t) => {
+  const context = structuredClone(draft)
+  context.segments[0].topic = '迷路'.repeat(80)
+  context.segments[0].script = '🎉"迷\n'.repeat(2000)
+  const f = fixture(t, { context })
+  await f.connect()
+  context.segments[0].script += 'New ending.'
+  f.handle.update(context)
+  await f.tick(400)
+  const { content } = f.sent[0]
+  assert.ok(Buffer.byteLength(content) <= 480)
+  const update = JSON.parse(content)
+  assert.match(update.scriptExcerpt, /New ending\.$/)
+  assert.ok(update.scriptExcerpt.isWellFormed())
+  assert.ok(update.topic.isWellFormed())
+})
+
 test('Build can synchronously read both partial lines as final before stop releases the host', async (t) => {
   const f = fixture(t)
   await f.connect()
