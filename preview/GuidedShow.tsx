@@ -9,12 +9,16 @@ import {
   type Segment,
   type Shot,
   type RunSources,
+  type Row,
 } from './showPlan'
 import { createShowWindow } from './showWindow'
 import { Lineup } from './Lineup'
+import { isEvent, type BookingContext, type LineupOrigin, type ReturnToCalendar } from './lineupCalendar'
+import { readPrivateLineup, savePrivateLineup, moveAgenda } from './planVoice'
 import './lineup.css'
 
 export type GuideHost = {
+  booking: BookingContext
   program: RefObject<HTMLCanvasElement | null>
   portrait?: RefObject<HTMLCanvasElement | null>
   setupLocked: boolean
@@ -37,6 +41,7 @@ type Controls = GuideHost & {
   rewrite: (text: string) => Promise<string>
 }
 type Run = { key: string; index: number; away: boolean; shot?: Shot }
+const storageId = (channel: string, id: string) => 'evani-lineup-v1:' + JSON.stringify([channel, id])
 function readPlan(id: string, agenda: ProducerAgenda) {
   try {
     return readSegments(localStorage.getItem(id), agenda)
@@ -46,14 +51,26 @@ function readPlan(id: string, agenda: ProducerAgenda) {
 }
 export function useGuidedShow(p: Controls) {
   const { agenda } = p
-  const storage = 'evani-lineup-v1:' + JSON.stringify([p.channel, p.id])
+  const storage = storageId(p.channel, p.id)
+  // Keep the host's exact screen choices for this tab only, never on disk.
+  const approved = useRef(new Map<string, { shape: string; targets: string[] }>())
+  function restore(id: string, a: ProducerAgenda, segments: Segment[]) {
+    const saved = approved.current.get(id)
+    if (!saved || saved.shape !== JSON.stringify([a.topics, a.links])) return segments
+    return segments.map((r, i) =>
+      r.target === 'choose' && p.screens.some((s) => s.id === saved.targets[i])
+        ? { ...r, target: saved.targets[i] }
+        : r,
+    )
+  }
   const key = JSON.stringify([storage, agenda.topics, agenda.links])
   const [stored, setStored] = useState(() => ({
     key,
     rows: readPlan(storage, agenda),
   }))
-  const rows = stored.key === key ? stored.rows : readPlan(storage, agenda)
-  const [editing, edit] = useState(false)
+  const rows = stored.key === key ? stored.rows : restore(storage, agenda, readPlan(storage, agenda))
+  const [editing, edit] = useState<{ origin?: LineupOrigin; rows: Row[] }>()
+  const origin = editing?.origin
   const [window] = useState(createShowWindow)
   const [stage, bind] = useState('')
   const [message, note] = useState('')
@@ -82,19 +99,20 @@ export function useGuidedShow(p: Controls) {
       lastKey.current = key
       lastAir.current = p.onAir
       setRun(undefined)
-      edit(false)
+      edit(undefined)
       note('')
-      if (stored.key !== key) setStored({ key, rows: readPlan(storage, agenda) })
+      if (stored.key !== key) setStored({ key, rows })
     } else if (run && !active) setRun(undefined)
   }, [key, index, p.onAir])
   useLayoutEffect(() => {
-    if (p.setupLocked || !p.safe) edit(false)
+    if (p.setupLocked || !p.safe) edit(undefined)
     if (!p.safe) setRun(undefined)
   }, [p.safe, p.setupLocked])
   useLayoutEffect(() => {
     bind('')
+    approved.current.clear()
     return () => window.close()
-  }, [window, storage])
+  }, [window, p.channel])
   // A stopped share must never fall back to another window or a different
   // camera. Keep the shot selected (the compositor clears missing frames).
   const shot = active?.shot
@@ -119,6 +137,10 @@ export function useGuidedShow(p: Controls) {
     return () => clearInterval(timer)
   }, [active, p.screens, p.background, stage])
   function persist(a: ProducerAgenda, segments: Segment[]) {
+    approved.current.set(storage, {
+      shape: JSON.stringify([a.topics, a.links]),
+      targets: segments.map((r) => r.target),
+    })
     setStored({
       key: JSON.stringify([storage, a.topics, a.links]),
       rows: segments,
@@ -178,6 +200,51 @@ export function useGuidedShow(p: Controls) {
     )
   }
   const segment = active ? rows[index] : undefined
+  function openLineup(from?: LineupOrigin) {
+    if (!p.safe || p.setupLocked || active) return
+    p.beforeCut()
+    edit({ origin: from, rows: initialRows(from) })
+  }
+  function initialRows(origin?: LineupOrigin) {
+    if (!origin || (isEvent(origin.item) && origin.item.id === p.booking.selected?.id))
+      return rows.map((r, i) => ({ ...r, topic: agenda.topics[i], link: agenda.links?.[i] || '' }))
+    const { item } = origin
+    if (!item) return []
+    const channel = isEvent(item) ? p.channel : ''
+    const data = readPrivateLineup(item.id, channel)
+    const id = storageId(channel, 'evani-agenda-v1:' + item.id)
+    return restore(id, data.agenda, data.segments).map((r, i) => ({
+      ...r,
+      topic: data.agenda.topics[i],
+      link: data.agenda.links?.[i] || '',
+    }))
+  }
+  function savePlan(a: ProducerAgenda, segments: Segment[], result?: ReturnToCalendar) {
+    stop()
+    practiceStart.current = undefined
+    if (!result) {
+      persist(a, segments)
+      p.save(a)
+    } else {
+      const { item } = result
+      const channel = isEvent(item) ? p.channel : ''
+      const id = storageId(channel, 'evani-agenda-v1:' + item.id)
+      let message = result.message
+      try {
+        savePrivateLineup(item.id, channel, a, segments)
+        approved.current.set(id, { shape: JSON.stringify([a.topics, a.links]), targets: segments.map((r) => r.target) })
+        if (origin?.item && !isEvent(origin.item) && isEvent(item)) moveAgenda(origin.item.id)
+      } catch {
+        message = 'Calendar entry retained. Check the private lineup. Browser storage could not be updated.'
+      }
+      if (id === storage) {
+        persist(a, segments)
+        p.save(a)
+      }
+      p.booking.finish({ item, message })
+    }
+    edit(undefined)
+  }
   const reader = segment?.script
     ? {
         identity: 'lineup:' + key + ':' + index,
@@ -198,13 +265,7 @@ export function useGuidedShow(p: Controls) {
   const controls = (
     <section className="el-guide" aria-label="Guided show">
       {!active && !p.setupLocked && (
-        <button
-          className="el-open"
-          onClick={() => {
-            p.beforeCut()
-            edit(true)
-          }}
-        >
+        <button className="el-open" onClick={() => openLineup()}>
           Show lineup
         </button>
       )}
@@ -234,36 +295,30 @@ export function useGuidedShow(p: Controls) {
         </>
       )}
       {!!message && <p role="status">{message}</p>}
-      {editing && !p.setupLocked && p.safe && (
-        <Lineup
-          initial={rows.map((r, i) => ({
-            ...r,
-            topic: agenda.topics[i],
-            link: agenda.links?.[i] || '',
-          }))}
-          sources={sources}
-          showWindow={window}
-          bind={bind}
-          shareWindow={p.shareWindow}
-          program={p.program}
-          portrait={p.portrait}
-          mic={p.mic}
-          preview={preview}
-          rewrite={p.rewrite}
-          cancel={() => edit(false)}
-          save={(a, segments) => {
-            stop()
-            practiceStart.current = undefined
-            persist(a, segments)
-            p.save(a)
-            edit(false)
-          }}
-        />
-      )}
     </section>
+  )
+  const editor = editing && !p.setupLocked && p.safe && (
+    <Lineup
+      booking={p.booking}
+      origin={origin}
+      initial={editing.rows}
+      sources={sources}
+      showWindow={window}
+      bind={bind}
+      shareWindow={p.shareWindow}
+      program={p.program}
+      portrait={p.portrait}
+      mic={p.mic}
+      preview={preview}
+      rewrite={p.rewrite}
+      cancel={() => edit(undefined)}
+      save={savePlan}
+    />
   )
   return {
     controls,
+    editor,
+    openLineup: p.safe && !p.setupLocked && !active ? openLineup : undefined,
     preflight,
     manual,
     shot: editing && !p.setupLocked && p.safe ? rehearsal : shot,

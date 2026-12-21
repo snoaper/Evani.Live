@@ -7,13 +7,13 @@ import { generateThumbnails } from './thumbnailClient'
 import { memo, useEffect, useRef, useState } from 'react'
 import { PRIVACY_NAME, LIVE_PRIVACIES, type LivePrivacy } from '../src/shared/liveStream'
 import { listingProblem } from '../src/shared/liveSeo'
-import { request } from './channel'
+import { send, useDraftImage } from './calendarClient'
+import type { LineupOrigin, ReturnToCalendar } from './lineupCalendar'
 import type {
   CalendarDraft,
   CalendarEvent,
   CalendarFields,
   CalendarRequest,
-  CalendarResponse,
   CalendarSnapshot,
   CalendarShort,
 } from './calendarTypes'
@@ -146,6 +146,9 @@ export function ShortCard({
 
 type Details = { title: string; description: string; thumbnail: string; tags: string; categoryId: string }
 type Props = {
+  focus?: ReturnToCalendar
+  openLineup?: (from: LineupOrigin) => void
+  channelId?: string
   channel?: string
   accountRevision?: string
   revision?: number
@@ -169,45 +172,10 @@ function initial(day: string, item?: Item): Form {
     item,
   }
 }
-async function send(input: CalendarRequest): Promise<CalendarResponse> {
-  try {
-    return await request('calendar', input)
-  } catch {
-    return {
-      error:
-        input.action === 'list'
-          ? 'Unable to load the calendar. Try Refresh.'
-          : 'Could not confirm the change. Refresh the calendar before trying again.',
-    }
-  }
-}
-
-function useDraftImage(draft?: CalendarDraft) {
-  const [loaded, setLoaded] = useState<{ version: string; image?: string; error?: string }>()
-  const version = draft?.hasThumbnail && draft.version
-  const id = draft?.id
-  useEffect(() => {
-    if (!id || !version) {
-      setLoaded(undefined)
-      return
-    }
-    let active = true
-    void send({ action: 'draftThumbnail', id, version }).then((result) => {
-      if (active)
-        setLoaded(
-          'thumbnail' in result
-            ? { version, image: result.thumbnail }
-            : { version, error: 'Could not load the thumbnail. Reopen this draft or replace its picture in Producer.' },
-        )
-    })
-    return () => {
-      active = false
-    }
-  }, [id, version])
-  return version && loaded?.version === version ? loaded : undefined
-}
-
 export const Schedules = memo(function Schedules({
+  focus,
+  openLineup,
+  channelId,
   channel,
   revision,
   accountRevision,
@@ -216,7 +184,9 @@ export const Schedules = memo(function Schedules({
   back,
   review,
 }: Props) {
-  const [day, select] = useState(() => (selection && !selection.instant ? onDay(selection) : dateKey(new Date())))
+  const [day, select] = useState(() =>
+    focus?.item.start ? onDay(focus.item) : selection && !selection.instant ? onDay(selection) : dateKey(new Date()),
+  )
   const [today, setToday] = useState(() => dateKey(new Date()))
   const [snapshot, setSnapshot] = useState<CalendarSnapshot>()
   const [form, setForm] = useState<Form>()
@@ -226,9 +196,9 @@ export const Schedules = memo(function Schedules({
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState(focus?.message || '')
   const [syncError, setSyncError] = useState('')
-  const [highlight, setHighlight] = useState('')
+  const [highlight, setHighlight] = useState(focus?.item.id || '')
   const reads = useRef(0)
   const writing = useRef(false)
   const side = useRef<HTMLElement>(null)
@@ -341,6 +311,11 @@ export const Schedules = memo(function Schedules({
   }
   function edit(key: string, item?: Item) {
     move(() => {
+      if (!item && openLineup) {
+        select(key)
+        openLineup({ day: key })
+        return
+      }
       const f = initial(key, item)
       select(f.day)
       setForm(f)
@@ -449,7 +424,7 @@ export const Schedules = memo(function Schedules({
           )
         }
         if ('removed' in result || 'event' in result)
-          moveAgenda(original.id, 'event' in result ? result.event.id : undefined)
+          moveAgenda(original.id, 'event' in result ? result.event.id : undefined, channelId)
       } catch {
         agendaNote = ' Could not update your private agenda. Check Agenda in the studio.'
       }
@@ -511,6 +486,13 @@ export const Schedules = memo(function Schedules({
             {!compact && ' · Edit details'}
           </small>
         </button>
+        {openLineup && !compact && (
+          <div className="sc-actions">
+            <button disabled={buttonsDisabled} onClick={() => openLineup({ day: onDay(item), item })}>
+              Show lineup
+            </button>
+          </div>
+        )}
         {online(item) && !compact && (
           <>
             <div className="sc-actions">
@@ -821,6 +803,17 @@ export const Schedules = memo(function Schedules({
                         onChange={(e) => patch({ description: e.target.value })}
                       />
                     </label>
+                    {original && openLineup && (
+                      <button
+                        type="button"
+                        disabled={dirty}
+                        onClick={() => {
+                          if (!dirty) openLineup({ day: form.day, item: original })
+                        }}
+                      >
+                        {dirty ? 'Save changes to open lineup' : 'Show lineup'}
+                      </button>
+                    )}
                     {form.agenda !== undefined && (
                       <label>
                         Private agenda · stays on this Mac

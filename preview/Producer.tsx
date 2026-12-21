@@ -552,6 +552,7 @@ export function useProducer(p: Inputs) {
           />
         )}
         {page.overlay}
+        {guide.editor}
       </>
     ),
     panel,
@@ -559,6 +560,7 @@ export function useProducer(p: Inputs) {
     shotName: guide.shot?.name || director.name,
     guided: !!guide.shot,
     preflight: guide.preflight,
+    openLineup: guide.openLineup,
     manual: () => {
       guide.manual()
       director.manual()

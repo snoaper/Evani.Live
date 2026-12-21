@@ -74,11 +74,21 @@ Choose **Producer** to match channel colors locally or **Codex** to use your Cha
 - **Windows** — Choose **Open page** or **Save HTML**. The protected agenda window stays private, including when you say **“Okay, agenda today”** while Producer is listening.
 - **Mac** — Choose **Build page** and review the private preview. **Download HTML** saves a copy. To show viewers the topics, enable **On air with voice** and say **“Okay, agenda today”** while Producer listens. Both video formats show the agenda without links. Say **“Hide the agenda”** or click **Take off air** to return. Review the page again after changing topics.
 
+#### Plan and schedule a stream
+
+On Mac, open **Schedules → Plan stream** or choose a day on the calendar. You can also add a date to **Agenda → Show lineup**. On Windows, open **Project Setup → Planner → Lineup**. Enter the stream title, what viewers can expect and the local date and start time above the segments.
+
+Add **Minutes** to each segment for estimated start times. Moving a segment keeps its script, link, shot and length together. If a length is blank, later times stay blank until you fill it in. Only **Next** advances the show.
+
+Choose **Save draft** on Mac or **Save to Planner** on Windows to keep a dated plan locally. Reopen it from the calendar with **Show lineup** on Mac or select the plan and open **Lineup** on Windows. The private lineup stays on that installation. Approve capture sources again when needed.
+
+To create a YouTube event, choose **Schedule on YouTube** on Mac or **Review YouTube schedule** on Windows. Check the channel, time, visibility and audience before confirming. Scheduling and going live are separate actions.
+
 #### Rehearse a show and run it with Next
 
 1. Off air, open **Agenda → Show lineup** on Mac or **Project Setup → Planner → Lineup** on Windows. Give each segment a topic, a shot and an optional private script or HTTPS link. Use the up and down arrows to move everything together.
 2. Choose **Rehearse** to walk through the order and **Edit segment** to make changes. On Mac, **Check show** checks local pictures, output dimensions and mic state. Stream review rechecks the assigned sources. On Windows, **Preview link** loads a page muted. Check the game, its controls and audio before going live. Site login, gameplay, audio quality and delivery to YouTube need a real rehearsal.
-3. Choose **Save lineup**. Rehearsal does not advance your live agenda. On Windows, a saved lineup is independent of later playlist edits. For a scheduled plan choose **Load today’s plan** in Live Studio. Keep the studio out of the capture.
+3. Save your dated plan or choose **Save lineup** for an undated show. Rehearsal does not advance your live agenda. On Windows, a saved lineup is independent of later playlist edits. For a scheduled plan choose **Load today’s plan** in Live Studio. Keep the studio out of the capture.
 4. In the private Agenda, choose **Start lineup** on Mac (**Try lineup** off air) or **Start** on Windows. **Next** switches to the selected view and advances the topic and script. Live cues use the updated topic if Producer is enabled. You play the game yourself. There is no timer. Leave automatic Director switching off while using guided shots.
 5. **Step away** pauses the prompter while you improvise. Your mic and picture stay on. **Resume** returns to the current segment and reading position. **Next** can move on directly. **Finish** ends the guide and returns to the studio view. It never ends a broadcast.
 

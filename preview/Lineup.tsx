@@ -1,21 +1,21 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { TOPIC_LENGTH, TOPIC_LIMIT, type ProducerAgenda } from '../src/shared/liveProducer'
+import { TOPIC_LENGTH, TOPIC_LIMIT } from '../src/shared/liveProducer'
 import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
 import {
-  compileLineup,
+  segmentTimes,
   checkSegments,
   lineupProblem,
   reorder,
   segmentShot,
   type Row,
-  type Segment,
   type RunSources,
   type Shot,
 } from './showPlan'
 import type { createShowWindow } from './showWindow'
 
-type Props = {
+import { useLineupSchedule, type PlannerProps } from './LineupSchedule'
+type Props = PlannerProps & {
   initial: Row[]
   sources: RunSources
   showWindow: ReturnType<typeof createShowWindow>
@@ -25,7 +25,6 @@ type Props = {
   portrait?: RefObject<HTMLCanvasElement | null>
   mic: boolean
   preview: (shot: Shot | undefined) => void
-  save: (agenda: ProducerAgenda, segments: Segment[]) => void
   cancel: () => void
   rewrite: (text: string) => Promise<string>
 }
@@ -70,6 +69,8 @@ export function Lineup(p: Props) {
   const [picking, pick] = useState(false)
   const [discard, ask] = useState(false)
   const row = rows[index]
+  const schedule = useLineupSchedule(p, rows)
+  const timing = segmentTimes(rows, schedule.start)
   const choices = [
     ['studio', 'Studio layout'],
     ['camera', 'Camera only'],
@@ -117,16 +118,13 @@ export function Lineup(p: Props) {
     note('')
   }
   function cancel() {
-    if (!discard && JSON.stringify(rows) !== JSON.stringify(p.initial.length ? p.initial : [empty()])) return ask(true)
+    if (schedule.busy) return
+    if (
+      !discard &&
+      (schedule.changed || JSON.stringify(rows) !== JSON.stringify(p.initial.length ? p.initial : [empty()]))
+    )
+      return ask(true)
     p.cancel()
-  }
-  function commit() {
-    try {
-      const { agenda, segments } = compileLineup(rows)
-      p.save(agenda, segments)
-    } catch (e) {
-      note((e as Error).message)
-    }
   }
   function test() {
     const checks: string[] = []
@@ -205,16 +203,21 @@ export function Lineup(p: Props) {
         <span>Off air</span>
         <div>
           {discard && <button onClick={() => ask(false)}>Keep editing</button>}
-          <button onClick={cancel}>{discard ? 'Discard changes' : 'Cancel'}</button>
-          <button className="el-main" onClick={commit}>
-            Save lineup
+          <button disabled={schedule.busy} onClick={cancel}>
+            {discard ? 'Discard changes' : 'Cancel'}
           </button>
+          {!discard && schedule.controls}
         </div>
       </header>
-      <div className="el-body">
+      {schedule.fields}
+      <div className="el-body" inert={schedule.busy}>
         <aside>
           <h2>
-            Running order <span>{rows.length}</span>
+            Running order{' '}
+            <span>
+              {rows.length}
+              {timing.total > 0 ? ' · ' + timing.total + ' min' : ''}
+            </span>
           </h2>
           <ol>
             {rows.map((r, i) => (
@@ -247,7 +250,9 @@ export function Lineup(p: Props) {
                   <div>
                     <strong>{r.topic || 'New segment'}</strong>
                     <small>
+                      {timing.labels[i] && <time>{timing.labels[i]} · </time>}
                       {label(r.target)}
+                      {!!r.minutes && ' · ' + r.minutes + ' min'}
                       {r.script.trim() ? ' · Script' : ''}
                     </small>
                   </div>
@@ -349,15 +354,29 @@ export function Lineup(p: Props) {
                   Remove
                 </button>
               </div>
-              <label>
-                Topic
-                <input
-                  maxLength={TOPIC_LENGTH}
-                  value={row.topic}
-                  onChange={(e) => change({ topic: e.target.value })}
-                  placeholder="What are we doing?"
-                />
-              </label>
+              <div className="el-topic">
+                <label>
+                  Topic
+                  <input
+                    maxLength={TOPIC_LENGTH}
+                    value={row.topic}
+                    onChange={(e) => change({ topic: e.target.value })}
+                    placeholder="What are we doing?"
+                  />
+                </label>
+                <label>
+                  Minutes
+                  <input
+                    type="number"
+                    min={1}
+                    max={720}
+                    step={1}
+                    placeholder="—"
+                    value={row.minutes ?? ''}
+                    onChange={(e) => change({ minutes: e.target.value === '' ? undefined : e.target.valueAsNumber })}
+                  />
+                </label>
+              </div>
               <label>
                 Show on screen
                 <select value={row.target} onChange={(e) => change({ target: e.target.value })}>

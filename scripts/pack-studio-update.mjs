@@ -169,6 +169,8 @@ async function bundle() {
     ['desktop.cjs', 'studio:lineup'],
     ['desktop.cjs', 'studio:segmentWindow'],
     ['studio.js', 'Save lineup'],
+    ['studio.js', 'Save to Planner'],
+    ['studio.js', 'Review YouTube schedule'],
     ['desktop.cjs', 'Set up segments'],
     ['studio.js', 'Speak like me'],
     ['desktop.cjs', 'Follow my voice'],
@@ -471,11 +473,14 @@ For a linked event check its name, channel and start time on screen, then
 say "Publish number two" to replace only its thumbnail without going live.
 
 Lineup and rehearsal
-While off air, open Project Setup, Planner, then Lineup. Select a plan
-or use the project default. Add topics, private scripts, shots and optional
-public HTTPS links. Move a segment to move all of its details together.
+While off air, open Project Setup, Planner, then Lineup. Set the title,
+description, local date and start time. Add topics, private scripts,
+shots and optional HTTPS links. Set Minutes for estimated start times.
+Move a segment to move all of its details together.
 Rehearse the order. Preview link opens a muted game window. Bring it
-forward to test the page. Return to editing, adjust and Save lineup.
+forward to test the page. Return to editing and adjust. Choose Save to
+Planner for a dated plan or Save lineup for the project default.
+Review YouTube schedule opens a separate confirmation before publishing.
 For a saved plan choose Load today’s plan in Live Studio. Check sound.
 
 Leave the show window prepared and approve it and each required source

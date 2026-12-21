@@ -1,19 +1,24 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 import { setImmediate as flush } from 'node:timers/promises'
 import { buildSync } from 'esbuild'
 import { isValidElement } from 'react'
 
 const require = createRequire(import.meta.url)
 const code = buildSync({
-  entryPoints: ['src/renderer/src/components/LineupEditor.tsx'],
+  stdin: {
+    contents:
+      "export {LineupEditor} from './LineupEditor';export {default as LivePlanner} from './LivePlanner';export * from './lineupTime'",
+    resolveDir: resolve('src/renderer/src/components'),
+  },
   bundle: true,
   write: false,
   platform: 'node',
   format: 'cjs',
   jsx: 'automatic',
-  external: ['react', 'react-dom'],
+  external: ['react', 'react-dom', './VoicePlanner'],
   loader: { '.css': 'empty' },
 }).outputFiles[0].text
 const all = (node) =>
@@ -23,19 +28,17 @@ const text = (node) =>
 
 // Render the actual controls and validation against an isolated bridge. No
 // show window, external page, computer source or broadcast is opened here.
-async function fixture(segments, planId) {
+function runtime(studio) {
   const values = [],
-    effects = [],
-    calls = [],
-    windows = [],
-    refreshed = []
-  let index,
-    tree,
-    closed = false
+    effects = []
+  let index
   const hooks = {
+    useMemo(fn) {
+      return fn()
+    },
     useState(initial) {
       const i = index++
-      if (!(i in values)) values[i] = initial
+      if (!(i in values)) values[i] = typeof initial === 'function' ? initial() : initial
       return [
         values[i],
         (next) => {
@@ -54,11 +57,69 @@ async function fixture(segments, planId) {
       effects.push(effect)
     },
   }
+  const mod = { exports: {} }
+  new Function('module', 'require', 'window', 'document', 'requestAnimationFrame', code)(
+    mod,
+    (key) =>
+      key === 'react'
+        ? hooks
+        : key === 'react-dom'
+          ? { createPortal: (node) => node }
+          : key === './VoicePlanner'
+            ? { VoicePlanner: () => null }
+            : require(key),
+    { studio },
+    { body: {} },
+    (fn) => fn(),
+  )
+  return {
+    ...mod.exports,
+    render(Component, props) {
+      index = 0
+      const tree = Component(props)
+      if (tree.type === 'dialog') tree.props.ref.current = { showModal() {}, close() {} }
+      effects.splice(0).forEach((effect) => effect())
+      return tree
+    },
+  }
+}
+
+const start = new Date(2030, 0, 2, 18, 30).getTime()
+const details = { title: 'Example show', description: 'An introduction', at: start }
+const plan = (id, show, broadcastId = null) => ({
+  id,
+  ...show,
+  tags: [],
+  thumbnail: null,
+  privacy: 'private',
+  broadcastId,
+  yt: null,
+  prevBroadcastId: null,
+})
+
+async function fixture(segments, planId, eventState, newShow) {
+  const calls = [],
+    windows = [],
+    refreshed = [],
+    saved = []
+  const show = planId ? details : { title: '', description: '' }
+  const linked = eventState ? 'event' : null
+  let tree,
+    closed = false
   const studio = {
     async lineup(request) {
       calls.push(request)
-      if (request.op === 'load') return { ok: true, segments, revision: 'initial' }
-      return { ok: true, segments: request.segments, revision: 'next' }
+      if (request.op === 'load')
+        return { ok: true, segments, planId, show, plan: planId && plan(planId, show, linked), revision: 'initial' }
+      const id = request.planId || (request.show.at ? 'created' : undefined)
+      return {
+        ok: true,
+        segments: request.segments,
+        show: request.show,
+        planId: id,
+        plan: id && plan(id, request.show, linked),
+        revision: 'next',
+      }
     },
     async segmentWindow(action, url) {
       windows.push([action, url])
@@ -69,28 +130,23 @@ async function fixture(segments, planId) {
       refreshed.push(pid)
     },
   }
-  const mod = { exports: {} }
-  new Function('module', 'require', 'window', 'document', 'requestAnimationFrame', code)(
-    mod,
-    (key) => (key === 'react' ? hooks : key === 'react-dom' ? { createPortal: (node) => node } : require(key)),
-    { studio },
-    { body: {} },
-    (fn) => fn(),
-  )
+  const app = runtime(studio)
   function render() {
-    index = 0
-    tree = mod.exports.LineupEditor({
+    tree = app.render(app.LineupEditor, {
       pid: 'project',
       planId,
-      title: 'Example show',
+      eventState,
+      newShow,
+      onSaved: (plan, review) => saved.push({ plan, review }),
       close: () => {
         closed = true
       },
     })
-    tree.props.ref.current = { showModal() {}, close() {} }
-    effects.splice(0).forEach((effect) => effect())
   }
-  const field = (name) => all(tree).find((n) => n.type === name || (n.type === 'input' && n.props.type === name))
+  const field = (name) =>
+    all(tree).find(
+      (n) => n.props['data-test'] === name || n.type === name || (n.type === 'input' && n.props.type === name),
+    )
   const button = (name) =>
     all(tree).find((n) => n.type === 'button' && (text(n) === name || n.props['aria-label'] === name))
   const edit = (name, value) => {
@@ -108,7 +164,19 @@ async function fixture(segments, planId) {
   render()
   await flush()
   render()
-  return { click, button, field, edit, studio, calls, windows, refreshed, closed: () => closed, body: () => text(tree) }
+  return {
+    click,
+    button,
+    field,
+    edit,
+    studio,
+    calls,
+    windows,
+    refreshed,
+    saved,
+    closed: () => closed,
+    body: () => text(tree),
+  }
 }
 
 test('Windows lineup rehearses the ordered show, with private scripts and explicit link previews', async () => {
@@ -117,12 +185,12 @@ test('Windows lineup rehearses the ordered show, with private scripts and explic
   const f = await fixture([opening, demo], 'plan')
   assert.deepEqual(f.calls, [{ op: 'load', planId: 'plan' }])
   await f.click('Move segment down')
-  assert.equal(f.field('text').props.value, opening.topic)
+  assert.equal(f.field('lu-topic').props.value, opening.topic)
   await f.click('+ Add segment')
-  f.edit('text', '  Ask    chat  ')
+  f.edit('lu-topic', '  Ask    chat  ')
   f.edit('select', '@camera')
   f.edit('url', 'https://example.com/poll')
-  f.edit('textarea', 'Thank regulars')
+  f.edit('lu-script', 'Thank regulars')
   await f.click('Rehearse')
   assert.match(f.body(), /Private speaking notes/)
   assert.doesNotMatch(text(f.field('ol')), /Private speaking notes|example\.com|Thank regulars/)
@@ -136,12 +204,13 @@ test('Windows lineup rehearses the ordered show, with private scripts and explic
   await f.click('← Previous')
   assert.equal(text(f.field('h3')), 'Demo')
   await f.click('Edit segment')
-  f.edit('textarea', 'New notes')
-  await f.click('Save lineup')
+  f.edit('lu-script', 'New notes')
+  await f.click('Save to Planner')
   assert.deepEqual(f.calls.at(-1), {
     op: 'save',
     planId: 'plan',
     revision: 'initial',
+    show: details,
     segments: [
       { ...demo, script: 'New notes' },
       opening,
@@ -151,10 +220,10 @@ test('Windows lineup rehearses the ordered show, with private scripts and explic
   assert.match(f.body(), /Load today’s plan/)
   await f.click('Remove')
   await f.click('Cancel')
-  assert.equal(f.field('text').props.value, 'Demo')
+  assert.equal(f.field('lu-topic').props.value, 'Demo')
   await f.click('Remove')
   await f.click('Remove segment')
-  await f.click('Save lineup')
+  await f.click('Save to Planner')
   assert.equal(f.calls.at(-1).revision, 'next')
   assert.equal(f.calls.at(-1).segments.length, 2)
   await f.click('Close lineup')
@@ -165,7 +234,7 @@ test('Empty project lineup blocks malformed and sensitive input, preserves unsav
   const f = await fixture([])
   assert.deepEqual(f.calls, [{ op: 'load', planId: undefined }])
   await f.click('Add first segment')
-  f.edit('text', 'Game')
+  f.edit('lu-topic', 'Game')
   f.edit('select', '@link')
   await f.click('Rehearse')
   assert.match(f.body(), /include a link/)
@@ -176,20 +245,206 @@ test('Empty project lineup blocks malformed and sensitive input, preserves unsav
     assert.match(f.body(), /without login details/)
   }
   f.edit('url', 'https://example.com/')
-  f.edit('textarea', 'Example\u202e')
+  f.edit('lu-script', 'Example\u202e')
   await f.click('Save lineup')
   assert.match(f.body(), /hidden characters/)
   assert.equal(f.calls.length, 1)
   assert.equal(f.windows.length, 1)
-  f.edit('textarea', 'Keep this edit')
+  f.edit('lu-script', 'Keep this edit')
   f.studio.lineup = async () => ({ ok: false, error: 'Lineup changed.' })
   await f.click('Save lineup')
   assert.match(f.body(), /Lineup changed/)
   await f.click('Close lineup')
   await f.click('Cancel')
-  assert.equal(f.field('textarea').props.value, 'Keep this edit')
+  assert.equal(f.field('lu-script').props.value, 'Keep this edit')
   assert.equal(f.closed(), false)
   await f.click('Close lineup')
   await f.click('Discard changes')
   assert.ok(f.closed())
 })
+
+test('An undated draft becomes one plan, keeps its ID and estimates starts only across timed segments', async () => {
+  const f = await fixture([
+    { topic: 'Intro', target: '@keep', script: 'Private lines' },
+    { topic: 'Demo', target: '@keep' },
+    { topic: 'Q&A', target: '@keep' },
+  ])
+  f.edit('lu-title', 'Showtime')
+  f.edit('lu-description', 'Why it matters')
+  assert.ok(f.button('Review YouTube schedule').props.disabled)
+  await f.click('Save lineup')
+  assert.deepEqual(f.calls.at(-1).show, { title: 'Showtime', description: 'Why it matters' })
+  assert.equal(f.saved.length, 0)
+  f.edit('lu-start', '2030-01-02T18:30')
+  const times = () =>
+    all(f.field('ol'))
+      .filter((node) => node.props['data-test'] === 'lu-time')
+      .map(text)
+  const clock = (minutes) =>
+    new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(start + minutes * 60_000)
+  assert.deepEqual(times(), [clock(0)])
+  f.edit('number', '15')
+  assert.deepEqual(times(), [clock(0) + ' · 15 min', clock(15)])
+  await f.click('Move segment down')
+  assert.deepEqual(times(), [clock(0), '15 min'])
+  await f.click('Move segment up')
+  await f.click('Save to Planner')
+  const show = { title: 'Showtime', description: 'Why it matters', at: start }
+  assert.deepEqual(f.calls.at(-1).show, show)
+  assert.equal(f.calls.at(-1).segments[0].minutes, 15)
+  assert.deepEqual(f.saved, [{ plan: plan('created', show), review: false }])
+  f.edit('lu-description', 'A new summary')
+  await f.click('Review YouTube schedule')
+  assert.equal(f.calls.at(-1).planId, 'created')
+  assert.equal(f.calls.at(-1).revision, 'next')
+  assert.deepEqual(f.saved.at(-1), { plan: plan('created', { ...show, description: 'A new summary' }), review: true })
+  assert.doesNotMatch(JSON.stringify(f.saved), /Private lines|Intro|Demo/)
+  assert.deepEqual(f.windows, [['status', undefined]])
+})
+
+test('A new day in Planner can open Lineup without replacing the private undated draft', async () => {
+  const app = runtime({})
+  const props = {
+    view: { phase: 'idle', settings: { privacy: 'private' }, youtube: { signedIn: false } },
+    pid: 'project',
+    busy: {},
+    now: start - 86400000,
+  }
+  const render = () => all(app.render(app.LivePlanner, props))
+  const find = (key) => render().find((node) => node.props['data-test'] === key && !node.props.disabled)
+  find('lpl-day-add').props.onClick()
+  find('lpl-title').props.onChange({ target: { value: 'Calendar show' } })
+  find('lpl-lineup').props.onClick()
+  const { newShow } = render().find((n) => n.type === app.LineupEditor).props
+  assert.equal(newShow.title, 'Calendar show')
+  const f = await fixture(
+    [{ topic: 'Private project segment', script: 'Private lines' }],
+    undefined,
+    undefined,
+    newShow,
+  )
+  assert.equal(f.field('lu-start').props.value, app.localInput(newShow.at))
+  assert.equal(f.field('lu-title').props.value, 'Calendar show')
+  assert.doesNotMatch(f.body(), /Private project segment/)
+  await f.click('Add first segment')
+  f.edit('lu-topic', 'Welcome')
+  f.edit('number', '12')
+  assert.match(f.body(), /Agenda · 1 · 12 min/)
+  await f.click('Save to Planner')
+  assert.deepEqual(f.calls.at(-1).segments, [{ topic: 'Welcome', target: '@keep', minutes: 12 }])
+  assert.deepEqual(f.calls.at(-1).show, newShow)
+})
+
+test('Windows lineup timing validates local times and preserves repeated hours', (t) => {
+  const before = process.env.TZ
+  process.env.TZ = 'Europe/London'
+  t.after(() => {
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  })
+  const { localStart, estimatedStarts } = runtime({})
+  assert.equal(localStart('2026-03-29T01:15'), undefined)
+  const again = Date.parse('2026-10-25T01:15:12Z')
+  assert.equal(localStart('2026-10-25T01:15', again), again)
+  const { starts, total } = estimatedStarts([{ minutes: 90 }, { minutes: 35 }], Date.parse('2026-12-31T23:30:00Z'))
+  assert.equal(total, 125)
+  assert.equal(
+    starts[1],
+    new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(
+      Date.parse('2027-01-01T01:00Z'),
+    ),
+  )
+})
+
+test('Preview checks a real local start, a safe public description and whole-minute durations before saving', async () => {
+  const f = await fixture([{ topic: 'Welcome' }], 'plan', 'scheduled')
+  assert.equal(f.field('lu-start').props.value, '2030-01-02T18:30')
+  f.edit('lu-start', '')
+  await f.click('Save lineup')
+  assert.match(f.body(), /valid local date and time/)
+  f.edit('lu-start', '2030-01-02T18:30')
+  f.edit('lu-description', 'Unsafe\u202e')
+  await f.click('Review YouTube update')
+  assert.match(f.body(), /hidden characters/)
+  f.edit('lu-description', 'Updated summary')
+  for (const value of ['0', '1.5', '721', '1e40']) {
+    f.edit('number', value)
+    await f.click('Review YouTube update')
+    assert.match(f.body(), /whole minutes/)
+  }
+  assert.equal(f.calls.length, 1)
+  f.edit('number', '25')
+  await f.click('Review YouTube update')
+  assert.equal(f.saved.at(-1).plan.broadcastId, 'event')
+  assert.equal(f.saved.at(-1).review, true)
+})
+
+for (const state of [undefined, 'scheduled', 'ended']) {
+  test(
+    'Planner opens a real review before ' +
+      (state === 'scheduled' ? 'updating' : state ? 're-scheduling' : 'scheduling') +
+      ' a lineup',
+    async () => {
+      const calls = []
+      const app = runtime({
+        async liveShow(_pid, request) {
+          calls.push(request)
+          return { ok: true }
+        },
+      })
+      const record = plan('plan', details, state ? 'event' : null)
+      const view = {
+        phase: 'idle',
+        settings: { privacy: 'public' },
+        youtube: { signedIn: true, channel: 'Studio' },
+        show: { plans: state ? [record] : [], yt: state ? { plan: { state } } : {} },
+      }
+      const props = { pid: 'project', view, busy: {}, now: start - 86400000, act: (_key, fn) => fn() }
+      let tree
+      function render() {
+        tree = app.render(app.LivePlanner, props)
+      }
+      function get(key) {
+        return all(tree).find((n) => n.props['data-test'] === key)
+      }
+      function click(key) {
+        assert.ok(!get(key).props.disabled, key)
+        get(key).props.onClick()
+        render()
+      }
+      render()
+      if (state) click('lpl-chip')
+      click('lpl-lineup')
+      const editor = all(tree).find((n) => n.type === app.LineupEditor)
+      assert.equal(editor.props.planId, state ? 'plan' : undefined)
+      const saved = { ...record, title: 'Public title' }
+      editor.props.onSaved(saved, true)
+      render()
+      // Stale or pending host data must not accidentally authorize sending the old record.
+      assert.ok(get('lpl-review-yes').props.disabled)
+      view.show.plans = [saved]
+      render()
+      assert.equal(text(get('lpl-review-title')), 'TitlePublic title')
+      assert.match(
+        text(get('lpl-review')),
+        state === 'scheduled'
+          ? /Update the YouTube event\?/
+          : state
+            ? /Re-schedule on YouTube\?/
+            : /Schedule on YouTube\?/,
+      )
+      const writes = () => calls.filter((c) => c.op !== 'ytCheck')
+      assert.deepEqual(writes(), [])
+      click('lpl-review-yes')
+      await flush()
+      assert.deepEqual(writes(), [
+        state === 'scheduled'
+          ? { op: 'ytUpdate', value: { planId: 'plan' } }
+          : {
+              op: state ? 'reschedule' : 'schedule',
+              value: { planId: 'plan', privacy: 'private', confirmed: true, ...(state && { at: start }) },
+            },
+      ])
+    },
+  )
+}

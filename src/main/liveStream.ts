@@ -7196,21 +7196,29 @@ function showOf(projectId: string): LiveShow {
 }
 
 export function studioLineup(project: Project, canPrepare: () => boolean) {
-  return configureWindowsLineup(dataDir(), project.id, id => showOf(project.id).plans.find(p => p.id === id)?.playlist, canPrepare)
+  return configureWindowsLineup(dataDir(), project.id, {
+    plans: () => showOf(project.id).plans,
+    save: (plan) => {
+      const show = showOf(project.id)
+      const plans = [...show.plans.filter((p) => p.id !== plan.id), plan]
+      saveShow(project.id, { ...show, plans }, true)
+    }
+  }, () => canPrepare() && !studioOf(project.id).confirm && !planYtBusy.has(project.id))
 }
 
-function saveShow(projectId: string, next: LiveShow): void {
+function saveShow(projectId: string, next: LiveShow, requireDisk = false): void {
   const clean = cleanShow(next)
-  thumbSeen.delete(projectId)
-  shows.set(projectId, clean)
   try {
     fs.mkdirSync(dataDir(), { recursive: true })
     const file = showFile(projectId)
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(clean))
     fs.renameSync(`${file}.tmp`, file)
   } catch (e) {
+    if (requireDisk) throw e
     log(`couldn't keep the project's show: ${errText(e)}`)
   }
+  thumbSeen.delete(projectId)
+  shows.set(projectId, clean)
   emit(projectId)
 }
 
@@ -7816,15 +7824,16 @@ function planYtViews(project: Project, plans: readonly PlannedStream[]): Record<
 // scheduled broadcast), then the tab opens the normal Review & go live.
 async function loadPlan(project: Project, planId: unknown): Promise<LiveResult> {
   const show = showOf(project.id)
-  const plan = (typeof planId === 'string' ? show.plans.find((p) => p.id === planId) : null) ?? todaysPlan(show.plans, Date.now())
-  if (!plan) return { ok: false, error: 'There’s no planned stream for today.' }
+  const plan = typeof planId === 'string' ? show.plans.find((p) => p.id === planId) : todaysPlan(show.plans, Date.now())
+  if (!plan) return { ok: false, error: typeof planId === 'string' ? 'That planned stream isn’t there any more.' : 'There’s no planned stream for today.' }
   if (liveFor(project)) return { ok: false, error: 'You’re live already: load a plan before going live.' }
   const d = await setDetails(project, { title: plan.title, description: plan.description, tagline: plan.tagline })
   if (!d.ok) return d
   const fresh = showOf(project.id)
   saveShow(project.id, {
     ...fresh,
-    extras: { ...fresh.extras, tags: plan.tags.length ? plan.tags : fresh.extras.tags, planId: plan.id, scheduledAt: plan.at, useBroadcast: plan.broadcastId ? { id: plan.broadcastId, title: plan.title, at: plan.at } : fresh.extras.useBroadcast }
+    // A local draft must never inherit a different show's YouTube event.
+    extras: { ...fresh.extras, tags: plan.tags.length ? plan.tags : fresh.extras.tags, planId: plan.id, scheduledAt: plan.at, useBroadcast: plan.broadcastId ? { id: plan.broadcastId, title: plan.title, at: plan.at } : null }
   })
   if (plan.thumbnail) {
     const f = path.resolve(project.path, plan.thumbnail)

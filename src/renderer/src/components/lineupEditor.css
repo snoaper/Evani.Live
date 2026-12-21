@@ -13,8 +13,8 @@ button.lineup-open {
 dialog.ev-lineup {
   position: fixed;
   inset: 0;
-  width: min(990px, calc(100vw - 32px));
-  height: min(750px, calc(100dvh - 36px));
+  width: min(1030px, calc(100vw - 32px));
+  height: min(850px, calc(100dvh - 36px));
   max-width: none;
   max-height: none;
   padding: 0;
@@ -53,7 +53,7 @@ dialog.ev-lineup {
   justify-content: space-between;
 }
 .ev-lineup :is(header, footer) {
-  padding: 15px 22px;
+  padding: 12px 20px;
 }
 .ev-lineup header {
   flex-wrap: nowrap;
@@ -138,9 +138,38 @@ dialog.ev-lineup {
 .ev-lineup .lu-work {
   display: grid;
   grid-template-columns: minmax(260px, 32%) 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   border: 0;
   min-height: 0;
   overflow: hidden;
+}
+.ev-lineup .lu-show {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) minmax(270px, 32%);
+  align-items: start;
+  gap: 9px 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid #323e4a;
+}
+.ev-lineup .lu-show p {
+  align-self: center;
+}
+.ev-lineup .lu-show textarea {
+  min-height: 56px;
+  max-height: 130px;
+  padding-block: 6px;
+}
+.ev-lineup .lu-topic {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 12px;
+}
+.ev-lineup .lu-time {
+  font-variant-numeric: tabular-nums;
+  color: #87e8d0;
+  font-size: 12px;
+  margin-bottom: 2px;
 }
 .ev-lineup .lu-order {
   display: grid;
@@ -196,11 +225,11 @@ dialog.ev-lineup {
 .ev-lineup .lu-edit {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px 23px;
+  gap: 11px;
+  padding: 15px 20px;
   overflow-y: auto;
 }
-.ev-lineup .lu-edit label {
+.ev-lineup label {
   display: grid;
   gap: 6px;
   font-size: 13px;
@@ -256,11 +285,19 @@ dialog.ev-lineup {
   line-height: 1.65;
   white-space: pre-wrap;
 }
+@media (max-height: 610px), (max-width: 690px) {
+  .ev-lineup .lu-work {
+    grid-template-rows: auto minmax(390px, 1fr);
+    overflow-y: auto;
+  }
+}
 @media (max-width: 690px) {
   .ev-lineup .lu-work {
     grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
-    overflow-y: auto;
+    grid-template-rows: auto auto auto;
+  }
+  .ev-lineup .lu-show {
+    grid-template-columns: 1fr;
   }
   .ev-lineup .lu-order ol {
     max-height: 168px;
@@ -272,7 +309,7 @@ dialog.ev-lineup {
   .ev-lineup .lu-edit {
     overflow: visible;
   }
-  .ev-lineup :is(header, footer, .lu-edit, .lu-order) {
+  .ev-lineup :is(header, footer, .lu-edit, .lu-order, .lu-show) {
     padding: 12px;
   }
 }

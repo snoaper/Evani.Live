@@ -20,16 +20,15 @@ import { PLAN_PRIVACIES, PLAN_WEEKS, PRIVACY_WORD, SCHEDULE_LEAD_MS, canReschedu
 import { api } from '../util'
 import { VoicePlanner } from './VoicePlanner'
 import { LineupEditor } from './LineupEditor'
+import { localInput } from './lineupTime'
+import type { LineupShow } from '../../../shared/windowsLineup'
 import type { Act, Busy } from './LiveStudio'
+
+export { localInput }
 
 const DAY = 86_400_000
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
-const pad = (n: number) => String(n).padStart(2, '0')
-export const localInput = (t: number): string => {
-  const d = new Date(t)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 const timeOf = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const dayWords = (t: number) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
 const monthWords = (t: number) => new Date(t).toLocaleDateString([], { month: 'short' })
@@ -49,7 +48,7 @@ const chipState = (p: PlannedStream, yt: PlanYtView | undefined): string => (!p.
 const chipWords = (p: PlannedStream, yt: PlanYtView | undefined): string => (!p.broadcastId ? '' : yt?.state === 'removed' ? ' · removed on YouTube' : yt?.state === 'changedThere' ? ' · changed on YouTube' : ' · scheduled on YouTube')
 
 // review: Schedule on YouTube, or (again) Re-schedule with the start time picked in the review
-type Ask = { kind: 'review'; privacy: PlanPrivacy; again?: { at: number } } | { kind: 'unschedule' | 'forget' | 'delete' }
+type Ask = { kind: 'review'; privacy: PlanPrivacy; again?: { at: number }; update?: string } | { kind: 'unschedule' | 'forget' | 'delete' }
 
 // Each plan has its own artwork, independent of the thumbnail loaded in the studio.
 function PlanImage({ src, title, mode }: { src: string; title: string; mode: 'calendar' | 'editor' | 'review' }) {
@@ -91,7 +90,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
   const [from, setFrom] = useState(() => startOfWeek(now))
   const weeks = useMemo(() => planWeeks(plans, from, now, PLAN_WEEKS), [plans, from, now])
   const [draft, setDraft] = useState<PlannedStream | null>(null)
-  const [lineup, setLineup] = useState<{ planId?: string; title: string }>()
+  const [lineup, setLineup] = useState<{ planId?: string; newShow?: LineupShow }>()
   const offAir = (view.phase === 'idle' || view.phase === 'error') && !view.lockedBy && !view.confirm && view.camera?.test.state !== 'recording'
   useEffect(() => { if (!offAir) setLineup(undefined) }, [offAir])
   useEffect(() => setLineup(undefined), [pid])
@@ -109,6 +108,13 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
     yt: saved.yt, prevBroadcastId: saved.prevBroadcastId
   }))
   const drafting = !!draft && (view.show?.drafting ?? []).includes(draft.id)
+  // A freshly picked day and the three fields shared with Lineup can go
+  // straight into the editor. Save additional Planner settings first.
+  const newShow = draft && !saved && !draft.broadcastId && !draft.tagline && !tagsText.trim() && !draft.thumbnail &&
+    !draft.privacy && !draft.scene && !draft.playlist && !draft.notes && !draft.scriptId
+    ? { title: draft.title, description: draft.description, at: draft.at }
+    : undefined
+  const saveFirst = dirty && !newShow
   const thumb = draft ? view.show?.thumbs?.[draft.id] : undefined
   const artwork = view.show?.thumbUrls
   const preview = saved && artwork?.[saved.id]
@@ -205,10 +211,32 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
   // ---- YouTube ----
   const yt = draft ? ytViews[draft.id] : undefined
   const sched = saved?.broadcastId ? saved : null
+  const reviewUpdate = (plan: PlannedStream) => {
+    if (plan.broadcastId)
+      setAsk({ kind: 'review', privacy: plan.privacy ?? plan.yt?.privacy ?? projectPrivacy, update: plan.broadcastId })
+  }
+  const lineupSaved = (plan: PlannedStream, showReview: boolean) => {
+    // The local host returns the cleaned Planner record. Segment notes and
+    // private links stay in the lineup and never enter the review payload.
+    justSaved.current = null
+    setUndo(null)
+    open(plan)
+    setFrom(startOfWeek(plan.at))
+    if (!showReview) return
+    setLineup(undefined)
+    const privacy = planPrivacy(plan, projectPrivacy)
+    if (!plan.broadcastId) setAsk({ kind: 'review', privacy })
+    else if (canReschedule(ytViews[plan.id]?.state ?? 'unknown')) setAsk({ kind: 'review', privacy, again: { at: plan.at } })
+    else reviewUpdate(plan)
+  }
   const reviewAt = ask?.kind === 'review' && ask.again ? ask.again.at : (draft?.at ?? 0)
-  const review = draft && ask?.kind === 'review' ? scheduleReview({ plan: { ...draft, at: reviewAt, privacy: ask.privacy }, projectPrivacy, signedIn: view.youtube.signedIn, channel: view.youtube.channel, thumbReady: thumb === 'ready', saved: !!saved && !dirty, now, when: whenWords(reviewAt) }) : null
+  const review = draft && ask?.kind === 'review' ? scheduleReview({ plan: { ...draft, at: reviewAt, privacy: ask.privacy }, projectPrivacy, signedIn: view.youtube.signedIn, channel: view.youtube.channel, thumbReady: thumb === 'ready', saved: !!saved && !dirty && (!ask.update || saved.broadcastId === ask.update), now, when: whenWords(reviewAt) }) : null
   const schedule = () => {
     if (!draft || ask?.kind !== 'review' || !review || review.problems.length) return
+    if (ask.update) {
+      setAsk(null)
+      return updateYt()
+    }
     const id = draft.id
     const privacy = ask.privacy
     const again = ask.again
@@ -236,14 +264,14 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
 
   return (
     <div className={`lpl${draft ? ' editing' : ''}`} data-test="lpl-planner">
-      {lineup && offAir && <LineupEditor key={pid} pid={pid} {...lineup} close={() => setLineup(undefined)} />}
+      {lineup && offAir && <LineupEditor key={pid} pid={pid} {...lineup} eventState={yt?.state} onSaved={lineupSaved} close={() => setLineup(undefined)} />}
       <section className="lsu-card lpl-cal" aria-label="Planned streams" data-test="lpl-calendar">
         <div className="lpl-cal-head lineup-header">
           <h3>Planner</h3>
           <button type="button" className="lineup-open" data-test="lpl-lineup" aria-haspopup="dialog"
-            disabled={!offAir || dirty || drafting || busy.planSave}
-            title={!offAir ? 'Prepare your lineup off air' : dirty ? 'Save your plan first' : saved ? 'Lineup for ' + saved.title : 'Lineup for an unscheduled stream'}
-            onClick={() => setLineup(saved ? { planId: saved.id, title: saved.title || 'Untitled stream' } : { title: 'Unscheduled stream' })}>
+            disabled={!offAir || saveFirst || drafting || busy.planSave || busy.planYt}
+            title={!offAir ? 'Prepare your lineup off air' : saveFirst ? 'Save your plan first' : draft ? 'Lineup for ' + (draft.title || whenWords(draft.at)) : 'Create a planned or unscheduled stream'}
+            onClick={() => setLineup({ planId: saved?.id, newShow })}>
             <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
               <path d="M2 3h1m3 0h8M2 8h1m3 0h8M2 13h1m3 0h8" />
             </svg>
@@ -451,7 +479,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
             canSchedule={!!saved && !dirty && !tooSoon}
             scheduleHint={!saved || dirty ? 'Save it first' : tooSoon ? 'Pick a time at least a few minutes from now' : 'Shows what goes to YouTube before anything is sent'}
             onSchedule={() => draft && setAsk({ kind: 'review', privacy: planPrivacy(draft, projectPrivacy) })}
-            onUpdate={updateYt}
+            onUpdate={() => sched && reviewUpdate(sched)}
             onUnschedule={() => setAsk({ kind: 'unschedule' })}
             onForget={() => setAsk({ kind: 'forget' })}
             onReschedule={() => draft && setAsk({ kind: 'review', privacy: planPrivacy(draft, projectPrivacy), again: { at: draft.at } })}
@@ -475,7 +503,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
       ) : (
         <section className="lsu-card lpl-edit lpl-empty" aria-label="Planned stream" data-test="lpl-editor-empty">
           <h3>Plan a stream</h3>
-          <p className="muted">Click a day to plan a stream, or a planned one to change it. You can schedule it on YouTube ahead, so it shows on your channel as an upcoming live stream. On the day, Live Studio offers “Load today’s plan”, then the usual Review &amp; go live.</p>
+          <p className="muted">Open Lineup to plan your stream and its segments, or choose a day first. Select a saved stream to edit it. You can review and schedule it on YouTube ahead of time. On the day, choose “Load today’s plan” in Live Studio, then Review &amp; go live.</p>
         </section>
       )}
 
@@ -483,12 +511,14 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
         <div className="ls-modal-back" onPointerDown={(e) => e.target === e.currentTarget && setAsk(null)}>
           <div className="ls-modal lpl-review" role="dialog" aria-modal="true" aria-labelledby="lpl-review-title" data-test="lpl-review">
             <div className="ls-modal-head">
-              <h2 id="lpl-review-title">{ask.again ? 'Re-schedule on YouTube?' : 'Schedule on YouTube?'}</h2>
+              <h2 id="lpl-review-title">{ask.update ? 'Update the YouTube event?' : ask.again ? 'Re-schedule on YouTube?' : 'Schedule on YouTube?'}</h2>
               <button type="button" className="ls-x" aria-label="Close" onClick={() => setAsk(null)}>
                 ×
               </button>
             </div>
-            {ask.again ? (
+            {ask.update ? (
+              <p className="small muted">Check the details below. Updating replaces the details of the linked event on YouTube, including changes made there.</p>
+            ) : ask.again ? (
               <p className="small muted" data-test="lpl-review-again">
                 Nothing has been sent yet. This makes a <b>new</b> upcoming live event on your channel with these details, and links this plan to it. The earlier event isn’t changed or removed: it stays on your channel exactly as it is now.
               </p>
@@ -504,7 +534,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
                       <input type="datetime-local" value={localInput(ask.again.at)} onChange={(e) => e.target.value && setAsk({ ...ask, again: { at: new Date(e.target.value).getTime() } })} aria-label="Starts" data-test="lpl-review-at" />
                     ) : r.test === 'thumbnail' && preview ? (
                       <PlanImage key={preview} src={preview} title={draft.title} mode="review" />
-                    ) : r.test === 'privacy' ? (
+                    ) : r.test === 'privacy' && !ask.update ? (
                       <span className="lpl-review-privacy">
                         <select value={ask.privacy} onChange={(e) => setAsk({ ...ask, privacy: e.target.value as PlanPrivacy })} aria-label="Who can watch" data-test="lpl-review-privacy-pick">
                           {PLAN_PRIVACIES.map((p) => (
@@ -524,7 +554,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
             </dl>
             {review.publicFacing && (
               <p className="lpl-public small" role="note" data-test="lpl-review-public">
-                👁 This is public. The upcoming event appears on your channel for everyone as soon as you schedule it.
+                👁 {ask.update ? 'This event is public. Everyone can see the updated details on your channel.' : 'This is public. The upcoming event appears on your channel for everyone as soon as you schedule it.'}
               </p>
             )}
             {review.problems.length > 0 && (
@@ -540,7 +570,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
               </button>
               <span className="spacer" />
               <button type="button" className="primary" disabled={review.problems.length > 0 || busy.planYt} onClick={schedule} data-test="lpl-review-yes">
-                {ask.again ? '📅 Schedule the new event' : '📅 Schedule it'}
+                {ask.update ? 'Update the YouTube event' : ask.again ? '📅 Schedule the new event' : '📅 Schedule it'}
               </button>
             </div>
           </div>

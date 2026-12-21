@@ -45,7 +45,7 @@ function fixture(t) {
   const request = configureWindowsLineup(
     dir,
     'project',
-    () => plan.playlist,
+    { plans: () => [plan], save: () => assert.fail('No plan change') },
     () => true,
   )
   const lineup = (op, extra) => request({ op, planId: plan.id, ...extra })

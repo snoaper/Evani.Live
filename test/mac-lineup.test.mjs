@@ -147,7 +147,7 @@ function fixture(t) {
   function setup() {
     render()
     click('Show lineup')
-    const modal = elements(guide.controls).find((el) => el.type === Lineup).props
+    const modal = elements(guide.editor).find((el) => el.type === Lineup).props
     const { agenda, segments } = plan.compileLineup(lineup)
     modal.bind('game')
     modal.save(agenda, segments)

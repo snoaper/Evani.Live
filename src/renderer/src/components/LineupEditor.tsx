@@ -2,12 +2,28 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { agendaLink } from '../../../shared/agendaLinks'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../../../shared/liveProducer'
+import { canReschedule, type PlannedStream, type PlanYtState } from '../../../shared/liveShow'
 import { unsafeScript } from '../../../shared/speakingProfile'
-import { LINEUP_SCRIPT_LIMIT, validateLineup, type LineupSegment } from '../../../shared/windowsLineup'
+import {
+  LINEUP_MINUTES_LIMIT,
+  LINEUP_SCRIPT_LIMIT,
+  validateLineup,
+  validateLineupShow,
+  type LineupSegment,
+  type LineupShow,
+} from '../../../shared/windowsLineup'
 import { api } from '../util'
+import { estimatedStarts, localInput, localStart } from './lineupTime'
 import './lineupEditor.css'
 
-type Props = { pid: string; planId?: string; title: string; close(): void }
+type Props = {
+  pid: string
+  planId?: string
+  newShow?: LineupShow
+  eventState?: PlanYtState
+  onSaved(plan: PlannedStream, review: boolean): void
+  close(): void
+}
 const shots = {
   '@keep': 'Keep current shot',
   '@original': 'Return to original scene',
@@ -16,17 +32,30 @@ const shots = {
   '@screen': 'Screen or window',
 }
 const shotName = (s: LineupSegment) => shots[(s.target || '@keep') as keyof typeof shots]
-const stamp = (rows: LineupSegment[]) => JSON.stringify(rows)
+const showFields = (show: LineupShow) => ({
+  title: show.title,
+  description: show.description,
+  when: show.at ? localInput(show.at) : '',
+})
+const stamp = (rows: LineupSegment[], fields: ReturnType<typeof showFields>) => JSON.stringify([rows, fields])
 
 // The lineup is a separate local document. Never copy scripts or shot
 // assignments into a plan's public fields, playlist or agenda page.
-export function LineupEditor({ pid, planId, title, close }: Props) {
+export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const topic = useRef<HTMLInputElement>(null)
+  const date = useRef<HTMLInputElement>(null)
   const selected = useRef<HTMLButtonElement>(null)
   const [rows, setRows] = useState<LineupSegment[]>([])
+  const [fields, setFields] = useState({ title: '', description: '', when: '' })
   const [index, select] = useState(0)
-  const [saved, setSaved] = useState<{ revision: string; snapshot: string }>()
+  const [saved, setSaved] = useState<{
+    revision: string
+    snapshot: string
+    id?: string
+    at?: number
+    linked: boolean
+  }>()
   const [busy, setBusy] = useState('Loading lineup…')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -35,7 +64,15 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
   const [opened, setOpened] = useState(false)
   const [checked, setChecked] = useState<string[]>([])
   const [refresh, reload] = useState(0)
-  const dirty = saved && saved.snapshot !== stamp(rows)
+  const dirty = saved && saved.snapshot !== stamp(rows, fields)
+  const at = localStart(fields.when, saved?.at)
+  const { starts, total } = estimatedStarts(rows, at)
+  const needsDate = !!saved?.id || !!newShow
+  const reviewLabel = saved?.linked
+    ? canReschedule(eventState || 'unknown')
+      ? 'Review new event'
+      : 'Review YouTube update'
+    : 'Review YouTube schedule'
   const row = rows[index]
   const link = row?.link && !unsafeScript(row.link) ? agendaLink(row.link) : ''
   const hasShots = rows.some((s) => ['@camera', '@screen', '@link'].includes(s.target || ''))
@@ -57,9 +94,20 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
       .then((result) => {
         if (!current) return
         if (!result.ok) return setError(result.error)
-        setRows(result.segments)
+        // A new calendar day starts empty. Never copy or replace the
+        // project's undated private draft when creating a separate plan.
+        const initial = showFields(newShow ?? result.show)
+        const segments = newShow ? [] : result.segments
+        setRows(segments)
+        setFields(initial)
         select(0)
-        setSaved({ revision: result.revision, snapshot: stamp(result.segments) })
+        setSaved({
+          revision: result.revision,
+          snapshot: stamp(segments, initial),
+          id: result.planId || planId,
+          at: newShow?.at ?? result.show.at,
+          linked: !!result.plan?.broadcastId,
+        })
       })
       .catch(() => {
         if (current) setError('Could not open this lineup. Try again.')
@@ -76,7 +124,7 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
     return () => {
       current = false
     }
-  }, [pid, planId, refresh])
+  }, [pid, planId, newShow, refresh])
   useEffect(() => {
     selected.current?.scrollIntoView({ block: 'nearest' })
   }, [index, rows.length, rehearsing])
@@ -105,6 +153,11 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
       index,
     )
   }
+  function editShow(change: Partial<typeof fields>) {
+    setFields({ ...fields, ...change })
+    setError('')
+    setNotice('')
+  }
   function add() {
     change([...rows, { topic: '', target: '@keep' }], rows.length)
     focusTopic()
@@ -129,21 +182,47 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
     if (at >= 0) select(at)
     setError(validity.error)
   }
-  async function save() {
+  async function save(review = false) {
     if (busy || !saved) return
+    if (date.current?.validity.badInput || (!at && (fields.when || review || needsDate))) {
+      date.current?.focus()
+      return setError('Choose a valid local date and time.')
+    }
+    const details = validateLineupShow(
+      { title: fields.title, description: fields.description, ...(at && { at }) },
+      needsDate,
+    )
+    if (!details.ok) return setError(details.error)
     const segments = validatedSegments()
     if (!segments) return
     setBusy('Saving lineup…')
     setError('')
     setNotice('')
     try {
-      const result = await api.lineup({ op: 'save', planId, revision: saved.revision, segments })
+      const result = await api.lineup({
+        op: 'save',
+        planId: saved.id,
+        revision: saved.revision,
+        segments,
+        show: details.show,
+      })
       if (!result.ok) return setError(result.error)
+      const updated = showFields(result.show)
       setRows(result.segments)
-      setSaved({ revision: result.revision, snapshot: stamp(result.segments) })
+      setFields(updated)
+      setSaved({
+        revision: result.revision,
+        snapshot: stamp(result.segments, updated),
+        id: result.planId,
+        at: result.show.at,
+        linked: !!result.plan?.broadcastId,
+      })
+      if (result.plan) onSaved(result.plan, review)
       setNotice(
-        planId
-          ? 'Saved on this PC. Choose “Load today’s plan” in Live Studio before streaming.'
+        result.plan
+          ? result.plan.broadcastId
+            ? 'Saved in Planner. Review the event to send your changes to YouTube.'
+            : 'Saved in Planner. Choose “Load today’s plan” in Live Studio before streaming.'
           : 'Saved on this PC for streams without a loaded plan.',
       )
     } catch {
@@ -219,9 +298,18 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
     >
       <header>
         <div>
-          <span className="lu-kicker">Off air · {planId ? 'Planned stream' : 'Project default'}</span>
+          <span className="lu-kicker">
+            Off air ·{' '}
+            {saved?.linked
+              ? 'Linked to YouTube'
+              : saved?.id
+                ? 'Planned stream'
+                : newShow
+                  ? 'New plan'
+                  : 'Project draft'}
+          </span>
           <h2 id="lu-title">
-            Lineup <span>{title}</span>
+            Lineup <span>{rehearsing && fields.title}</span>
           </h2>
         </div>
         <button type="button" aria-label="Close lineup" disabled={!!busy} onClick={leave}>
@@ -230,9 +318,54 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
       </header>
       {saved && (
         <fieldset disabled={!!busy || !!ask} className="lu-work">
+          <section aria-label="Stream details" className="lu-show">
+            <label>
+              Stream title
+              <input
+                type="text"
+                data-test="lu-title"
+                maxLength={100}
+                value={fields.title}
+                placeholder="Name your stream"
+                onChange={(e) => editShow({ title: e.target.value })}
+              />
+            </label>
+            <label>
+              Date and time · {Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'}
+              <input
+                type="datetime-local"
+                data-test="lu-start"
+                ref={date}
+                value={fields.when}
+                required={needsDate}
+                onChange={(e) => editShow({ when: e.target.value })}
+              />
+            </label>
+            <label>
+              Description
+              <textarea
+                data-test="lu-description"
+                maxLength={5000}
+                rows={2}
+                value={fields.description}
+                placeholder="What is this stream about?"
+                onChange={(e) => editShow({ description: e.target.value })}
+              />
+            </label>
+            <p>
+              {saved.linked
+                ? 'Saving changes your local plan. Review the event before updating YouTube.'
+                : at || needsDate
+                  ? 'Save to Planner, then review the title, description and time before scheduling on YouTube.'
+                  : 'Add a date to save a plan in Planner. Leave it blank for an unscheduled stream.'}
+            </p>
+          </section>
           <section aria-label="Agenda order" className="lu-order">
             <div className="lu-bar">
-              <strong>Agenda · {rows.length}</strong>
+              <strong>
+                Agenda · {rows.length}
+                {total ? ' · ' + total + ' min' : ''}
+              </strong>
               {!rehearsing && rows.length > 0 && (
                 <button type="button" disabled={rows.length >= TOPIC_LIMIT} onClick={add}>
                   + Add segment
@@ -250,6 +383,11 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
                   >
                     <span>{String(i + 1).padStart(2, '0')}</span>
                     <div>
+                      {(starts[i] || !!entry.minutes) && (
+                        <div className="lu-time" data-test="lu-time">
+                          {[starts[i], entry.minutes ? entry.minutes + ' min' : ''].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
                       <strong>{entry.topic.trim() || 'Untitled segment'}</strong>
                       <small>
                         {shotName(entry)}
@@ -282,6 +420,7 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
                 <div className="lu-bar">
                   <strong>
                     Rehearsal · {index + 1} of {rows.length}
+                    {starts[index] && ' · ' + starts[index]}
                   </strong>
                   <button
                     type="button"
@@ -340,17 +479,33 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
                     </button>
                   </div>
                 </div>
-                <label>
-                  Topic
-                  <input
-                    ref={topic}
-                    type="text"
-                    maxLength={TOPIC_LENGTH}
-                    value={row.topic}
-                    onChange={(e) => patch({ topic: e.target.value })}
-                    placeholder="What are we covering?"
-                  />
-                </label>
+                <div className="lu-topic">
+                  <label>
+                    Topic
+                    <input
+                      ref={topic}
+                      data-test="lu-topic"
+                      type="text"
+                      maxLength={TOPIC_LENGTH}
+                      value={row.topic}
+                      onChange={(e) => patch({ topic: e.target.value })}
+                      placeholder="What are we covering?"
+                    />
+                  </label>
+                  <label>
+                    Minutes
+                    <input
+                      type="number"
+                      min={1}
+                      max={LINEUP_MINUTES_LIMIT}
+                      step={1}
+                      placeholder="Optional"
+                      value={row.minutes ?? ''}
+                      onChange={(e) => patch({ minutes: e.target.value === '' ? undefined : Number(e.target.value) })}
+                    />
+                  </label>
+                </div>
+                <p>Minutes estimate when the next segment starts. You advance each segment yourself.</p>
                 <label>
                   Shot
                   <select
@@ -381,6 +536,7 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
                 <label>
                   Private script · Optional
                   <textarea
+                    data-test="lu-script"
                     rows={6}
                     maxLength={LINEUP_SCRIPT_LIMIT}
                     value={row.script || ''}
@@ -439,11 +595,22 @@ export function LineupEditor({ pid, planId, title, close }: Props) {
                 </button>
                 <button
                   type="button"
-                  className="lu-main"
-                  disabled={!!busy || (!rows.length && !dirty)}
+                  className={at ? '' : 'lu-main'}
+                  disabled={!!busy || (!rows.length && !dirty && !at)}
                   onClick={() => void save()}
                 >
-                  Save lineup
+                  {at ? 'Save to Planner' : 'Save lineup'}
+                </button>
+                <button
+                  type="button"
+                  className={at ? 'lu-main' : ''}
+                  disabled={!!busy || !at}
+                  title={
+                    at ? 'Save locally and review before sending anything to YouTube' : 'Choose a date and time first'
+                  }
+                  onClick={() => void save(true)}
+                >
+                  {reviewLabel}
                 </button>
               </>
             ) : (

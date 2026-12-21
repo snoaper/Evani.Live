@@ -14,6 +14,7 @@ const { outputFiles } = await build({
     resolveDir: process.cwd(),
     contents: `
     export * from './src/main/windowsLineup'
+    export { cleanPlan } from './src/shared/liveShow'
     export { bridge } from './src/preload'
     export { WindowsProducer } from './src/main/windowsProducer'
   `,
@@ -29,8 +30,9 @@ const require = createRequire(import.meta.url)
 const digest = (value) => createHash('sha256').update(value).digest('hex')
 const link = 'https://example.test/tips?q=private'
 const playlist = 'Opening\nDemo | ' + link
+const at = Date.parse('2099-12-03T11:00:00Z')
 const segments = [
-  { topic: 'Demo', target: '@link', link, script: 'Only the host can read this.' },
+  { topic: 'Demo', target: '@link', link, script: 'Only the host can read this.', minutes: 25 },
   { topic: 'Opening', target: '@camera', script: 'Private opening' },
   { topic: 'Demo', target: '@screen', script: 'Private screen notes' },
   { topic: 'Wrap-up', target: '@original' },
@@ -40,11 +42,8 @@ function fixture(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'evani-lineup-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const folder = join(dir, 'agendas')
-  const plans = new Map([
-    ['friday', playlist],
-    ['saturday', playlist],
-  ])
-  const state = { offAir: true }
+  const plans = new Map()
+  const state = { offAir: true, fail: false }
   let dispatch
   const mock = {
     electron: {
@@ -68,12 +67,19 @@ function fixture(t) {
   }
   const mod = { exports: {} }
   load(mod, (key) => mock[key] ?? require(key))
-  const { bridge, configureWindowsLineup, WindowsProducer, loadWindowsLineup, saveLiveAgenda } = mod.exports
+  const { bridge, configureWindowsLineup, WindowsProducer, loadWindowsLineup, saveLiveAgenda, cleanPlan } = mod.exports
+  for (const id of ['friday', 'saturday']) plans.set(id, cleanPlan({ id, title: id, at, playlist }))
   const select = (project) => {
     dispatch = configureWindowsLineup(
       dir,
       project,
-      (id) => plans.get(id),
+      {
+        plans: () => [...plans.values()],
+        save: (plan) => {
+          if (state.fail) throw new Error('disk full')
+          plans.set(plan.id, plan)
+        },
+      },
       () => state.offAir,
     )
   }
@@ -81,8 +87,22 @@ function fixture(t) {
   const file = join(folder, digest(JSON.stringify(['project', 'friday'])) + '.json')
   const read = () => bridge.lineup({ op: 'load', planId: 'friday' })
   const save = (revision, rows = segments) => bridge.lineup({ op: 'save', planId: 'friday', revision, segments: rows })
-  const live = () => loadWindowsLineup(dir, 'project', 'friday', plans.get('friday'))
-  return { dir, folder, file, plans, state, select, read, save, live, bridge, WindowsProducer, saveLiveAgenda }
+  const live = () => loadWindowsLineup(dir, 'project', 'friday', plans.get('friday').playlist)
+  return {
+    dir,
+    folder,
+    file,
+    plans,
+    state,
+    select,
+    read,
+    save,
+    live,
+    bridge,
+    WindowsProducer,
+    saveLiveAgenda,
+    loadWindowsLineup,
+  }
 }
 
 test('Off-air editor seeds the selected plan, guards stale writes and isolates other shows and projects', async (t) => {
@@ -106,7 +126,7 @@ test('Off-air editor seeds the selected plan, guards stale writes and isolates o
   assert.deepEqual((await h.read()).segments, seeded.segments)
   assert.equal((await h.save(updated.revision)).ok, false)
   h.select('project')
-  h.plans.set('friday', 'Changed plan')
+  h.plans.get('friday').playlist = 'Changed plan'
   assert.equal((await h.save(updated.revision)).ok, false)
   assert.deepEqual(h.live(), { segments })
   const changed = await h.read()
@@ -203,7 +223,7 @@ test('Off-air lineup reaches the private guided show, survives live reordering a
   })
   assert.deepEqual(h.live().segments, [segments[2], { topic: 'New topic', target: '@keep' }, segments[0]])
   assert.doesNotMatch(fs.readFileSync(h.file, 'utf8'), /current|done|sources/)
-  h.plans.set('friday', 'An unrelated change to the original playlist')
+  h.plans.get('friday').playlist = 'An unrelated change to the original playlist'
   assert.deepEqual((await h.read()).segments, h.live().segments)
   assert.equal(h.live().segments[0].script, segments[2].script)
 })
@@ -218,7 +238,7 @@ test('Legacy agenda files retain their links and reset progress, while corrupt d
   assert.deepEqual((await h.read()).segments, [{ topic: 'Existing', target: '@keep', link }])
   h.saveLiveAgenda(h.dir, 'project', 'friday', playlist, { topics: ['Next'], done: [false], current: 0 })
   assert.deepEqual(h.live(), { segments: [{ topic: 'Next', target: '@keep' }] })
-  h.plans.set('friday', 'Revised list')
+  h.plans.get('friday').playlist = 'Revised list'
   assert.equal(h.live(), undefined)
   assert.deepEqual((await h.read()).segments, [{ topic: 'Revised list', target: '@keep' }])
   fs.writeFileSync(h.file, 'broken private file')
@@ -246,4 +266,129 @@ test('Unplanned streams keep a separate project lineup with full-length scripts 
   assert.equal(h.live(), undefined)
   h.select('another project')
   assert.deepEqual((await h.bridge.lineup({ op: 'load' })).segments, [])
+})
+
+test('A dated first save creates exactly one local plan, then edits by ID and keeps production details private', async (t) => {
+  const h = fixture(t)
+  const { lineup } = h.bridge
+  const draft = await lineup({ op: 'load' })
+  assert.deepEqual(draft.show, { title: '', description: '' })
+  const show = { title: 'Morning show', description: 'First line\nSecond line' }
+  const saved = await lineup({ op: 'save', show, revision: draft.revision, segments })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.planId, undefined)
+  assert.equal(h.plans.size, 2)
+  assert.deepEqual(await lineup({ op: 'load' }), saved)
+  const request = {
+    op: 'save',
+    revision: saved.revision,
+    segments,
+    show: { ...show, at, broadcastId: 'made-up', privacy: 'public', notes: 'Private', yt: {}, confirmed: true },
+  }
+  const planned = await lineup(request)
+  assert.equal(planned.ok, true)
+  assert.match(planned.planId, /^plan-/)
+  assert.deepEqual(planned.show, { ...show, at })
+  assert.equal(planned.planId, planned.plan.id)
+  assert.deepEqual(planned.plan, h.plans.get(planned.planId))
+  assert.equal(planned.plan.broadcastId, null)
+  assert.equal(planned.plan.privacy, null)
+  assert.equal(planned.plan.yt, null)
+  assert.doesNotMatch(JSON.stringify(planned.plan), /made-up|Private|@link|host can read|example.test|minutes/)
+  assert.deepEqual(h.loadWindowsLineup(h.dir, 'project', planned.planId, ''), { segments })
+  assert.deepEqual(await lineup({ op: 'load', planId: planned.planId }), planned)
+  assert.equal((await lineup(request)).ok, false)
+  assert.equal((await lineup({ ...request, revision: (await lineup({ op: 'load' })).revision })).ok, false)
+  assert.equal(h.plans.size, 3)
+  const changed = await lineup({
+    op: 'save',
+    revision: planned.revision,
+    planId: planned.planId,
+    show: { ...show, title: 'Revised', at: at + 60_000 },
+    segments: [...segments].reverse(),
+  })
+  assert.equal(changed.planId, planned.planId)
+  assert.equal(changed.plan.at, at + 60_000)
+  assert.equal(changed.plan.title, 'Revised')
+  assert.deepEqual(changed.segments, [...segments].reverse())
+  assert.equal(h.plans.size, 3)
+  assert.deepEqual(await lineup({ op: 'load', planId: planned.planId }), changed)
+})
+
+test('Linked edits preserve the sent event, local settings, original playlist and curated order', async (t) => {
+  const h = fixture(t)
+  const plan = h.plans.get('friday')
+  Object.assign(plan, {
+    scene: 'intro',
+    thumbnail: 'live/gallery/selected.jpg',
+    scriptId: 'intro',
+    notes: 'Original notes',
+    tags: ['stream'],
+    privacy: 'private',
+    broadcastId: 'event_12345',
+    prevBroadcastId: 'old_1234567',
+    yt: { title: plan.title, description: plan.description, at, privacy: 'private', thumb: null, sentAt: at - 3600000 },
+  })
+  const old = await h.read()
+  plan.description = 'Planner changed while editor was open'
+  const show = { title: 'New private plan', description: 'Changed description', at: at + 900_000 }
+  const request = { op: 'save', planId: plan.id, revision: old.revision, segments, show }
+  assert.equal((await h.bridge.lineup(request)).ok, false)
+  assert.equal(h.live(), undefined)
+  const update = await h.bridge.lineup({ ...request, revision: (await h.read()).revision })
+  assert.deepEqual(update.plan, { ...plan, ...show })
+  assert.deepEqual(update, await h.read())
+  assert.deepEqual(h.live(), { segments })
+  assert.equal(h.plans.size, 2)
+})
+
+test('Invalid date, title, description or segment duration never partly save', async (t) => {
+  const h = fixture(t)
+  const { revision, show } = await h.read()
+  const request = { op: 'save', revision, planId: 'friday', segments, show }
+  for (const bad of [
+    null,
+    {},
+    ...[
+      { at: null },
+      { at: 0 },
+      { at: undefined },
+      { at: 'Friday' },
+      { at: Infinity },
+      { at: at + 0.1 },
+      { title: '' },
+      { title: 'a'.repeat(101) },
+      { title: '<title>' },
+      { description: 'b'.repeat(5001) },
+      { description: 'password: fictional-only' },
+    ].map((change) => ({ ...show, ...change })),
+  ])
+    assert.equal((await h.bridge.lineup({ ...request, show: bad })).ok, false)
+  for (const minutes of [-1, 0, '10', NaN, 721, 1.5, null])
+    assert.equal((await h.bridge.lineup({ ...request, segments: [{ topic: 'Demo', minutes }] })).ok, false)
+  assert.equal(h.live(), undefined)
+  assert.equal((await h.read()).revision, revision)
+  const rows = [1, 720].map((minutes) => ({ topic: 'Demo', minutes, target: '@keep' }))
+  assert.deepEqual((await h.bridge.lineup({ ...request, segments: rows })).segments, rows)
+})
+
+test('Storage failure rolls back the private lineup and a full Planner never drops a plan', async (t) => {
+  const h = fixture(t)
+  const { lineup } = h.bridge
+  const previous = await h.save((await h.read()).revision)
+  const show = { title: 'Another stream', description: '', at }
+  const request = { op: 'save', show, revision: previous.revision, segments: [], planId: 'friday' }
+  h.state.fail = true
+  assert.equal((await lineup(request)).ok, false)
+  assert.deepEqual(await h.read(), previous)
+  const create = () =>
+    lineup({ op: 'load' }).then(({ revision }) => lineup({ ...request, revision, planId: undefined }))
+  assert.equal((await create()).ok, false)
+  assert.equal(fs.readdirSync(h.folder).length, 1)
+  assert.equal(h.plans.size, 2)
+  h.state.fail = false
+  for (let i = 0; i < 198; i++) h.plans.set('plan-' + i, { ...previous.plan, id: 'plan-' + i })
+  assert.equal((await create()).ok, false)
+  assert.equal(h.plans.size, 200)
+  assert.equal((await lineup(request)).ok, true)
 })

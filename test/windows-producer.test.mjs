@@ -98,6 +98,7 @@ await build({
               }} : null
             },
             sample() { return live.producer.sample(live.producer.peer) },
+            studioLineup, showOf, shows, showFile, loadPlan, planYtBusy,
             breaks, studioOf, stripEvent, pushStrip, producerState, producerDisconnected, addChat
           }
         `,
@@ -385,4 +386,57 @@ test('private scripts travel only on lineup changes, privacy recovery and Dynami
   assert.equal(feeds[5].producer.guided.scripts, scripts)
   f.pushStrip()
   assert.equal(feeds.length, 6)
+})
+
+test('Lineup uses the real local Planner store and loads the saved stream without publishing', async () => {
+  const project = { id: 'planner-test', path: dir }
+  const dispatch = f.studioLineup(project, () => true)
+  const { revision } = dispatch({ op: 'load' })
+  const show = { title: 'Desk setup', description: 'Public summary', at: Date.now() }
+  const segments = [{ topic: 'Headsets', target: '@camera', minutes: 12, script: 'Private cue' }]
+  const request = { op: 'save', show, revision, segments }
+  const created = dispatch(request)
+  assert.equal(created.ok, true)
+  assert.equal(dispatch(request).ok, false)
+  const file = f.showFile(project.id)
+  const disk = fs.readFileSync(file, 'utf8')
+  assert.deepEqual(JSON.parse(disk).plans, [created.plan])
+  assert.doesNotMatch(disk, /Private cue|Headsets|@camera/)
+  f.shows.delete(project.id)
+  const read = () => dispatch({ op: 'load', planId: created.planId })
+  assert.deepEqual(read(), created)
+  const edit = {
+    ...request,
+    planId: created.planId,
+    revision: created.revision,
+    show: { ...show, title: 'Revised title' },
+    segments: [],
+  }
+  f.planYtBusy.add(project.id)
+  assert.equal(dispatch(edit).ok, false)
+  f.planYtBusy.delete(project.id)
+  // Block the temporary write. Neither the visible Planner nor the private
+  // script should change if the project file cannot be committed.
+  fs.mkdirSync(file + '.tmp')
+  assert.equal(dispatch(edit).ok, false)
+  assert.deepEqual(read(), created)
+  assert.equal(fs.readFileSync(file, 'utf8'), disk)
+  fs.rmdirSync(file + '.tmp')
+  const updated = dispatch({ ...edit, segments })
+  assert.equal(updated.ok, true)
+  assert.equal(updated.planId, created.planId)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).plans, [updated.plan])
+  const previous = { id: 'old_1234567', title: 'Different event', at: show.at }
+  const earlier = f.showOf(project.id)
+  earlier.extras.planId = 'previous'
+  earlier.extras.useBroadcast = previous
+  // A stale request must never silently pick another show on the same day.
+  assert.equal((await f.loadPlan(project, 'gone')).ok, false)
+  assert.deepEqual(f.showOf(project.id).extras.useBroadcast, previous)
+  assert.equal((await f.loadPlan(project, updated.planId)).ok, true)
+  assert.equal(f.studioOf(project.id).saved.meta.title, 'Revised title')
+  assert.equal(f.showOf(project.id).extras.planId, updated.planId)
+  assert.equal(f.showOf(project.id).extras.useBroadcast, null)
+  assert.deepEqual(read().segments, segments)
+  await wait(60)
 })

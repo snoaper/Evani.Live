@@ -10,6 +10,7 @@ import { drawClosedScene, studioScenes as scenes, type ProgramMode } from './sce
 import { createProgramClock } from './programClock'
 import { CalendarIcon, Schedules } from './Schedules'
 import type { CalendarEvent } from './calendarTypes'
+import { isEvent, type ReturnToCalendar } from './lineupCalendar'
 import { CameraHandles, CameraLayoutPanel } from '../src/renderer/src/components/CameraFrame'
 import type { CameraFrame } from '../src/shared/cameraFrame'
 import { drawCamera, drawVideo, useCaptureHealth } from './captureHealth'
@@ -63,6 +64,13 @@ function Studio() {
   const locked = live || starting
   const [info, setInfo] = useState(read)
   const [calendarOpen, setCalendarOpen] = useState(false)
+  const [calendarFocus, setCalendarFocus] = useState<ReturnToCalendar>()
+  const [calendarVisit, changeCalendarVisit]=useState(0)
+  function showCalendar(result?:ReturnToCalendar) {
+    setCalendarFocus(result)
+    changeCalendarVisit(n=>n+1)
+    setCalendarOpen(true)
+  }
   const [replayOpen, setReplayOpen] = useState(false)
   // Keep the planned format while moving between studio panels.
   const [reviewFormat, setReviewFormat] = useState<Vertical>()
@@ -306,6 +314,20 @@ function Studio() {
   const background = useCameraBackground(sources.camera?.video)
   const banners = useBanners(yt?.channel || '', locked || recording, format === 'center')
   const producer = useProducer({
+    booking:{
+      channelName:yt?.channel,channelId:yt?.channelId||'',accountRevision:yt?.accountRevision,
+      selected:scheduled,studio:info,
+      updateStudio:(title,description)=>setInfo(old=>({...old,title,description})),
+      finish:(result)=>{
+        const {item}=result
+        if(isEvent(item)&&item.id===scheduled?.id){
+          if(!item.canUse || !yt?.accountRevision)detach()
+          else selectEvent({event:item,revision:yt.accountRevision})
+        }
+        setPanel('')
+        showCalendar(result)
+      }
+    },
     program: canvas, portrait: custom ? portraitRef : undefined, setupLocked: locked || recording || !!opening,
     sound:setGuidedSound, channel:yt?.channelId || '', background:background.video,
     shareWindow: async () => { if (mac.sound) audio(); return mac.add() },
@@ -793,7 +815,7 @@ function Studio() {
   }
   function navigate(to: Destination) {
     if (scheduled && to === 'details' && !locked) {
-      setCalendarOpen(true)
+      showCalendar()
       setPanel('')
       return
     }
@@ -1090,7 +1112,7 @@ function Studio() {
                   onClick={() => {
                     player.stop()
                     setPanel('')
-                    setCalendarOpen(true)
+                    showCalendar()
                   }}
                 >
                   <CalendarIcon /> Schedules
@@ -1154,6 +1176,10 @@ function Studio() {
               !locked &&
               !recording && (
                 <Schedules
+                  key={calendarVisit}
+                  channelId={yt?.channelId}
+                  focus={calendarFocus}
+                  openLineup={producer.openLineup}
                   revision={yt?.calendarRevision}
                   accountRevision={yt?.accountRevision}
                   channel={yt?.channel}

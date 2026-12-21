@@ -2,9 +2,33 @@ import { cleanAgenda, TOPIC_LENGTH, TOPIC_LIMIT, type ProducerAgenda } from '../
 import { agendaLink } from '../src/shared/agendaLinks'
 import { unsafeScript } from '../src/shared/speakingProfile'
 import { drawVideo } from './captureHealth'
+import { timeKey } from './calendarDates'
 
-export type Segment = { target: string; script: string }
+export type Segment = { target: string; script: string; minutes?: number }
 export type Row = Segment & { topic: string; link: string }
+
+function validMinutes(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 720
+}
+
+// Add real elapsed minutes across clock changes. Compare local calendar dates
+// separately so a 23-hour or 25-hour day still counts as a single rollover.
+export function segmentTimes(rows: Segment[], start = ''): { labels: string[]; total: number } {
+  const first = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(start) ? Date.parse(start) : NaN
+  const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
+  const origin = day(new Date(first))
+  const labels: string[] = []
+  let total: number | undefined = 0
+  for (const { minutes } of rows) {
+    if (total !== undefined && Number.isFinite(first)) {
+      const time = new Date(first + total * 60_000)
+      const days = day(time) - origin
+      labels.push(timeKey(time) + (days > 0 ? ' +' + days + 'd' : ''))
+    } else labels.push('')
+    total = total !== undefined && validMinutes(minutes) ? total + minutes : undefined
+  }
+  return { labels, total: total ?? 0 }
+}
 
 export function reorder<T>(rows: T[], from: number, to: number) {
   if (from === to || !rows[from] || !rows[to]) return rows
@@ -18,6 +42,8 @@ export function lineupProblem(row: Row): string {
     return 'Enter a topic without a vertical bar or private keys.'
   if ((row.link.trim() || row.target === 'link') && (!agendaLink(row.link) || unsafeScript(row.link)))
     return 'Enter a valid HTTPS link without credentials.'
+  if (row.minutes !== undefined && !validMinutes(row.minutes))
+    return 'Enter 1 to 720 whole minutes or leave the duration blank.'
   if (row.script.length > 12000 || unsafeScript(row.script))
     return 'Check the script length and remove any private keys.'
   return ''
@@ -34,9 +60,10 @@ export function compileLineup(rows: Row[]) {
       topics: rows.map((r) => r.topic),
       links: rows.map((r) => r.link.trim()),
     }),
-    segments: rows.map(({ script, target }) => ({
+    segments: rows.map(({ script, target, minutes }) => ({
       script: script.trim(),
       target,
+      ...(minutes !== undefined && { minutes }),
     })),
   }
 }
@@ -72,16 +99,17 @@ export function readSegments(raw: string | null, agenda: ProducerAgenda): Segmen
         : agenda.links?.[i]
           ? 'link'
           : 'studio'
-    return { script, target }
+    return { script, target, ...(validMinutes(row?.minutes) && { minutes: row.minutes }) }
   })
 }
 
 export function storeSegments(agenda: ProducerAgenda, rows: Segment[]) {
   return JSON.stringify({
     order: [agenda.topics, agenda.links],
-    segments: rows.map(({ script, target }) => ({
+    segments: rows.map(({ script, target, minutes }) => ({
       script,
       target: ['camera', 'link', 'studio'].includes(target) ? target : 'choose',
+      ...(validMinutes(minutes) && { minutes }),
     })),
   })
 }
