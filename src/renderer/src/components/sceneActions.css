@@ -12,11 +12,24 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.ls-scene-actions input {
+.ls-scene-actions :is(input, select) {
   display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   box-sizing: border-box;
   margin-top: 4px;
+}
+.ls-scene-actions form:has(select) {
+  width: 100%;
+}
+.ls-scene-actions select {
+  padding: 8px;
+  border: 1px solid #444d58;
+  border-radius: 6px;
+  font: inherit;
+  background: #19212a;
+  color: #f4f6fb;
 }
 .ev-sheet .ls-scene-actions {
   margin-top: 10px;

@@ -11,7 +11,11 @@ const { STRIP_PAGE_HTML: html, deckOf, deckPressOf, stripFeedOf, stripActionOf }
 
 const camera = { id: 'webcam:61', name: 'Face', mode: 'blur' }
 const second = { id: 'webcam:62', name: 'Desk', mode: 'replace', template: '<Office>' }
-const scenes = [{ id: 'main', name: 'Intro <1>' }, { id: 'two-cameras', name: 'Two cameras' }]
+const scenes = [{ id: 'main', name: 'Intro <1>' }, { id: 'two-cameras', name: 'Two cameras' }, { id: 'solo', name: 'Face <only>' }]
+function sceneState(paired, revision = 1) {
+  const targets = scenes.map(row => ({ ...row, canRemove: !paired || row.id !== 'two-cameras' }))
+  return { ...scenes[Number(paired)], paired, canAdd: !paired, canRename: true, canRemove: !paired, revision, targets }
+}
 function deck(sceneId) {
   return deckOf({
     scenes, sceneId, presets: ['cameraCorner'], preset: 'cameraCorner', micOn: true, micKey: null,
@@ -65,7 +69,7 @@ function panel() {
     requestAnimationFrame() {}, cancelAnimationFrame() {}
   })
   const draw = (paired = false, change = {}, live = true) => {
-    const scene = { ...scenes[Number(paired)], paired, canAdd: !paired, canRename: true, canRemove: !paired }
+    const scene = sceneState(paired)
     window.__draw(stripFeedOf({
       live, deck: deck(scene.id), chat: [], names: [], chatOpen: true,
       tools: {
@@ -78,7 +82,11 @@ function panel() {
   draw()
   ids.scTab.click()
   const actions = () => window.__sent.map(stripActionOf)
-  return { ids, document, draw, actions }
+  const choose = (id, revision = 1) => {
+    ids.scTarget.value = revision + ':' + id
+    ids.scTarget.events.change()
+  }
+  return { ids, document, draw, actions, choose }
 }
 
 test('The Dynamic deck highlights the active layout and rejects camera or layout changes during a pair', () => {
@@ -92,7 +100,7 @@ test('The Dynamic deck highlights the active layout and rejects camera or layout
 })
 
 test('Scene edits preserve focus on updates, stay tied to one scene and require confirmation for deletion', () => {
-  const { ids, document, draw, actions } = panel()
+  const { ids, document, draw, actions, choose } = panel()
   ids.scRename.click()
   assert.equal(ids.scName.value, 'Intro <1>')
   ids.scName.value = 'Opening shot'
@@ -105,24 +113,82 @@ test('Scene edits preserve focus on updates, stay tied to one scene and require 
   ids.scName.value = 'Copy'
   submit()
   ids.scRemove.click()
+  assert.equal(ids.scDelete.disabled, true)
+  choose('main')
   ids.scKeep.click()
   ids.scDelete.click()
-  ids.scRemove.click()
+  choose('main')
   draw(true)
   ids.scDelete.click()
   assert.equal(actions().length, 2)
   assert.equal(ids.scAdd.disabled, true)
-  assert.equal(ids.scRemove.disabled, true)
+  assert.equal(ids.scRemove.disabled, false)
   assert.equal(ids.camSw.disabled, true)
   draw()
   ids.scRemove.click()
+  choose('main')
   assert.match(ids.scQuestion.textContent, /Intro <1>/)
+  assert.match(ids.scQuestion.textContent, /on air.+switch the live stream/)
+  assert.equal(ids.scConfirm.classList.contains('active'), true)
   ids.scDelete.click()
   assert.deepEqual(actions(), [
     { type: 'scene', op: 'rename', id: 'main', name: 'Opening shot' },
     { type: 'scene', op: 'add', id: 'main', name: 'Copy' },
-    { type: 'scene', op: 'remove', id: 'main', confirmed: true },
+    { type: 'scene', op: 'remove', id: 'main', confirmed: true, revision: 1 },
   ])
+})
+
+test('Cleanup selects inactive scenes without switching and clears each choice after confirmation', () => {
+  const { ids, draw, actions, choose } = panel()
+  assert.match(html, /id="scRemove"[^>]*>Delete scenes</)
+  ids.scRemove.click()
+  assert.equal(ids.scTarget.value, '')
+  assert.deepEqual(ids.scTarget.children.slice(1).map(x => x.textContent),
+    ['1 · Intro <1> · On air', '2 · Two cameras', '3 · Face <only>'])
+  choose('two-cameras')
+  draw()
+  assert.match(ids.scQuestion.textContent, /Two cameras.+live picture will stay the same/)
+  assert.equal(ids.scConfirm.classList.contains('active'), false)
+  assert.deepEqual(actions(), [])
+  ids.scDelete.click()
+  ids.scDelete.click()
+  assert.equal(ids.scTarget.value, '')
+  const scene = sceneState(false, 2)
+  scene.targets.splice(1, 1)
+  draw(false, { scene })
+  assert.equal(ids.scCleanup.classList.contains('hide'), false)
+  choose('solo', 2)
+  assert.match(ids.scQuestion.textContent, /Face <only>/)
+  ids.scDelete.click()
+  ids.scDone.click()
+  assert.equal(ids.scCleanup.classList.contains('hide'), true)
+  assert.deepEqual(actions(), [
+    { type: 'scene', op: 'remove', id: 'two-cameras', confirmed: true, revision: 1 },
+    { type: 'scene', op: 'remove', id: 'solo', confirmed: true, revision: 2 },
+  ])
+})
+
+test('Cleanup never applies a stale choice to a new revision, a live pair or a break', () => {
+  const { ids, draw, actions, choose } = panel()
+  ids.scRemove.click()
+  choose('solo')
+  draw(false, { scene: sceneState(false, 2) })
+  assert.equal(ids.scTarget.value, '')
+  ids.scDelete.click()
+  choose('solo', 1)
+  ids.scDelete.click()
+  choose('missing', 2)
+  ids.scDelete.click()
+  draw(true, { scene: sceneState(true, 3) })
+  assert.equal(ids.scTarget.children[2].disabled, true)
+  choose('two-cameras', 3)
+  ids.scDelete.click()
+  choose('solo', 3)
+  assert.equal(ids.scDelete.disabled, false)
+  draw(true, { scene: { ...sceneState(true, 4), targets: [] } })
+  assert.equal(ids.scRemove.disabled, true)
+  ids.scDelete.click()
+  assert.deepEqual(actions(), [])
 })
 
 test('Background changes use exact camera and template names, preserve focused choices and ignore stale controls', () => {
@@ -169,4 +235,10 @@ test('Dynamic action parser drops extra data and rejects invalid identities, tem
   for (const patch of [{ op: 'rename' }, { op: 'add', name: '  ' }, { op: 'pick', name: 'Next' },
     { op: 'remove' }, { op: 'remove', confirmed: 'yes' }, { op: 'remove', id: 'two-cameras', confirmed: true }])
     assert.equal(stripActionOf({ type: 'scene', id: 'main', ...patch }), null)
+  const remove = { type: 'scene', op: 'remove', id: 'two-cameras', confirmed: true, revision: 7 }
+  assert.deepEqual(stripActionOf(remove), remove)
+  for (const revision of [undefined, '7', 0, -1, 2.5, NaN, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(stripActionOf({ ...remove, revision }), null)
+  assert.equal(stripActionOf({ ...remove, confirmed: false }), null)
+  assert.equal(stripActionOf({ ...remove, id: 'screen:1' }), null)
 })

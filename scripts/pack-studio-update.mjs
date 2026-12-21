@@ -162,6 +162,8 @@ async function bundle() {
     ['studio.js', 'Preview 9:16 off air'],
     ['studio.js', 'Current scene'],
     ['studio.js', 'Manage selected scene'],
+    ['studio.js', 'Delete scenes'],
+    ['desktop.cjs', 'Delete scenes'],
     ['studio.js', 'YouTube Studio link, watch link or video ID'],
     ['desktop.cjs', 'studio:planVoice'],
     ['preload.cjs', 'studio:planVoice'],

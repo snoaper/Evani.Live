@@ -189,3 +189,100 @@ test('Leaving while a camera is being reopened releases the late feed and discar
   assert.deepEqual(changes, [])
   assert.equal(late.track.readyState, 'ended')
 })
+
+test('Delete scenes removes one saved entry at a time without cutting away from the active camera', async () => {
+  const { options, render, editor, changes, requests, storage } = studio()
+  const original = render().list
+  editor('Add scene').onSave('Before the show', 'current')
+  const inactive = render().selected
+  const host = camera('Host')
+  options.setup.kind = 'cameraOnly'
+  options.camera = host
+  editor('Add scene').onSave('Presenter', 'current')
+  const active = render().selected
+
+  const cleanup = editor('Delete scenes')
+  assert.equal(cleanup.selected, active)
+  assert.deepEqual(
+    cleanup.entries.map((s) => s.id),
+    [inactive, active],
+  )
+  cleanup.onDelete(inactive)
+  assert.equal(options.panel, 'deleteScenes')
+  assert.equal(render().selected, active)
+  assert.equal(render().editor.props.selected, active)
+  assert.deepEqual(
+    render().editor.props.entries.map((s) => s.id),
+    [active],
+  )
+  assert.deepEqual(studio(storage).render().list, render().list)
+
+  render().editor.props.onDelete(active)
+  assert.equal(options.panel, 'deleteScenes')
+  assert.equal(render().selected, 'cameraOnly')
+  assert.notEqual(render().editor.props.selected, active)
+  assert.deepEqual(render().editor.props.entries, [])
+  assert.deepEqual(render().list, original)
+  assert.deepEqual(studio(storage).render().list, original)
+  render().editor.props.onClose()
+  assert.equal(options.panel, '')
+  await flush()
+  assert.equal(options.camera, host)
+  assert.equal(host.track.readyState, 'live')
+  assert.deepEqual(requests, [])
+  assert.deepEqual(changes, [])
+})
+
+test('All built-ins can be hidden and restored across restarts without changing capture or saved IDs', async () => {
+  const first = studio()
+  const builtins = first.render().list
+  const ids = builtins.map((s) => s.id)
+  assert.deepEqual(first.editor('Delete scenes').hidden, [])
+  for (const id of ids) {
+    const before = first.render().list
+    first.render().editor.props.onToggle(id)
+    assert.equal(first.options.panel, 'deleteScenes')
+    assert.deepEqual(
+      first.render().list,
+      before.filter((s) => s.id !== id),
+    )
+  }
+  assert.deepEqual(first.render().list, [])
+  first.render().editor.props.onClose()
+  assert.deepEqual(first.render().list, [])
+
+  const next = studio(first.storage)
+  assert.deepEqual(next.render().list, [])
+  assert.equal(next.render().hiddenName, builtins.find((s) => s.id === next.options.setup.kind).name)
+  assert.deepEqual(new Set(next.editor('Delete scenes').hidden), new Set(ids))
+  next.render().editor.props.onClose()
+  assert.equal(next.editor('Edit scenes').selected, next.options.setup.kind)
+  next.render().editor.props.onClose()
+  next.editor('Add scene').onSave('Host screen', 'current')
+  const saved = next.render().selected
+  assert.equal(next.render().hiddenName, undefined)
+  const edit = next.editor('Edit scenes')
+  assert.equal(edit.selected, saved)
+  edit.onSave('Demo', saved, saved)
+  assert.deepEqual(
+    next.render().list.map((s) => [s.id, s.name]),
+    [[saved, 'Demo']],
+  )
+
+  const cleanup = next.editor('Delete scenes')
+  assert.equal(cleanup.selected, saved)
+  for (const id of [...ids].reverse()) {
+    next.render().editor.props.onToggle(id)
+    assert.equal(next.render().selected, saved)
+    assert.equal(next.render().editor.props.hidden.includes(id), false)
+  }
+  const restored = studio(first.storage)
+  assert.deepEqual(restored.render().list, [...builtins, ...next.render().editor.props.entries])
+  assert.equal(restored.render().hiddenName, undefined)
+  assert.deepEqual(restored.editor('Delete scenes').hidden, [])
+  await flush()
+  for (const session of [first, next, restored]) {
+    assert.deepEqual(session.requests, [])
+    assert.deepEqual(session.changes, [])
+  }
+})

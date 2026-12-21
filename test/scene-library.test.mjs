@@ -72,6 +72,24 @@ test('Add, rename, update framing and delete survive reloads without changing dr
   assert.equal(f.values.get('evani-draft-v1'), 'my draft')
 })
 
+test('Hidden shortcuts can only be built-ins, survive reload and never touch the scene library', () => {
+  const f = fixture()
+  const saved = f.saveScene([], 'Demo', scene)
+  const hidden = f.toggleBuiltIn([], 'break')
+  assert.deepEqual(f.reload().readHiddenScenes(), ['break'])
+  assert.throws(() => f.toggleBuiltIn([], 'break'), /changed/)
+  assert.throws(() => f.toggleBuiltIn(hidden, saved[0].id), /built-in/)
+  f.values.set('evani-hidden-scenes-v1', JSON.stringify(['break', 'break', saved[0].id, null]))
+  assert.deepEqual(f.readHiddenScenes(), ['break'])
+  assert.deepEqual(f.toggleBuiltIn(hidden, 'break'), [])
+  assert.deepEqual(f.reload().readScenes(), saved)
+  f.storage.setItem = () => {
+    throw Error('full')
+  }
+  assert.throws(() => f.toggleBuiltIn([], 'break'), /storage/)
+  assert.deepEqual(f.readHiddenScenes(), [])
+})
+
 test('Only layout geometry, an explicit source category, ID and name persist', () => {
   const f = fixture()
   const input = structuredClone(scene)

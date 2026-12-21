@@ -323,14 +323,14 @@ export function StudioHome(p: Props) {
             <div className="ev-settings" hidden={tab !== 'Settings'}>
               {p.sceneTools && (
                 <div className="ev-scene-row">
-                  <button type="button" onClick={() => setSheet('Scenes')} title="Switch, add or edit scenes">
+                  <button type="button" onClick={() => setSheet('Scenes')} title="Switch, add, edit or delete scenes">
                     <Icon name="scenes" /> Scenes
                   </button>
                   <select
                     aria-label="Current scene"
                     title={currentScene}
                     value={p.local?.overrideName || !currentScene ? '' : p.scene}
-                    disabled={sceneBusy}
+                    disabled={sceneBusy || !p.scenes.length}
                     onChange={(e) => p.pick(e.currentTarget.value)}
                   >
                     {(p.local?.overrideName || !currentScene) && <option value="" disabled>{currentScene || 'Custom layout'}</option>}

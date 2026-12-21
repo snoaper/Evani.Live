@@ -46,6 +46,7 @@ function view(paired = true) {
     sourceId: 'screen:1',
     scene: {
       cameras: [...cameras],
+      sceneRevision: 7,
       sceneId: paired ? pair.id : 'screen-only',
       scenes: paired ? [...STANDARD_SCENES, pair] : STANDARD_SCENES,
       layout: paired ? pairLayout(first, second) : DEFAULT_LAYOUT,
@@ -98,7 +99,8 @@ function controls(snapshot) {
     const selection = all.splice(0)
     visit(form)
     return {
-      ...props, html: renderToStaticMarkup(picker),
+      ...props, html: renderToStaticMarkup(picker), actions: renderToStaticMarkup(form),
+      target: all.find(el => el.type === 'select')?.props,
       select: selection.find(el => el.type === 'select')?.props,
       submit: selection.find(el => el.type === 'button')?.props,
       action: label => all.find(el => el.type === 'button' && el.props.children === label)?.props,
@@ -155,13 +157,48 @@ test('Windows Scenes menu uses saved names, edits the current setup, and confirm
   render().input.onChange({ currentTarget: { value: 'Model Wars' } })
   render().commit()
   assert.deepEqual(calls.splice(0), [['p', { op: 'rename', id: 'screen-only', name: 'Model Wars' }]])
-  render().action('Delete').onClick()
+  render().action('Delete scenes').onClick()
+  assert.equal(render().action('Delete').disabled, true)
+  render().target.onChange({ currentTarget: { value: 'screen-only' } })
+  assert.match(render().actions, /Delete “Games”\? This will switch the preview/)
   assert.deepEqual(calls, [])
   render().commit()
-  assert.deepEqual(calls, [['p', { op: 'remove', id: 'screen-only' }]])
-  const pair = controls({ ...view(), phase: 'live' }).render()
-  assert.equal(pair.action('Add scene').disabled, true)
-  assert.equal(pair.action('Delete').disabled, true)
+  assert.deepEqual(calls, [['p', { op: 'remove', id: 'screen-only', confirmed: true, revision: 7 }]])
+  const pair = controls({ ...view(), phase: 'live' })
+  assert.equal(pair.render().action('Add scene').disabled, true)
+  pair.render().action('Delete scenes').onClick()
+  assert.match(pair.render().actions, /<option value="two-cameras" disabled=""/)
+  pair.render().target.onChange({ currentTarget: { value: 'two-cameras' } })
+  pair.render().commit()
+  assert.deepEqual(pair.calls, [])
+})
+
+test('Windows cleanup deletes inactive and unavailable scenes without picking them and discards stale choices', () => {
+  const snapshot = { ...view(), phase: 'live' }
+  snapshot.scene.sceneId = 'screen-only'
+  snapshot.scene.layout = DEFAULT_LAYOUT
+  snapshot.scene.cameras = []
+  const { calls, render } = controls(snapshot)
+  render().action('Delete scenes').onClick()
+  const choose = value => render().target.onChange({ currentTarget: { value } })
+  choose('screen-only')
+  assert.match(render().actions, /switch the scene on air/)
+  choose('two-cameras')
+  assert.match(render().actions, /Delete “Two cameras”\? The current scene will stay/)
+  assert.deepEqual(calls, [])
+  snapshot.scene.sceneRevision++
+  assert.equal(render().target.value, '')
+  render().commit()
+  assert.deepEqual(calls, [])
+  choose('two-cameras')
+  render().commit()
+  assert.deepEqual(calls.splice(0), [['p', { op: 'remove', id: 'two-cameras', confirmed: true, revision: 8 }]])
+  snapshot.scene.scenes = STANDARD_SCENES
+  snapshot.scene.sceneRevision++
+  assert.equal(render().target.value, '')
+  choose('camera-only')
+  render().commit()
+  assert.deepEqual(calls, [['p', { op: 'remove', id: 'camera-only', confirmed: true, revision: 9 }]])
 })
 
 test('Paired stage never mounts a desktop, even for an incomplete saved pair', () => {
@@ -229,6 +266,7 @@ test('Paired layout keeps camera backgrounds and scene management, with no scree
   const html = renderToStaticMarkup(React.createElement(Layout, { view: view(), mode: 'full', busy: {} }))
   assert.match(html, /Change second camera/)
   assert.match(html, /live-scene-delete/)
+  assert.match(html, /Delete scenes/)
   assert.match(html, /Camera background/)
   assert.doesNotMatch(html, /live-arrange|live-stage-screen|live-tilt|private-desktop/)
 })

@@ -343,11 +343,17 @@ export function orderedScenes<T extends Pick<LiveScene, 'id'>>(scenes: readonly 
 export function sceneToolsFor(scenes: readonly Pick<LiveScene, 'id' | 'name'>[], id: string, live: boolean) {
   const current = scenes.find(row => row.id === id)
   const paired = id === PAIR_SCENE_ID
+  const solo = scenes.filter(row => row.id !== PAIR_SCENE_ID).length
+  const targets = orderedScenes(scenes).map(row => ({
+    id: row.id,
+    name: row.name,
+    canRemove: row.id === PAIR_SCENE_ID ? solo > 0 && !(live && paired) : solo > 1
+  }))
   return {
-    id, name: current?.name ?? '', paired,
+    id, name: current?.name ?? '', paired, targets,
     canAdd: !!current && !paired && scenes.length < SCENES_MAX,
     canRename: !!current,
-    canRemove: !!current && !(paired && live) && scenes.some(row => row.id !== id && row.id !== PAIR_SCENE_ID)
+    canRemove: targets.some(row => row.id === id && row.canRemove)
   }
 }
 

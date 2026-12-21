@@ -40,6 +40,113 @@ function LayoutIcon({ kind }: { kind: string }) {
   )
 }
 
+type CleanupProps = Pick<Props, 'entries' | 'selected' | 'onClose' | 'onDelete'> & {
+  hidden: string[]
+  onToggle: (id: string) => void
+}
+
+export function DeleteScenes({ entries, selected, hidden, onClose, onDelete, onToggle }: CleanupProps) {
+  const [pending, setPending] = useState('')
+  const [error, setError] = useState('')
+  const target = entries.find((s) => s.id === pending)
+
+  function change(action: () => void) {
+    try {
+      action()
+      setPending('')
+      setError('')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not change the scene list.')
+    }
+  }
+
+  return (
+    <aside className="ev-checkout ev-layout ev-scene-editor ev-scenes-list" aria-label="Delete scenes">
+      <header>
+        <h2>Delete scenes</h2>
+        <button aria-label="Close scene manager" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      <div className="ev-scenes-scroll">
+        <h3>
+          Saved scenes <span>{entries.length}</span>
+        </h3>
+        {!entries.length && <p>No saved scenes on this Mac.</p>}
+        {entries.map((scene) => (
+          <div className="ev-scene-item" key={scene.id}>
+            {target === scene ? (
+              <div className="ev-scene-confirm">
+                <strong>Delete “{scene.name}”?</strong>
+                <p>This removes the saved layout. The picture stays as it is.</p>
+                <div className="ev-scene-actions">
+                  <button
+                    autoFocus
+                    className="ev-record-local"
+                    onClick={() => {
+                      setPending('')
+                      setError('')
+                    }}
+                  >
+                    Keep scene
+                  </button>
+                  <button className="ev-record-local ev-scene-delete" onClick={() => change(() => onDelete(scene.id))}>
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <LayoutIcon kind={scene.kind} />
+                <div>
+                  <strong>{scene.name}</strong>
+                  {scene.id === selected && <small>Current scene</small>}
+                </div>
+                <button
+                  className="ev-record-local ev-scene-delete"
+                  aria-label={'Delete ' + scene.name}
+                  onClick={() => {
+                    setPending(scene.id)
+                    setError('')
+                  }}
+                >
+                  Delete
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+        <h3>Built-in scenes</h3>
+        <p>Hide shortcuts you don’t use. Show them again here anytime.</p>
+        {studioScenes.map((scene) => {
+          const hide = !hidden.includes(scene.id)
+          const action = hide ? 'Hide' : 'Show'
+          return (
+            <div className="ev-scene-item" key={scene.id} data-hidden={!hide}>
+              <LayoutIcon kind={scene.id} />
+              <div>
+                <strong>{scene.name}</strong>
+                {scene.id === selected && <small>Current scene</small>}
+              </div>
+              <button
+                className="ev-record-local"
+                aria-label={action + ' ' + scene.name}
+                onClick={() => change(() => onToggle(scene.id))}
+              >
+                {action}
+              </button>
+            </div>
+          )
+        })}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <button className="ev-yt-connect" onClick={onClose}>
+        Done
+      </button>
+    </aside>
+  )
+}
+
 export function SceneEditor({ initial, entries, current, currentKind, selected, onClose, onSave, onDelete }: Props) {
   const adding = initial === 'add'
   const choices = [...entries, ...studioScenes]

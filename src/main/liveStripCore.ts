@@ -306,7 +306,11 @@ export interface StripBanner {
 }
 
 export interface StripTools {
-  scene?: { id: string; name: string; canAdd: boolean; canRename: boolean; canRemove: boolean; paired: boolean }
+  scene?: {
+    id: string; name: string; canAdd: boolean; canRename: boolean; canRemove: boolean; paired: boolean
+    revision: number
+    targets: { id: string; name: string; canRemove: boolean }[]
+  }
   // Only names and current choices cross the bridge. Images, video files
   // and camera settings remain in the main process.
   backgrounds?: { id: string; name: string; mode: 'off' | 'blur' | 'replace'; template?: string }[]
@@ -393,7 +397,7 @@ export type StripAction =
   | { type: 'readerRewrite'; token: number; script: string }
   | { type: 'deck'; id: string }
   | { type: 'scene'; op: 'add' | 'rename'; id: string; name: string }
-  | { type: 'scene'; op: 'remove'; id: string; confirmed: true }
+  | { type: 'scene'; op: 'remove'; id: string; confirmed: true; revision: number }
   | { type: 'background'; sceneId: string; id: string; mode: 'off' | 'blur' }
   | { type: 'background'; sceneId: string; id: string; mode: 'template'; name: string }
   | { type: 'switch'; what: 'camera' | StripSoundId; on: boolean }
@@ -440,8 +444,9 @@ export function stripActionOf(raw: unknown): StripAction | null {
     case 'deck':
       return typeof r.id === 'string' && r.id.length <= 500 ? { type: 'deck', id: r.id } : null
     case 'scene': {
-      if (!sceneId(r.id) || (r.id === PAIR_SCENE_ID && r.op !== 'rename')) return null
-      if (r.op === 'remove') return r.confirmed === true ? { type: 'scene', op: 'remove', id: r.id, confirmed: true } : null
+      if (!sceneId(r.id) || (r.id === PAIR_SCENE_ID && r.op === 'add')) return null
+      if (r.op === 'remove') return r.confirmed === true && typeof r.revision === 'number' && Number.isSafeInteger(r.revision) && r.revision > 0
+        ? { type: 'scene', op: 'remove', id: r.id, confirmed: true, revision: r.revision } : null
       if ((r.op !== 'add' && r.op !== 'rename') || typeof r.name !== 'string' || r.name.length > SCENE_NAME_MAX || unsafeScript(r.name)) return null
       const name = cleanSceneName(r.name)
       return name ? { type: 'scene', op: r.op, id: r.id, name } : null
@@ -584,9 +589,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #p-scenes .danger{color:#ffb6ad}
 #scCurrent,#scQuestion{overflow-wrap:anywhere;color:var(--text);font-size:14px}
 #scCurrent{flex:1 1 124px}
-#scForm,#scConfirm{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
+#scForm,#scConfirm,#scChoose{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
 #scForm input{flex:1 1 140px}
+#scTarget{flex:1 1 160px}
 #scQuestion{flex:1 1 180px}
+#scConfirm.active{border:1px solid var(--orange);padding:7px;border-radius:8px}
+#scConfirm.active #scQuestion{color:#ffd2b0;font-weight:600}
 #scBackgrounds{border-top:1px solid var(--line);margin-top:5px;padding-top:8px}
 #scCameras{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:7px}
 #scCameras label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;overflow-wrap:anywhere;font-weight:600;font-size:13px}
@@ -826,17 +834,23 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <strong id="scCurrent"></strong>
 <button type="button" id="scAdd">Add scene</button>
 <button type="button" id="scRename">Rename</button>
-<button type="button" id="scRemove" class="danger">Delete</button>
+<button type="button" id="scRemove" class="danger" aria-controls="scCleanup" aria-expanded="false">Delete scenes</button>
 </div>
 <form class="hide" id="scForm">
 <input type="text" id="scName" maxlength="${SCENE_NAME_MAX}" aria-label="Scene name" placeholder="Scene name" autocomplete="off" required>
 <button type="submit" class="primary" id="scSave">Save</button>
 <button type="button" id="scCancel">Cancel</button>
 </form>
+<div class="hide" id="scCleanup">
+<div id="scChoose">
+<select id="scTarget" aria-label="Scene to delete" aria-describedby="scHelp"></select>
+<button type="button" id="scDone">Done</button>
+</div>
 <div class="hide" id="scConfirm" role="group" aria-labelledby="scQuestion">
-<span id="scQuestion"></span>
+<span id="scQuestion" role="status"></span>
 <button type="button" class="danger" id="scDelete">Delete scene</button>
 <button type="button" id="scKeep">Cancel</button>
+</div>
 </div>
 <div class="small" id="scHelp"></div>
 <div id="scBackgrounds">
@@ -1780,10 +1794,47 @@ slider($('duckAmt'), function(v){ $('duckPc').textContent = v + ' dB'; send({typ
 
 // Keep the editor mounted while chat, meters and previews update. A different
 // scene invalidates the draft and any pending confirmation for the old one.
-var sceneEdit = '', sceneKey = '', backgroundKey = '';
+var sceneEdit = '', sceneKey = '', backgroundKey = '', targetKey = '', deleteTarget = null;
 function currentScene(){ return last && last.live && last.tools && last.tools.scene }
+function removable(s, row){
+  return row.canRemove === true && (row.id !== s.id || (s.canRemove && !s.paired));
+}
 function sceneAllowed(s, op){
-  return s && (op === 'add' ? s.canAdd && !s.paired : op === 'rename' ? s.canRename : op === 'remove' && s.canRemove && !s.paired);
+  if(!s) return false;
+  if(op === 'add') return s.canAdd && !s.paired;
+  if(op === 'rename') return s.canRename;
+  return op === 'remove' && Number.isSafeInteger(s.revision) && s.revision > 0 &&
+    Array.isArray(s.targets) && s.targets.some(function(row){ return removable(s, row) });
+}
+function sceneHelp(s){
+  $('scHelp').textContent = sceneEdit === 'remove' ? 'Choosing a scene here keeps the current picture on air.' :
+    s && s.paired ? 'Choose another scene on the deck to change cameras or layout.' : 'Use the deck above to switch scenes or layouts. Add scene copies this setup.';
+}
+function clearTarget(){
+  deleteTarget = null;
+  $('scTarget').value = '';
+  $('scQuestion').textContent = '';
+  $('scConfirm').classList.toggle('hide', true);
+  $('scDelete').disabled = true;
+  boxesSoon();
+}
+// This list is independent of the program deck. Each choice belongs to
+// one server revision, even if a later scene reuses the same ID and name.
+function drawTargets(s){
+  var key = s ? JSON.stringify([s.id, s.paired, s.canRemove, s.revision, s.targets]) : '';
+  if(targetKey === key) return;
+  targetKey = key;
+  var select = $('scTarget');
+  select.textContent = '';
+  var prompt = el('option', '', 'Choose a scene to delete');
+  prompt.value = ''; prompt.disabled = true; select.appendChild(prompt);
+  if(s && s.targets) s.targets.forEach(function(row,i){
+    var option = el('option','', (i+1) + ' · ' + row.name + (row.id === s.id ? ' · On air' : ''));
+    option.value = s.revision + ':' + row.id;
+    option.disabled = !removable(s, row);
+    select.appendChild(option);
+  });
+  clearTarget();
 }
 function editScene(op){
   var s = currentScene();
@@ -1791,10 +1842,12 @@ function editScene(op){
   sceneEdit = op;
   var naming = op === 'add' || op === 'rename', input = $('scName');
   $('scForm').classList.toggle('hide', !naming);
-  $('scConfirm').classList.toggle('hide', op !== 'remove');
+  $('scCleanup').classList.toggle('hide', op !== 'remove');
+  $('scRemove').setAttribute('aria-expanded', String(op === 'remove'));
   input.value = op === 'rename' ? s.name : '';
   $('scSave').textContent = op === 'add' ? 'Create and use' : 'Save name';
-  $('scQuestion').textContent = op === 'remove' ? 'Delete “' + s.name + '” and switch scenes?' : '';
+  clearTarget();
+  sceneHelp(s);
   if(naming){ input.focus(); input.select() }
   boxesSoon();
 }
@@ -1802,7 +1855,22 @@ $('scAdd').addEventListener('click', function(){ editScene('add') });
 $('scRename').addEventListener('click', function(){ editScene('rename') });
 $('scRemove').addEventListener('click', function(){ editScene('remove') });
 $('scCancel').addEventListener('click', function(){ editScene('') });
-$('scKeep').addEventListener('click', function(){ editScene('') });
+$('scKeep').addEventListener('click', clearTarget);
+$('scDone').addEventListener('click', function(){ editScene('') });
+$('scTarget').addEventListener('change', function(){
+  var s = currentScene(), value = $('scTarget').value;
+  if(sceneEdit !== 'remove' || !sceneAllowed(s, 'remove')) return clearTarget();
+  var target = s.targets.find(function(row){ return value === s.revision + ':' + row.id && removable(s,row) });
+  if(!target) return clearTarget();
+  deleteTarget = { id:target.id, revision:s.revision };
+  var active = target.id === s.id;
+  $('scConfirm').classList.toggle('active', active);
+  $('scConfirm').classList.toggle('hide', false);
+  $('scQuestion').textContent = 'Delete “' + target.name + '”?' +
+    (active ? ' This scene is on air. Deleting it will switch the live stream to another scene.' : ' The live picture will stay the same.');
+  $('scDelete').disabled = false;
+  boxesSoon();
+});
 $('scName').addEventListener('keydown', function(e){ if(e.key === 'Escape' && !e.isComposing){ e.preventDefault(); editScene('') } });
 $('scForm').addEventListener('submit', function(e){
   e.preventDefault();
@@ -1813,16 +1881,18 @@ $('scForm').addEventListener('submit', function(e){
 });
 $('scDelete').addEventListener('click', function(){
   var s = currentScene();
-  if(sceneEdit !== 'remove' || !sceneAllowed(s, 'remove')) return;
-  send({type:'scene', op:'remove', id:s.id, confirmed:true});
-  editScene('');
+  if(sceneEdit !== 'remove' || !sceneAllowed(s, 'remove') || !deleteTarget || deleteTarget.revision !== s.revision ||
+    !s.targets.some(function(row){return row.id === deleteTarget.id && removable(s,row)})) return clearTarget();
+  send({type:'scene', op:'remove', id:deleteTarget.id, confirmed:true, revision:deleteTarget.revision});
+  clearTarget();
 });
 function drawScenes(t){
   var s = t && t.scene;
   $('scTab').disabled = !s;
   var key = s ? JSON.stringify([s.id, s.name]) : '';
-  if(key !== sceneKey || (sceneEdit && !sceneAllowed(s, sceneEdit))) editScene('');
+  if((key !== sceneKey && sceneEdit !== 'remove') || (sceneEdit && !sceneAllowed(s, sceneEdit))) editScene('');
   sceneKey = key;
+  drawTargets(s);
   if(!s){
     if(tab === 'scenes') selectTab('sound');
     return;
@@ -1831,7 +1901,7 @@ function drawScenes(t){
   $('scAdd').disabled = !sceneAllowed(s, 'add');
   $('scRename').disabled = !sceneAllowed(s, 'rename');
   $('scRemove').disabled = !sceneAllowed(s, 'remove');
-  $('scHelp').textContent = s.paired ? 'Choose another scene on the deck to change cameras or layout.' : 'Use the deck above to switch scenes or layouts. Add scene copies this setup.';
+  sceneHelp(s);
   var cameras = (t.backgrounds || []).slice(0, s.paired ? 2 : 1);
   var templates = t.templates || [];
   var list = $('scCameras');
@@ -1973,7 +2043,7 @@ function reportBoxes(){
   boxesDue = false;
   var dpr = window.devicePixelRatio || 1, list = [];
   var replyOpen = !$('cText').disabled;
-  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #scAdd, #scRename, #scCameras select, #tRail, #tMode, #gTopic, #gTarget, #ml, #cl'), function(e){
+  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #scAdd, #scRename, #scTarget, #scCameras select, #tRail, #tMode, #gTopic, #gTarget, #ml, #cl'), function(e){
     if(e.disabled || ((e.id === 'ml' || e.id === 'cl') && !replyOpen)) return;
     var r = e.getBoundingClientRect(); if(!r.width || !r.height) return;
     r = clipTo(clipTo(clipTo({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.closest('.pane')), e.closest('section')), document.documentElement);

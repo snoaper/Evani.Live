@@ -17,7 +17,7 @@ const code = buildSync({
 }).outputFiles[0].text
 
 // Exercise the side panel in isolation without mounting a studio or opening devices.
-function editor(overrides = {}) {
+function editor(overrides = {}, component = 'SceneEditor') {
   const calls = []
   const props = {
     initial: 'edit',
@@ -53,7 +53,7 @@ function editor(overrides = {}) {
       list.push(node)
       visit(node.props.children)
     }
-    visit(m.exports.SceneEditor(props))
+    visit(m.exports[component](props))
     return list
   }
   const find = (key) =>
@@ -69,6 +69,49 @@ function editor(overrides = {}) {
     change: (key, value) => find(key).onChange({ target: { value, checked: value } }),
   }
 }
+
+test('Cleanup confirms the named saved layout, keeps the list open and separates hiding from deletion', () => {
+  const toggles = []
+  const { calls, find, nodes } = editor({ hidden: ['cameraOnly'], onToggle: (id) => toggles.push(id) }, 'DeleteScenes')
+  assert.equal(find('Delete Camera only'), undefined)
+  find('Show Camera only').onClick()
+  find('Hide Break').onClick()
+  assert.deepEqual(toggles, ['cameraOnly', 'break'])
+  assert.deepEqual(calls, [])
+  find('Delete Desk').onClick()
+  assert.ok(find('Keep scene').autoFocus)
+  find('Keep scene').onClick()
+  assert.deepEqual(calls, [])
+  find('Delete Two cameras COPY').onClick()
+  const confirmation = nodes().find((node) => node.props.className === 'ev-scene-confirm')
+  assert.ok(confirmation)
+  assert.ok(confirmation.props.children[0].props.children.includes('Two cameras COPY'))
+  const confirm = nodes().find(
+    (node) => node.type === 'button' && node.props.children === 'Delete' && !node.props['aria-label'],
+  )
+  confirm.props.onClick()
+  assert.deepEqual(calls, ['both'])
+  find('Done').onClick()
+  assert.deepEqual(calls, ['both', 'close'])
+})
+
+test('Cleanup reports storage errors and preserves the confirmation until cancelled', () => {
+  const { find, calls } = editor(
+    {
+      hidden: [],
+      onDelete() {
+        throw Error('Storage unavailable')
+      },
+    },
+    'DeleteScenes',
+  )
+  find('Delete Desk').onClick()
+  find('Delete').onClick()
+  assert.equal(find('alert').children, 'Storage unavailable')
+  find('Keep scene').onClick()
+  assert.equal(find('alert'), undefined)
+  assert.deepEqual(calls, [])
+})
 
 test('Add scene saves the current layout without overwriting the selected scene', () => {
   const { calls, find, submit, change } = editor({ initial: 'add' })

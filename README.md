@@ -18,6 +18,8 @@ Open **Studio tools → Dynamic side view** on Mac, or toggle **Dynamic panel** 
 
 On Windows, **Scenes → Add scene** copies the current single-camera or screen layout. **Edit scene** opens the layer editor. Studio, Project Setup and the Dynamic panel use the same scene names and camera presets. Changes stay on the computer where you made them.
 
+Choose **Scenes → Delete scenes** to clear unused layouts without switching to them. Check the name before confirming each deletion. On Mac, deleting a saved layout leaves the picture in place. Use **Hide** or **Show** to tidy up the five built-in shortcuts. On Windows, deleting the current scene switches to another layout. Keep at least one scene that works without a second camera.
+
 ### Show two cameras
 
 Use this scene when you want two angles on air together, such as your face and a desk camera. The two pictures fill the frame side by side. Evani’s custom 9:16 output stacks them vertically. YouTube’s automatic vertical formats still use the widescreen picture.

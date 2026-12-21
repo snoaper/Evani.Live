@@ -1,7 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { studioScenes } from './scenes'
-import { SceneEditor } from './SceneEditor'
-import { readScenes, saveScene, deleteScene, type SavedScene, type SceneKind, type SceneSetup } from './sceneLibrary'
+import { SceneEditor, DeleteScenes } from './SceneEditor'
+import {
+  readScenes,
+  saveScene,
+  deleteScene,
+  readHiddenScenes,
+  toggleBuiltIn,
+  type SavedScene,
+  type SceneKind,
+  type SceneSetup,
+} from './sceneLibrary'
 import {
   bindSources,
   matchesSources,
@@ -54,6 +63,7 @@ function sameFrame(a: SceneSetup, b: SceneSetup) {
 
 export function useStudioScenes(studio: Options) {
   const [entries, setEntries] = useState(readScenes)
+  const [hidden, setHidden] = useState(readHiddenScenes)
   const [chosen, setChosen] = useState('')
   const [request, setRequest] = useState<SavedScene>()
   const [error, setError] = useState('')
@@ -112,7 +122,8 @@ export function useStudioScenes(studio: Options) {
     setEntries(deleteScene(entries, id))
     bindings.current.delete(id)
     if (chosen === id) setChosen('')
-    close()
+    if (request?.id === id) setRequest(undefined)
+    if (panel !== 'deleteScenes') close()
   }
 
   function reconnect(scene: SavedScene, message: string) {
@@ -147,7 +158,7 @@ export function useStudioScenes(studio: Options) {
   function pick(id: string) {
     const scene = entries.find((s) => s.id === id)
     if (!scene) {
-      if (panel === 'addScene' || panel === 'editScenes' || panel === 'recallScene') close()
+      if (['addScene', 'editScenes', 'deleteScenes', 'recallScene'].includes(panel)) close()
       setChosen('')
       return false
     }
@@ -181,6 +192,16 @@ export function useStudioScenes(studio: Options) {
       >
         Edit scenes
       </button>
+      <button
+        className="ev-scenes-cleanup"
+        disabled={busy || switching}
+        onClick={() => {
+          dismiss()
+          setPanel('deleteScenes')
+        }}
+      >
+        Delete scenes
+      </button>
     </>
   )
   let editor
@@ -196,6 +217,17 @@ export function useStudioScenes(studio: Options) {
         onClose={close}
         onSave={save}
         onDelete={remove}
+      />
+    )
+  } else if (panel === 'deleteScenes') {
+    editor = (
+      <DeleteScenes
+        entries={entries}
+        selected={override ? '' : selected}
+        hidden={hidden}
+        onToggle={(id) => setHidden(toggleBuiltIn(hidden, id))}
+        onDelete={remove}
+        onClose={close}
       />
     )
   } else if (panel === 'recallScene' && request) {
@@ -236,5 +268,7 @@ export function useStudioScenes(studio: Options) {
       </aside>
     )
   }
-  return { selected, switching, list: [...studioScenes, ...entries], tools, editor, pick }
+  const list = [...studioScenes.filter((item) => !hidden.includes(item.id)), ...entries]
+  const hiddenName = hidden.includes(selected) ? studioScenes.find((item) => item.id === selected)?.name : undefined
+  return { selected, switching, list, hiddenName, tools, editor, pick }
 }

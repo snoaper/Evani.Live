@@ -15,6 +15,7 @@ export type SceneSetup = {
 export type SavedScene = SceneSetup & { id: string; name: string }
 
 const key = 'evani-scenes-v1'
+const hiddenKey = 'evani-hidden-scenes-v1'
 const maxScenes = 24
 const sceneId = /^scene-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const taken = (entries: SavedScene[], name: string, except?: string) =>
@@ -81,6 +82,31 @@ export function readScenes(): SavedScene[] {
   } catch {
     return []
   }
+}
+
+// Hiding a shortcut must never alter a saved layout or the active video sources.
+export function readHiddenScenes(): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(hiddenKey) ?? '[]')
+    return Array.isArray(stored) ? studioScenes.map((s) => s.id).filter((id) => stored.includes(id)) : []
+  } catch {
+    return []
+  }
+}
+
+export function toggleBuiltIn(hidden: string[], id: string): string[] {
+  if (!studioScenes.some((s) => s.id === id)) throw Error('Choose a built-in scene.')
+  const saved = new Set(readHiddenScenes())
+  if (saved.has(id) !== hidden.includes(id)) throw Error('The scene list changed. Reopen the studio to refresh it.')
+  if (saved.has(id)) saved.delete(id)
+  else saved.add(id)
+  const next = [...saved]
+  try {
+    localStorage.setItem(hiddenKey, JSON.stringify(next))
+  } catch {
+    throw Error('Could not update the scene list. Check local storage.')
+  }
+  return next
 }
 
 function current(entries: SavedScene[]) {

@@ -302,6 +302,81 @@ test('a late desktop restart cannot interrupt a camera pair, and a break release
   assert.deepEqual(session.sound, audio)
 })
 
+test('Windows cleanup removes unavailable pairs and starters without disturbing the live Director or guided show', async t => {
+  const { fixture, studio, project, session, camera, cameraId, screens, commands, audio } = await windowsStudio(t)
+  const saved = studio.saved
+  const tools = () => fixture.stripSceneTools(studio).scene
+  const view = () => fixture.sceneViewOf(project, studio)
+  const remove = id => ({ op: 'remove', id, confirmed: true, revision: view().sceneRevision })
+  const act = op => fixture.sceneOp(project, op, 'panel')
+  const post = raw => fixture.stripAct(fixture.stripActionOf({ type: 'scene', ...raw }))
+  await act({ op: 'standard' })
+  saved.scenes.push({ ...saved.scenes[0], id: 'two-cameras', name: 'Missing camera', hotkey: null,
+    layout: { ...saved.scenes[0].layout, camera: { on: true, sourceId: cameraId, secondId: '' } } })
+  saved.settings.startScene = 'two-cameras'
+  saved.settings.introThen = 'screen-only'
+  saved.defaults = fixture.defaultsOf(saved, {}, Date.now())
+  const d = session.director
+  d.act({ type: 'directorSource', id: cameraId, on: true })
+  d.act({ type: 'directorSource', id: 'screen:123', on: true })
+  d.act({ type: 'director', mode: 'voice' })
+  d.command({ origin: 'voice', shot: 'host' })
+  await d.idle()
+  assert.equal(session.sourceId, cameraId)
+  const output = commands.slice()
+  const capture = session.capture
+  session.guided = { manual() { assert.fail('inactive deletion should not stop the guided show') } }
+  const pending = remove('two-cameras')
+  assert.equal(tools().revision, pending.revision)
+  assert.equal(tools().targets.find(row => row.id === pending.id).canRemove, true)
+  assert.equal((await act({ ...pending, confirmed: false })).ok, false)
+  assert.equal((await act({ op: 'remove', id: pending.id })).ok, false)
+  await act({ op: 'rename', id: pending.id, name: 'Unplugged' })
+  assert.equal((await act(pending)).ok, false)
+  await post(pending)
+  assert.ok(saved.scenes.some(row => row.id === pending.id))
+  await post(remove(pending.id))
+  assert.equal(saved.scenes.some(row => row.id === pending.id), false)
+  assert.equal(saved.settings.startScene, undefined)
+  assert.equal((await act(remove('screen-only'))).ok, true)
+  assert.equal(saved.settings.introThen, undefined)
+  assert.equal(saved.sceneId, 'main')
+  assert.equal(session.capture, capture)
+  assert.equal(session.sourceId, cameraId)
+  assert.equal(session.directorHostReady, true)
+  assert.equal(d.active, true)
+  assert.equal(camera.length, 1)
+  assert.equal(screens.length, 0)
+  assert.deepEqual(commands, output)
+  assert.deepEqual(session.sound, audio)
+  const reopened = fixture.reopen(project.id)
+  assert.deepEqual(reopened.scenes.map(s => s.id), ['main', 'screen-camera', 'camera-only'])
+  assert.equal(reopened.settings.startScene, undefined)
+  assert.equal(reopened.settings.introThen, undefined)
+})
+
+test('Windows cleanup rejects an outdated switch, a live pair and the last ordinary scene', async t => {
+  const { fixture, studio, project, cameraId, webcamSourceId, cleanLayout } = await windowsStudio(t)
+  const { saved } = studio
+  const act = op => fixture.sceneOp(project, op, 'panel')
+  const tools = () => fixture.stripSceneTools(studio).scene
+  const remove = id => ({ op: 'remove', id, confirmed: true, revision: tools().revision })
+  saved.sourceId = 'screen:123'
+  saved.scenes[0].layout = cleanLayout({ camera: { sourceId: cameraId } })
+  await act({ op: 'add', id: 'main', name: 'Duplicate' })
+  const id = saved.sceneId
+  const stale = remove('main')
+  await act({ op: 'pick', id: 'main' })
+  assert.equal((await act(stale)).ok, false)
+  assert.equal((await act(remove(id))).ok, true)
+  assert.equal((await act({ op: 'pair', id: webcamSourceId('Second camera') })).ok, true)
+  assert.equal(tools().targets.some(row => row.canRemove), false)
+  assert.equal((await act(remove('two-cameras'))).ok, false)
+  assert.equal((await act(remove('main'))).ok, false)
+  assert.equal(saved.sceneId, 'two-cameras')
+  assert.equal(saved.scenes.length, 2)
+})
+
 test('Dynamic controls, Project Setup and Studio see one saved scene list and the same camera backgrounds', async t => {
   const { fixture, studio, project, session, cameraId, cleanLayout, webcamSourceId } = await windowsStudio(t)
   const saved = studio.saved
@@ -331,7 +406,7 @@ test('Dynamic controls, Project Setup and Studio see one saved scene list and th
   await fixture.sceneOp(project, { op: 'rename', id, name: 'Bench' })
   assert.equal(deck().find(x => x.active).label, 'Bench')
   assert.deepEqual(deck().map(x => x.label), view().scenes.map(x => x.name))
-  await post({ type: 'scene', op: 'remove', id, confirmed: true })
+  await post({ type: 'scene', op: 'remove', id, confirmed: true, revision: tools().scene.revision })
   assert.equal(view().scenes.some(x => x.id === id), false)
   await post({ type: 'scene', op: 'rename', id: 'main', name: 'Wide' })
   assert.equal(view().scenes.find(x => x.id === 'main').name, 'Wide')

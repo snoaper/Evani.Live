@@ -468,6 +468,7 @@ interface ReviewQuestion {
 interface Studio {
   projectId: string
   saved: LiveSaved
+  sceneList?: { snapshot: string; revision: number }
   confirm: ReviewQuestion | null
   notes: string[]
   last: { phase: LivePhase; note: string; uptimeS?: number } | null // how the last stream ended here
@@ -1453,6 +1454,16 @@ function deckFor(s: Studio): DeckButton[] {
   return deck
 }
 
+// Both private panels can stay open while a shortcut or another editor changes the show.
+// Never apply an old confirmation to a reused ID or to a scene that just went on air.
+let nextSceneRevision = 0
+function sceneRevisionOf(s: Studio): number {
+  const session = live?.projectId === s.projectId ? live : null
+  const snapshot = JSON.stringify([s.saved.sceneId, s.saved.scenes, session?.phase, introPlaying(session), breaks.has(s.projectId)])
+  if (s.sceneList?.snapshot !== snapshot) s.sceneList = { snapshot, revision: ++nextSceneRevision }
+  return s.sceneList.revision
+}
+
 // Send camera names and template labels to the private panel. The media and the assignment
 // library stay here. Apply edits against the latest library, including changes made in Setup.
 function stripSceneTools(s: Studio) {
@@ -1467,9 +1478,10 @@ function stripSceneTools(s: Studio) {
     const template = assignedTemplate(library, id)
     return { id, name: cameraTitle(id) ?? 'Camera', mode: background, template }
   })
-  const scene = sceneToolsFor(scenes, sceneId, true)
+  const scene = { ...sceneToolsFor(scenes, sceneId, true), revision: sceneRevisionOf(s) }
   if (live?.projectId !== s.projectId || live.phase !== 'live' || introPlaying(live) || breaks.has(s.projectId)) {
     scene.canAdd = scene.canRename = scene.canRemove = false
+    scene.targets = []
   }
   return {
     scene,
@@ -2051,11 +2063,11 @@ async function stripAct(a: StripAction): Promise<void> {
   switch (a.type) {
     case 'scene': {
       const { scene } = stripSceneTools(s)
-      if (a.id !== scene.id || l.phase !== 'live') return
+      if (l.phase !== 'live') return
       if (a.op === 'remove') {
-        if (!a.confirmed || !scene.canRemove) return
-      } else if (!cleanSceneName(a.name) || (a.op === 'add' ? !scene.canAdd : !scene.canRename)) return
-      return said(await sceneOp(p, a))
+        if (!scene.targets.some(row => row.id === a.id && row.canRemove)) return
+      } else if (a.id !== scene.id || !cleanSceneName(a.name) || (a.op === 'add' ? !scene.canAdd : !scene.canRename)) return
+      return said(await sceneOp(p, a, 'panel'))
     }
     case 'background': {
       const { scene, backgrounds, templates } = stripSceneTools(s)
@@ -6515,7 +6527,7 @@ async function setLayout(project: Project, raw: unknown): Promise<{ ok: true; wo
   return { ok: true, words: await applySceneNow(project, s) }
 }
 
-async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
+async function sceneOp(project: Project, raw: unknown, from?: 'panel'): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
   const s = studioOf(project.id)
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const op = r.op
@@ -6611,6 +6623,9 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     emit(project.id)
     return { ok: true, words: '' }
   } else if (op === 'remove') {
+    if ((from === 'panel' || r.revision !== undefined) && (r.confirmed !== true || r.revision !== sceneRevisionOf(s))) {
+      return { ok: false, error: 'The scene list changed. Choose the scene again.' }
+    }
     if (!s.saved.scenes.some(x => x.id === r.id)) return { ok: false, error: 'There’s no such scene.' }
     if (s.saved.scenes.length <= 1) return { ok: false, error: 'A studio keeps at least one scene.' }
     const remaining = s.saved.scenes.filter(x => x.id !== r.id)
@@ -6620,10 +6635,18 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
       return { ok: false, error: 'Switch to another scene before removing Two cameras.' }
     }
     s.saved.scenes = remaining
+    s.sceneList = undefined
     for (const key of ['startScene', 'introThen'] as const) {
       if (s.saved.settings[key] === r.id) delete s.saved.settings[key]
     }
-    if (r.id === s.saved.sceneId) s.saved.sceneId = fallback.id
+    if (r.id !== s.saved.sceneId) {
+      // Reapplying the layout would take control away from Director or a guided show.
+      save(s)
+      syncSceneKeys()
+      emit(project.id)
+      return { ok: true, words: '' }
+    }
+    s.saved.sceneId = fallback.id
   } else return { ok: false, error: 'Unknown scene step.' }
   syncSceneKeys()
   return { ok: true, words: await applySceneNow(project, s) }
@@ -6833,6 +6856,7 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
     numberSources,
     own: s.saved.banner.own,
     scenesReady: s.saved.scenesReady,
+    sceneRevision: sceneRevisionOf(s),
     scenes: orderedScenes(s.saved.scenes).map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey, share: x.share ? sourceTitle(sources, x.share) : null })),
     sceneId: sc.id,
     keyProblems: sceneKeys?.problems(project.id) ?? [],
@@ -8631,7 +8655,7 @@ export function registerLive(handle: Handle): void {
   })
   // The Layout panel: the scene's layout, the scenes, the banner's options and tick boxes.
   handle('live:layout', (projectId: unknown, patch: unknown) => withProject(projectId, (p) => setLayout(p, patch)))
-  handle('live:scene', (projectId: unknown, op: unknown) => withProject(projectId, (p) => sceneOp(p, op)))
+  handle('live:scene', (projectId: unknown, op: unknown) => withProject(projectId, (p) => sceneOp(p, op, 'panel')))
   handle('live:banner', (projectId: unknown, patch: unknown) => withProject(projectId, (p) => setBanner(p, patch)))
   handle('live:bannerImport', (projectId: unknown) => withProject(projectId, (p) => importBanner(p)))
   // "Make a banner with AI": a request in, a draft with a preview picture out; then approve, change or cancel; undo.

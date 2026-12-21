@@ -1161,7 +1161,11 @@ function Studio() {
         local={{
           producer,
           formatName: formatName[format],
-          overrideName: opening ? 'Intro' : producer.poster ? 'Today’s agenda' : producer.shotName || undefined,
+          overrideName: opening
+            ? 'Intro'
+            : producer.poster
+              ? 'Today’s agenda'
+              : producer.shotName || (library.hiddenName ? library.hiddenName + ' (shortcut hidden)' : undefined),
           wallpaper:sunrise,
           banner,
           verticalToggle: (
