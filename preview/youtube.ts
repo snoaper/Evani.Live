@@ -2,7 +2,9 @@ import { createReplayQueue } from './replayQueue'
 import { createCalendar } from './calendar'
 import { startCalendarBridge } from './calendarBridge'
 import { sameDestination, startVerticalEncoder, verticalStreams } from './verticalEncoder'
+import { isIdleStream } from '../src/main/verticalStreams'
 import { encoderArgs, observeEncoder } from './encoder'
+import type { Rate } from './output'
 export { encoderArgs } from './encoder'
 import { openingPoll, wantsOpeningPoll } from '../src/shared/openingPoll'
 import { isCategory } from '../src/shared/liveShow'
@@ -17,8 +19,26 @@ import * as yt from '../src/main/youtubeLiveCore'
 
 const encoder = join(__dirname, 'ffmpeg')
 type StreamHealth = 'pending' | 'good' | 'ok' | 'bad' | 'noData' | 'unavailable' | 'stale'
+type VerticalStatus = 'starting' | 'encoding' | 'receiving' | 'stalled' | 'unavailable'
 const healthInterval = 30_000
 const staleAfter = healthInterval + 15_000
+const videoGapMs = 15_000
+const recoveryWindowMs = 90_000
+const retryIntervalMs = 2_000
+
+type EncoderPlan = {
+  primary: yt.YtStream
+  portrait?: yt.YtStream
+  height: number
+  mp4: boolean
+  rate?: Rate
+  channel: string
+}
+type ResumeResult =
+  { status: 'ready'; generation: number; vertical: boolean } | { status: 'wait' } | { status: 'ended'; message: string }
+const reconnectTimedOut = 'Automatic reconnect timed out. Check the same event in YouTube Studio.'
+const endedRemotely = 'YouTube ended this event. It can no longer receive video.'
+const assignmentChanged = 'YouTube changed the encoder assignment. Check the event in YouTube Studio.'
 function initial() {
   return {
     videoTags: true,
@@ -51,6 +71,7 @@ function initial() {
 export type Channel = ReturnType<typeof initial> & {
   channelId?: string
   calendarRevision?: number
+  verticalStatus?: VerticalStatus
   encoderStalled: boolean
   latency: yt.YtLatency | null
   dvr: boolean | null
@@ -63,12 +84,24 @@ let assignedSession = false
 let activeStreamId = ''
 let reusable: yt.YtStream | undefined
 let vertical: ReturnType<typeof startVerticalEncoder> | undefined
+let portraitWaitUntil = 0
+let portraitOutput = 0
+let portraitStarted = 0
+let portraitReceiver: { at: number; status: VerticalStatus } | undefined
 let session = '',
   broadcast: yt.YtBroadcast | null = null,
   processOut: ReturnType<typeof spawn> | undefined
 export function isBroadcasting() {
   return session !== ''
 }
+let encoderPlan: EncoderPlan | undefined
+let generation = 0
+let sawLive = false
+let confirmedLive = false
+let recoveryUntil = 0
+let nextResume = 0
+let retiring: Promise<unknown> | undefined
+let pendingResume: Promise<ResumeResult> | undefined
 let automaticPoll = false,
   chatClosed = false
 let lastChunk = 0,
@@ -79,6 +112,60 @@ let lastChunk = 0,
   nextChat = 0,
   nextSubs = 0,
   cursor: string | null = null
+let chatReader: AbortController | undefined
+let retryStreamAt = 0
+
+// Local frame progress and receipt at the second YouTube ingest are different
+// signals. Neither confirms the layout viewers see in YouTube Studio.
+function verticalStatus(now: number): VerticalStatus | undefined {
+  if (!encoderPlan?.portrait) return
+  if (!vertical) return 'unavailable'
+  if (!portraitOutput) return 'starting'
+  if (now - portraitOutput > 5000) return 'stalled'
+  if (!client || (portraitReceiver && now - portraitReceiver.at > staleAfter)) return 'unavailable'
+  return portraitReceiver?.status ?? 'encoding'
+}
+
+// This is an internal view for the producer. Never expose the sender session,
+// encoder URL, access token or channel IDs as part of the chat context.
+export function producerBroadcast() {
+  if (!session || !broadcast) return null
+  const live =
+    !!processOut &&
+    state.phase === 'Live' &&
+    broadcast.life === 'live' &&
+    state.encoderLastProgressAt !== null &&
+    Date.now() - lastOutput <= 5000
+  return {
+    id: broadcast.id,
+    title: broadcast.title,
+    live,
+    chat:
+      live && state.chat && broadcast.liveChatId
+        ? state.messages.filter((m) => !m.owner).map(({ id, author, text, at }) => ({ id, author, text, at }))
+        : [],
+  }
+}
+
+function cancelChat() {
+  chatReader?.abort()
+  chatReader = undefined
+  nextChat = retryStreamAt = 0
+  state.chat = false
+}
+
+function refreshBroadcast(next: yt.YtBroadcast) {
+  if (broadcast?.liveChatId !== next.liveChatId) {
+    cancelChat()
+    cursor = null
+    state.messages = []
+    state.poll = null
+    state.pollPending = automaticPoll
+    state.pollError = ''
+  }
+  broadcast = next
+}
+
 function changeAccount(next?: yt.YtClient, channel?: yt.YtChannel) {
   client = next
   channelId = channel?.id ?? ''
@@ -91,10 +178,11 @@ function changeAccount(next?: yt.YtClient, channel?: yt.YtChannel) {
   }
   // The encoder has its own connection. While API access recovers, disable
   // chat and hide stale counts without touching the ongoing upload.
-  nextChat = nextStats = nextHealth = 0
+  cancelChat()
+  nextStats = nextHealth = 0
   ++healthRequest
+  portraitReceiver = undefined
   state.health = next ? 'pending' : 'unavailable'
-  state.chat = false
   state.viewers = null
   if (!chatClosed) state.chatError = next ? '' : 'YouTube controls unavailable. The encoder is still running.'
 }
@@ -133,13 +221,10 @@ function queueReplay(b: yt.YtBroadcast) {
   }
 }
 
-async function stop(error = '') {
+async function stop(error = '', keepEvent = false) {
   if (!session || state.phase === 'Ending') return
-  // An event going live during setup can belong to a different encoder.
-  // Require our own video progress and live confirmation before ending it.
-  const sawLive = state.phase === 'Live'
-  const confirmedLive = sawLive && state.encoderLastProgressAt !== null
   state.phase = 'Ending'
+  cancelChat()
   vertical?.stop()
   vertical = undefined
   automaticPoll = false
@@ -152,8 +237,8 @@ async function stop(error = '') {
     setTimeout(() => {
       if (proc.exitCode === null) proc.kill('SIGKILL')
     }, 3000).unref()
-  if (!client && broadcast) error = 'Encoder stopped. Verify the event status in YouTube Studio.'
-  if (client && broadcast && (!assignedSession || (!error && confirmedLive))) {
+  if (!keepEvent && !client && broadcast) error = 'Encoder stopped. Verify the event status in YouTube Studio.'
+  if (!keepEvent && client && broadcast && (!assignedSession || (!error && confirmedLive))) {
     try {
       const c = client
       const b = await yt.getBroadcast(c, broadcast.id)
@@ -179,27 +264,213 @@ async function stop(error = '') {
   // An immediate first check can race YouTube's archive processing. The
   // persistent queue backs off and resumes on the next launch.
   if (confirmedLive) void replays.tick().catch(() => {})
+  encoderPlan = undefined
+  portraitWaitUntil = portraitOutput = portraitStarted = 0
+  portraitReceiver = undefined
+  generation = 0
+  sawLive = confirmedLive = false
+  recoveryUntil = nextResume = 0
+  retiring = pendingResume = undefined
   scheduledSession = false
   assignedSession = false
   activeStreamId = ''
   broadcast = null
   cursor = null
-  nextChat = nextStats = 0
+  nextStats = 0
   nextHealth = lastOutput = 0
   state = { ...initial(), channel: state.channel, subscribers: state.subscribers, error }
+}
+
+// A failed transport must not transition the broadcast to complete. Keep the
+// session and binding, discard the damaged input, and wait for fresh headers.
+function recoverVideo(reason: string) {
+  if (!session || !broadcast || !encoderPlan || state.phase === 'Ending') return
+  const now = Date.now()
+  if (!recoveryUntil) recoveryUntil = now + recoveryWindowMs
+  nextResume = Math.max(nextResume, now)
+  state.phase = 'Reconnecting'
+  cancelChat()
+  state.deliveryIssue = reason
+  state.encoderFps = state.encoderKbps = 0
+  state.encoderDupFrames = state.encoderDropFrames = state.encoderLastProgressAt = null
+  ++healthRequest
+  const previous = processOut
+  const previousVertical = vertical
+  portraitWaitUntil = previousVertical ? now + 10_000 : 0
+  processOut = undefined
+  vertical = undefined
+  previousVertical?.stop()
+  const retired = new Promise<void>((resolve) => {
+    if (!previous || previous.exitCode !== null || previous.signalCode) return resolve()
+    const escalation = setTimeout(() => previous.kill('SIGKILL'), 1500)
+    escalation.unref()
+    previous.once('close', () => {
+      clearTimeout(escalation)
+      resolve()
+    })
+    previous.stdin?.destroy()
+    previous.kill('SIGTERM')
+  })
+  retiring = Promise.all([retiring, retired, previousVertical?.closed])
+}
+
+function openEncoders(id: string, plan: EncoderPlan) {
+  const proc = spawn(encoder, encoderArgs(plan.height, plan.primary.ingestUrl, plan.mp4, plan.rate), {
+    stdio: ['pipe', 'ignore', 'pipe'],
+  })
+  processOut = proc
+  const current = () => session === id && processOut === proc
+  observeEncoder(
+    proc,
+    (fps, kbps, changes) => {
+      if (!current()) return
+      state.encoderFps = fps
+      state.encoderKbps = kbps
+      state.encoderDupFrames = changes?.duplicated ?? null
+      state.encoderDropFrames = changes?.dropped ?? null
+    },
+    (message) => {
+      if (current()) recoverVideo(message)
+    },
+    undefined,
+    () => {
+      if (!current()) return
+      state.encoderLastProgressAt = lastOutput = Date.now()
+      if (state.phase === 'Live') confirmedLive = true
+    },
+  )
+  portraitReceiver = undefined
+  portraitStarted = Date.now()
+  portraitOutput = 0
+  if (plan.portrait) {
+    try {
+      vertical = startVerticalEncoder(
+        encoder,
+        plan.portrait.ingestUrl,
+        plan,
+        (issue) => {
+          if (current()) {
+            vertical = undefined
+            state.verticalIssue = issue
+          }
+        },
+        () => {
+          if (current() && vertical) portraitOutput = Date.now()
+        },
+      )
+      state.verticalIssue = ''
+    } catch {
+      state.verticalIssue = 'The vertical encoder could not start. Check YouTube Studio.'
+    }
+  }
+  lastOutput = lastChunk = Date.now()
+}
+
+async function resumeVideo(id: string, expected: number): Promise<ResumeResult> {
+  const plan = encoderPlan
+  const event = broadcast
+  if (id !== session || !plan || !event || state.phase === 'Ending')
+    return { status: 'ended', message: state.error || 'This encoder session has ended. Check YouTube Studio.' }
+  if (!Number.isSafeInteger(expected) || expected < 0 || expected > generation) throw Error()
+  if (recoveryUntil && Date.now() >= recoveryUntil) {
+    await stop(reconnectTimedOut, true)
+    return { status: 'ended', message: reconnectTimedOut }
+  }
+  if (expected < generation && processOut) return { status: 'ready', generation, vertical: !!vertical }
+  if (pendingResume || Date.now() < nextResume || !client) return { status: 'wait' }
+  if (!recoveryUntil || processOut) recoverVideo('Video interrupted. Reconnecting to the same YouTube event.')
+  nextResume = Date.now() + retryIntervalMs
+  const c = client
+  const current = () => session === id && state.phase === 'Reconnecting' && encoderPlan === plan
+  const operation = (async (): Promise<ResumeResult> => {
+    try {
+      await retiring
+      if (!current() || c !== client) return { status: 'wait' }
+      const [remote, primary, portrait, upcoming, active] = await Promise.all([
+        yt.getBroadcast(c, event.id),
+        yt.getStream(c, plan.primary.id),
+        plan.portrait ? yt.getStream(c, plan.portrait.id).catch(() => null) : null,
+        yt.listUpcomingCalendar(c),
+        yt.listUpcomingCalendar(c, 'active'),
+      ])
+      if (!current() || c !== client) return { status: 'wait' }
+      const otherEvents = [...upcoming, ...active].filter((candidate) => candidate.id !== event.id)
+      const shared = (streamId: string) => otherEvents.some((candidate) => candidate.boundStreamId === streamId)
+      let message = ''
+      if (!remote || ['complete', 'revoked'].includes(remote.life)) message = endedRemotely
+      else if (
+        remote.id !== event.id ||
+        remote.channelId !== plan.channel ||
+        channelId !== plan.channel ||
+        remote.boundStreamId !== plan.primary.id ||
+        shared(plan.primary.id) ||
+        remote.privacy !== event.privacy ||
+        remote.madeForKids !== event.madeForKids ||
+        !primary ||
+        primary.id !== plan.primary.id ||
+        primary.ingestUrl !== plan.primary.ingestUrl
+      )
+        message = assignmentChanged
+      else if (Date.now() >= recoveryUntil) message = reconnectTimedOut
+      if (message) {
+        await stop(message, true)
+        return { status: 'ended', message }
+      }
+      // YouTube can report the old connection active while it tears down.
+      // Wait until the same key is available rather than competing for it.
+      if (
+        !remote ||
+        !['ready', 'created', 'liveStarting', 'live'].includes(remote.life) ||
+        !primary ||
+        !['ready', 'inactive'].includes(primary.status ?? '')
+      )
+        return { status: 'wait' }
+      const restoredPortrait =
+        portrait &&
+        plan.portrait &&
+        portrait.id === plan.portrait.id &&
+        portrait.ingestUrl === plan.portrait.ingestUrl &&
+        !shared(portrait.id) &&
+        ['ready', 'inactive'].includes(portrait.status ?? '')
+          ? portrait
+          : null
+      if (plan.portrait && !restoredPortrait) {
+        // The two old connections can disappear at different times. Allow a
+        // short grace period for the original key, never for a reassignment.
+        if (
+          Date.now() < portraitWaitUntil &&
+          !shared(plan.portrait.id) &&
+          (!portrait ||
+            (portrait.id === plan.portrait.id &&
+              portrait.ingestUrl === plan.portrait.ingestUrl &&
+              portrait.status === 'active'))
+        )
+          return { status: 'wait' }
+        state.verticalIssue = 'Vertical encoder unavailable after reconnect. The main video can still reconnect.'
+      }
+      refreshBroadcast(remote)
+      openEncoders(id, { ...plan, portrait: restoredPortrait ?? undefined })
+      generation++
+      nextStats = nextHealth = 0
+      return { status: 'ready', generation, vertical: !!vertical }
+    } catch {
+      // API refresh and network failures are retryable inside the same window.
+      return { status: 'wait' }
+    }
+  })()
+  pendingResume = operation
+  try {
+    return await operation
+  } finally {
+    if (pendingResume === operation) pendingResume = undefined
+  }
 }
 
 class AssignmentError extends Error {}
 
 async function idleStream(c: yt.YtClient, id: string) {
   const stream = await yt.getStream(c, id)
-  if (
-    !stream ||
-    stream.id !== id ||
-    (stream.status !== 'inactive' && stream.status !== 'ready') ||
-    (stream.health !== null && stream.health !== 'noData') ||
-    stream.issues.length
-  )
+  if (!stream || stream.id !== id || !isIdleStream(stream))
     throw new AssignmentError('Could not confirm an idle encoder for this event. Check YouTube Studio.')
   return stream
 }
@@ -266,7 +537,8 @@ async function start(c: yt.YtClient, data: any) {
     if (saved && (saved.title !== data.title || saved.description !== data.description)) throw Error()
     let portrait: yt.YtStream | undefined
     if (wantsVertical) {
-      if (!saved || saved.channelId !== channelId || saved.boundStreamId === data.verticalStreamId) throw Error()
+      if (!saved || saved.channelId !== channelId || saved.boundStreamId === data.verticalStreamId)
+        throw new AssignmentError('Select a separate idle vertical encoder for this event in YouTube Studio.')
       const available = await verticalStreams(c, channelId)
       const chosen = available.find((candidate) => candidate.id === data.verticalStreamId)
       if (!chosen) throw new AssignmentError('Select a separate idle vertical encoder in YouTube Studio.')
@@ -313,6 +585,20 @@ async function start(c: yt.YtClient, data: any) {
       activeStreamId = stream.id
       broadcast = current
     } else {
+      // An unbound event may reuse a wide key from a previous show. Studio
+      // can replace or activate that key between shows without changing its ID.
+      if (portrait && reusable) {
+        const cached = reusable
+        reusable = undefined
+        const checked = await idleStream(c, cached.id)
+        if (
+          checked.ingestUrl !== cached.ingestUrl ||
+          client !== c ||
+          account.view().accountRevision !== data.accountRevision
+        )
+          throw new AssignmentError('The widescreen key changed. Refresh the event and check YouTube Studio.')
+        reusable = checked
+      }
       reusable ??= await yt.createStream(c)
       stream = reusable
       if (portrait && saved) {
@@ -329,6 +615,7 @@ async function start(c: yt.YtClient, data: any) {
           privacy: data.privacy,
           latency: data.latency ?? 'low',
           dvr: true,
+          enableAutoStop: false,
           madeForKids: data.madeForKids,
         }))
       if (broadcast.privacy !== data.privacy) throw Error()
@@ -338,6 +625,8 @@ async function start(c: yt.YtClient, data: any) {
       if (
         bound.id !== broadcast.id ||
         bound.privacy !== data.privacy ||
+        (portrait &&
+          (bound.channelId !== channelId || client !== c || account.view().accountRevision !== data.accountRevision)) ||
         (scheduledSession &&
           (bound.boundStreamId !== stream.id || bound.madeForKids !== data.madeForKids || !bound.autoStart))
       )
@@ -356,50 +645,21 @@ async function start(c: yt.YtClient, data: any) {
         if (session === id) state.error = 'Could not apply tags and category. Check YouTube Studio.'
       })
     }
-    const proc = (processOut = spawn(
-      encoder,
-      encoderArgs(data.height, stream.ingestUrl, data.mp4 === true, data.rate),
-      {
-        stdio: ['pipe', 'ignore', 'pipe'],
-      },
-    ))
-    observeEncoder(
-      proc,
-      (fps, kbps, changes) => {
-        if (session === id && processOut === proc) {
-          state.encoderFps = fps
-          state.encoderKbps = kbps
-          state.encoderDupFrames = changes?.duplicated ?? null
-          state.encoderDropFrames = changes?.dropped ?? null
-        }
-      },
-      (message) => {
-        if (session === id && processOut === proc) void stop(message)
-      },
-      undefined,
-      () => {
-        if (session === id && processOut === proc) state.encoderLastProgressAt = lastOutput = Date.now()
-      },
-    )
-    if (portrait) {
-      try {
-        vertical = startVerticalEncoder(encoder, portrait.ingestUrl, data, (issue) => {
-          if (session === id && processOut === proc) {
-            vertical = undefined
-            state.verticalIssue = issue
-          }
-        })
-      } catch {
-        state.verticalIssue = 'The vertical encoder could not start. Check YouTube Studio.'
-      }
+    encoderPlan = {
+      primary: stream,
+      portrait,
+      height: data.height,
+      mp4: data.mp4 === true,
+      rate: data.rate,
+      channel: channelId,
     }
+    openEncoders(id, encoderPlan)
     state.phase = 'Starting'
-    lastOutput = lastChunk = Date.now()
     automaticPoll = wantsOpeningPoll(data.openingPoll, data.madeForKids)
     chatClosed = data.madeForKids
     if (chatClosed) state.chatError = 'Live chat is unavailable on made-for-kids streams.'
     state.pollPending = automaticPoll
-    return { id, handlesOpeningPoll: true, ...(vertical && { vertical: true }) }
+    return { id, generation, handlesOpeningPoll: true, ...(vertical && { vertical: true }) }
   } catch (error) {
     await stop(
       error instanceof AssignmentError
@@ -430,8 +690,11 @@ async function update() {
     s = state,
     now = Date.now()
   vertical?.check(now)
-  if (broadcast && processOut && now - lastChunk > 15000)
-    return stop('No video received for 15 seconds. Encoder stopped.')
+  if (recoveryUntil && now >= recoveryUntil) return stop(reconnectTimedOut, true)
+  if (broadcast && processOut && now - lastChunk > videoGapMs)
+    return recoverVideo('No video received for 15 seconds. Reconnecting to the same YouTube event.')
+  if (broadcast && processOut && now - lastOutput > videoGapMs)
+    return recoverVideo('The encoder stopped producing video. Reconnecting to the same YouTube event.')
   if (!c) return
   if (now >= nextSubs) {
     nextSubs = now + 300000
@@ -445,17 +708,35 @@ async function update() {
       })
   }
   if (!broadcast || !processOut) return
-  if (s.phase === 'Live' && activeStreamId && now >= nextHealth) {
+  // Studio may still be waiting for an input before the event goes live.
+  // Check receipt as soon as the portrait encoder is producing video.
+  if ((s.phase === 'Live' || (vertical && portraitOutput)) && activeStreamId && now >= nextHealth) {
     nextHealth = now + healthInterval
     const check = ++healthRequest
     const streamId = activeStreamId
+    const portrait = vertical && encoderPlan?.portrait
     // Health checks are independent of chat, ingestion and the encoder.
     void yt
-      .getStream(c, streamId)
+      .getStreamsById(c, portrait ? [streamId, portrait.id] : [streamId])
       .catch(() => null)
-      .then((stream) => {
+      .then((streams) => {
         if (client !== c || state !== s || !processOut || check !== healthRequest) return
-        const health = stream?.id === streamId ? stream.health : null
+        if (portrait && vertical) {
+          const remote = streams?.get(portrait.id)
+          const at = Date.now()
+          let status: VerticalStatus = 'unavailable'
+          if (remote?.ingestUrl === portrait.ingestUrl) {
+            if (remote.health === 'bad' || remote.issues.some((issue) => issue.severity === 'error')) status = 'stalled'
+            else if (remote.status === 'active' && (remote.health === 'good' || remote.health === 'ok'))
+              status = 'receiving'
+            else if (remote.health === 'noData' || ['inactive', 'ready'].includes(remote.status ?? ''))
+              status = at - portraitStarted < videoGapMs ? 'encoding' : 'stalled'
+          }
+          portraitReceiver = { at, status }
+          if (status !== 'receiving' && at - portraitStarted < healthInterval) nextHealth = at + 5000
+        }
+        const stream = streams?.get(streamId) ?? null
+        const health = stream?.health
         if (health === 'good' || health === 'ok' || health === 'bad' || health === 'noData') {
           s.health = health
           s.healthCheckedAt = Date.now()
@@ -467,21 +748,26 @@ async function update() {
       })
   }
   if (now >= nextStats) {
+    const checkedEncoder = processOut
     nextStats = now + (s.phase === 'Live' ? 10000 : 3000)
     const id = broadcast.id
     void yt
       .getBroadcast(c, id)
       .then((b) => {
-        if (client !== c || s !== state || !processOut || !b) return
+        if (client !== c || s !== state || processOut !== checkedEncoder || !b) return
         if (b.id !== id || (scheduledSession && (b.channelId !== channelId || b.boundStreamId !== activeStreamId)))
-          return stop('YouTube changed the stream assignment. Verify this event in YouTube Studio.')
-        broadcast = b
-        if (['complete', 'revoked'].includes(b.life)) return stop()
+          return stop(assignmentChanged, true)
+        refreshBroadcast(b)
+        if (['complete', 'revoked'].includes(b.life)) return stop(endedRemotely, true)
         if (b.life === 'live') {
           // A different encoder may have started while ours was opening.
           // Do not claim ownership or post an opening poll before local output.
-          if (assignedSession && s.encoderLastProgressAt === null) return
-          if (s.phase !== 'Live') queueReplay(b)
+          if ((assignedSession || recoveryUntil) && s.encoderLastProgressAt === null) return
+          if (!sawLive) queueReplay(b)
+          sawLive = true
+          confirmedLive ||= s.encoderLastProgressAt !== null
+          if (recoveryUntil) s.deliveryIssue = ''
+          recoveryUntil = nextResume = 0
           s.phase = 'Live'
           s.watchUrl = yt.watchUrl(b.id)
           // A chat ID doesn't mean the chat can be read. Wait for a page.
@@ -491,7 +777,8 @@ async function update() {
         }
       })
       .catch(() => {
-        if (client === c && state === s && processOut && s.phase !== 'Live') s.phase = 'Checking YouTube'
+        if (client === c && state === s && processOut === checkedEncoder && !recoveryUntil && s.phase !== 'Live')
+          s.phase = 'Checking YouTube'
       })
     void yt
       .liveViewers(c, id)
@@ -502,66 +789,122 @@ async function update() {
         if (client === c) s.viewers = null
       })
   }
-  if (s.phase === 'Live' && !chatClosed && broadcast.liveChatId && now >= nextChat) {
-    const chatId = broadcast.liveChatId
-    nextChat = Infinity
-    try {
-      const page = await yt.readChat(c, chatId, cursor)
-      if (client !== c || state !== s || !processOut) return
-      if (broadcast?.liveChatId !== chatId) {
-        nextChat = 0
-        cursor = null
-        return
-      }
-      cursor = page.next
-      nextChat = Date.now() + page.waitMs
-      s.chat = !page.ended
-      s.chatError = ''
-      s.messages = Array.from(new Map([...s.messages, ...page.messages].map((m) => [m.id, m])).values()).slice(-200)
-      for (const poll of page.polls ?? []) {
-        if (poll.active) {
-          s.poll = poll
-          s.pollError = ''
-        } else if (s.poll?.id === poll.id) s.poll = null
-      }
-      if (page.ended) {
-        s.chat = false
-        chatClosed = true
-        s.chatError = 'Live chat has ended.'
-      }
-      if (automaticPoll && s.phase === 'Live') {
-        automaticPoll = false
-        s.pollPending = false
-        if (!s.chat || s.poll)
-          s.pollError = s.poll
-            ? 'Opening poll skipped. Another poll is active.'
-            : 'Opening poll skipped. Live chat has ended.'
-        else
-          void postPoll(c, s, chatId, openingPoll).catch((error) => {
-            if (state === s && !s.poll) s.pollError = openingPollProblem(error)
-          })
-      }
-    } catch (error) {
-      if (client !== c || state !== s || !processOut) return
-      if (error instanceof yt.YtError && ['liveChatEnded', 'liveChatDisabled'].includes(error.reason)) {
-        // A moderator can re-enable chat during the same event. Don't replay
-        // the opening poll or retry chats that have genuinely ended.
-        chatClosed = error.reason === 'liveChatEnded'
-        if (!chatClosed) nextChat = Date.now() + 30000
-        automaticPoll = false
-        cursor = null
-        s.chat = false
-        s.pollPending = false
-        s.pollError = ''
-        s.chatError = chatClosed
-          ? 'Live chat has ended.'
-          : 'Chat is off in YouTube Studio. Checking again in 30 seconds.'
-      } else {
-        nextChat = Date.now() + 15000
-        s.chat = false
-        s.chatError = 'Chat unavailable. Retrying…'
-      }
+  if (s.phase === 'Live' && !chatClosed && broadcast.liveChatId && !chatReader && now >= nextChat)
+    void followChat(c, s, broadcast.liveChatId)
+}
+
+// Each streamed page updates the studio immediately, without waiting for
+// YouTube to close its connection. The encoder and health checks never wait
+// for chat. The same cancellation boundary covers polling and streaming.
+async function followChat(c: yt.YtClient, s: ReturnType<typeof initial>, chatId: string) {
+  const reader = (chatReader = new AbortController())
+  const current = () =>
+    chatReader === reader &&
+    !chatClosed &&
+    client === c &&
+    state === s &&
+    s.phase === 'Live' &&
+    broadcast?.liveChatId === chatId
+  function pageReceived(page: yt.YtChatPage) {
+    if (!current()) return
+    if (page.next) cursor = page.next
+    s.chat = !page.ended
+    s.chatError = ''
+    const messages = new Map([...s.messages, ...page.messages].map((m) => [m.id, m]))
+    for (const item of page.items) {
+      if (item.type === 'delete' && item.targetId) messages.delete(item.targetId)
+      if (item.type === 'ban' && item.bannedId)
+        for (const [id, message] of messages) if (message.authorId === item.bannedId) messages.delete(id)
     }
+    s.messages = [...messages.values()].slice(-200)
+    for (const poll of page.polls ?? []) {
+      if (poll.active) {
+        s.poll = poll
+        s.pollError = ''
+      } else if (s.poll?.id === poll.id) s.poll = null
+    }
+    if (page.ended) {
+      chatClosed = true
+      reader.abort()
+      s.chatError = 'Live chat has ended.'
+    }
+    if (automaticPoll) {
+      automaticPoll = false
+      s.pollPending = false
+      if (!s.chat || s.poll)
+        s.pollError = s.poll
+          ? 'Opening poll skipped. Another poll is active.'
+          : 'Opening poll skipped. Live chat has ended.'
+      else
+        void postPoll(c, s, chatId, openingPoll).catch((error) => {
+          if (state === s && broadcast?.liveChatId === chatId && !s.poll) s.pollError = openingPollProblem(error)
+        })
+    }
+  }
+
+  try {
+    const started = Date.now()
+    if (started >= retryStreamAt) {
+      try {
+        const result = await yt.streamChat(
+          c,
+          chatId,
+          cursor,
+          pageReceived,
+          AbortSignal.any([reader.signal, AbortSignal.timeout(35_000)]),
+        )
+        if (!current()) return
+        if (result.pages) {
+          // Normal short streamList sessions resume from the last token at
+          // the next tick. Throttle a server that immediately disconnects.
+          nextChat = Math.max(Date.now(), started + 6000)
+          return
+        }
+      } catch (error) {
+        if (!current()) return
+        if (error instanceof yt.YtError && ['liveChatEnded', 'liveChatDisabled'].includes(error.reason)) throw error
+      }
+      // A stream unavailable on this connection needn't cost a full retry
+      // delay. Resume polling at our most recent page and try streaming later.
+      retryStreamAt = Date.now() + 120_000
+    }
+    const signal = AbortSignal.any([reader.signal, AbortSignal.timeout(35_000)])
+    const page = await yt.readChat(
+      {
+        ...c,
+        fetch: (url, init) =>
+          (c.fetch ?? fetch)(url, {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+          }),
+      },
+      chatId,
+      cursor,
+    )
+    if (!current()) return
+    cursor = page.next
+    pageReceived(page)
+    nextChat = Date.now() + page.waitMs
+  } catch (error) {
+    if (!current()) return
+    s.chat = false
+    if (error instanceof yt.YtError && ['liveChatEnded', 'liveChatDisabled'].includes(error.reason)) {
+      // A moderator can re-enable chat during the same event. Don't replay
+      // the opening poll or retry chats that have genuinely ended.
+      chatClosed = error.reason === 'liveChatEnded'
+      if (!chatClosed) nextChat = Date.now() + 30000
+      automaticPoll = false
+      cursor = null
+      s.pollPending = false
+      s.pollError = ''
+      s.chatError = chatClosed ? 'Live chat has ended.' : 'Chat is off in YouTube Studio. Checking again in 30 seconds.'
+    } else {
+      if (error instanceof yt.YtError && error.reason === 'invalidPageToken') cursor = null
+      nextChat = Date.now() + 15000
+      s.chatError = 'Chat unavailable. Retrying…'
+    }
+  } finally {
+    if (chatReader === reader) chatReader = undefined
   }
 }
 function openingPollProblem(error: unknown) {
@@ -578,9 +921,10 @@ async function postPoll(c: yt.YtClient, s: ReturnType<typeof initial>, chatId: s
   s.pollPending = true
   s.pollError = ''
   try {
-    s.poll = await yt.startChatPoll(c, chatId, data.question, data.options)
+    const poll = await yt.startChatPoll(c, chatId, data.question, data.options)
+    if (state === s && broadcast?.liveChatId === chatId) s.poll = poll
   } finally {
-    s.pollPending = false
+    if (state === s && broadcast?.liveChatId === chatId) s.pollPending = false
   }
 }
 setInterval(() => void update(), 1000).unref()
@@ -598,6 +942,7 @@ export async function youtube(path: string, body: Buffer) {
       ...account.view(),
       channelId,
       calendarRevision: calendar.revision(),
+      verticalStatus: verticalStatus(now),
       health: stale && state.health !== 'unavailable' ? 'stale' : state.health,
       dvr: broadcast?.dvr ?? null,
       latency: broadcast?.latency ?? null,
@@ -668,24 +1013,33 @@ export async function youtube(path: string, body: Buffer) {
     return {}
   }
   // An API access-token refresh must never interrupt an existing RTMPS upload.
-  if (path === 'stop' && processOut) {
+  if (path === 'resume') {
+    const data = JSON.parse(body.toString())
+    if (typeof data?.id !== 'string') throw Error()
+    return resumeVideo(data.id, data.generation)
+  }
+  if (path === 'stop' && session) {
     const requestId = JSON.parse(body.toString()).id
     if (!session || requestId !== session) throw Error()
     await stop()
     return {}
   }
   if (path === 'verticalStop' && session && processOut) {
-    if (JSON.parse(body.toString()).id !== session) throw Error()
+    const data = JSON.parse(body.toString())
+    if (data.id !== session || (data.generation ?? 0) !== generation) throw Error()
     vertical?.stop('Vertical output stopped. Check YouTube Studio.')
     return {}
   }
-  if (path === 'verticalChunk/' + session && session && vertical) {
+  const sendPath = session + (generation ? '/' + generation : '')
+  if (path === 'verticalChunk/' + sendPath && session && vertical) {
     await vertical.write(body)
     return {}
   }
-  if (path === 'chunk/' + session && session && processOut?.stdin) {
-    const pipe = processOut.stdin
+  if (path === 'chunk/' + sendPath && session && processOut?.stdin) {
+    const proc = processOut
+    const pipe = proc.stdin!
     await new Promise<void>((resolve, reject) => pipe.write(body, (err) => (err ? reject(err) : resolve())))
+    if (processOut !== proc) throw Error()
     lastChunk = Date.now()
     return {}
   }

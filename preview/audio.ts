@@ -114,8 +114,44 @@ export function createMix() {
     for (const n of samples) sum += n * n
     return Math.min(1, Math.max(0, 1 + Math.log10(Math.sqrt(sum / samples.length) + 1e-9) / 3))
   }
+  // The producer gets only the existing post-gain microphone. The encoder,
+  // desktop sound and intro stay on their original routes.
+  const producerTracks = new Set<MediaStreamTrack>()
+  let microphone: MediaStreamAudioSourceNode | undefined
+  let micAudible = true
+  let inIntro = false
+  function routeProducer() {
+    for (const track of producerTracks) track.enabled = !!microphone && micAudible && !inIntro
+  }
+  function producerMic() {
+    const destination = ctx.createMediaStreamDestination()
+    const [track] = destination.stream.getAudioTracks()
+    try {
+      destination.channelCount = 1
+      mic.connect(destination)
+    } catch (error) {
+      track.stop()
+      throw error
+    }
+    producerTracks.add(track)
+    routeProducer()
+    return {
+      track,
+      stop() {
+        if (!producerTracks.delete(track)) return
+        track.stop()
+        try {
+          mic.disconnect(destination)
+        } catch {
+          // Studio teardown may already have disconnected this destination.
+        }
+      },
+    }
+  }
   let bypassed: boolean | undefined
   function settings(voice: VoiceSettings, volume: number, desk: number, bypass = false) {
+    micAudible = volume > 0
+    routeProducer()
     const now = ctx.currentTime
     const direct = bypass || (!voice.steady && !voice.bass && !voice.mid && !voice.treble)
     if (bypassed === undefined) {
@@ -145,7 +181,17 @@ export function createMix() {
   function attach(stream: MediaStream, channel: 'mic' | 'desktop') {
     const source = ctx.createMediaStreamSource(stream)
     source.connect(channel === 'mic' ? input : desktop)
-    return () => source.disconnect()
+    if (channel === 'mic') {
+      microphone = source
+      routeProducer()
+    }
+    return () => {
+      if (microphone === source) {
+        microphone = undefined
+        routeProducer()
+      }
+      source.disconnect()
+    }
   }
   function intro(video: HTMLVideoElement) {
     // Audio takes the same protected, stereo route as the normal program.
@@ -154,6 +200,8 @@ export function createMix() {
     source.connect(sum)
     program.gain.cancelScheduledValues(ctx.currentTime)
     program.gain.setValueAtTime(0, ctx.currentTime)
+    inIntro = true
+    routeProducer()
     let active = true
     return () => {
       if (!active) return
@@ -163,7 +211,9 @@ export function createMix() {
       program.gain.cancelScheduledValues(now)
       program.gain.setValueAtTime(0, now)
       program.gain.linearRampToValueAtTime(1, now + 0.008)
+      inIntro = false
+      routeProducer()
     }
   }
-  return { ctx, out, settings, tick, attach, desktop, intro }
+  return { ctx, out, settings, tick, attach, desktop, intro, producerMic }
 }

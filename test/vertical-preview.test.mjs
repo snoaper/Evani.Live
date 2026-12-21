@@ -22,7 +22,7 @@ async function loadGuide() {
         contents: `
           import { renderToStaticMarkup } from 'react-dom/server'
           import { VerticalPreview } from './preview/VerticalPreview'
-          export { drawVerticalFrame } from './preview/VerticalPreview'
+          export { drawVerticalFrame, verticalDelivery } from './preview/VerticalPreview'
           export const render = mode => renderToStaticMarkup(
             <VerticalPreview canvas={{current: null}} mode={mode} />
           )
@@ -34,7 +34,19 @@ async function loadGuide() {
     rmSync(dir, { recursive: true, force: true })
   }
 }
-const { drawVerticalFrame, render } = await loadGuide()
+const { drawVerticalFrame, verticalDelivery, render } = await loadGuide()
+
+test('a local 9:16 preview or encoder never counts as confirmed receipt at YouTube', () => {
+  assert.match(verticalDelivery(null), /unverified/)
+  assert.match(verticalDelivery({ phase: 'Live' }), /unverified/)
+  for (const verticalStatus of ['starting', 'encoding', 'unavailable', 'stalled']) {
+    assert.doesNotMatch(verticalDelivery({ phase: 'Live', verticalStatus }), /receiving/)
+  }
+  const receiving = { phase: 'Live', verticalStatus: 'receiving' }
+  assert.match(verticalDelivery(receiving), /YouTube receiving 9:16/)
+  assert.match(verticalDelivery({ ...receiving, phase: 'Reconnecting' }), /reconnecting/)
+  assert.match(verticalDelivery({ ...receiving, verticalIssue: 'Encoder stopped' }), /interrupted/)
+})
 
 // Only the target has drawing operations. The simulated program offers no
 // capture or pixel access, and any attempt to resize it fails.

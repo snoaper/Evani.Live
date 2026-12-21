@@ -19,12 +19,14 @@ import { api } from '../util'
 import { OpeningPoll } from './BroadcastControls'
 import { AutoSeo, useListingReview } from './AutoSeo'
 import { GoLiveButton } from './GoLiveButton'
+import { studioTime, VerticalReview, type VerticalAnswer } from './WindowsVertical'
 import {LevelMeter} from './LevelMeter'
 export {LevelMeter} from './LevelMeter'
 import {homeControls} from './homeControls'
 import {StudioHome, type Destination} from './StudioHome'
 import LiveLayoutPanel, { cameraFrameFor } from './LiveLayoutPanel'
 import { CameraLayoutPanel } from './CameraFrame'
+import { CameraBackground } from './CameraBackground'
 import type { CameraFrame } from '../../../shared/cameraFrame'
 import { LiveSoundMixer } from './LiveSoundMixer'
 import { introCall, useIntro } from './LiveIntroVideo'
@@ -379,11 +381,14 @@ export default function LiveStudio(p: StudioProps) {
     const patchAudio=(patch:unknown)=>act('audio',()=>api.liveSetSettings(pid,patch as Partial<typeof view.settings>))
     const select=(id:string)=>{p.setPreviewBreak(false);act('source',()=>api.liveSetSource(pid,id))}
     const linked=view.link?.sources??[]
+    const cameraBackground = <CameraBackground view={view} pid={pid} act={act} busy={busy} />
     return (
       <StudioHome
+        cameraBackground={cameraBackground}
         chooseLayout={sc && view.sourceId ? () => framing ? closeFrame() : setFraming(true) : undefined}
         sidePanel={sc && view.sourceId && framing && (
           <CameraLayoutPanel frame={frameDraft ?? cameraFrameFor(sc)} active={controls.camera}
+            background={cameraBackground}
             change={changeFrame} live={streaming} busy={!!busy['layout:cameraOn']} pan={pan} setPan={setPan}
             close={closeFrame} arrange={controls.arrange} toggleCamera={controls.toggleCamera} />
         )}
@@ -1186,6 +1191,11 @@ export function ReviewModal({
   const [refused, setRefused] = useState<string | null>(null)
   const asked = useRef(false)
   const confirm = view.confirm?.kind === 'goLive' ? view.confirm : null
+  const reviewId = JSON.stringify([pid, confirm?.id, confirm?.verticalEvent?.id])
+  const [formats, setFormats] = useState<{ reviewId: string; answer: VerticalAnswer }>()
+  const [answerError, setAnswerError] = useState('')
+  const picked = !!confirm?.verticalRequired
+  const vertical = formats?.reviewId === reviewId ? formats.answer : picked ? null : undefined
   const listingReview = useListingReview(
     confirm?.listing ?? {
       title: view.meta.title,
@@ -1193,6 +1203,7 @@ export function ReviewModal({
       tags: view.show?.extras.tags ?? []
     }
   )
+  const editing = !picked && listingReview.open
   // Opening the review asks main to prepare the stream: the plan it shows is exactly what Yes starts.
   useEffect(() => {
     if (asked.current || confirm) return
@@ -1231,9 +1242,9 @@ export function ReviewModal({
       : 'Nothing picked'
   // going live on a planned stream scheduled on YouTube: that same event (main binds it), with the privacy it was scheduled with
   const schedPlan = view.show ? scheduledPlanOf(view.show) : null
-  const useEvent = view.show?.extras.useBroadcast ?? null
-  const priv = schedPlan?.yt?.privacy ?? view.settings.privacy
-  const thumb = confirm?.group ? confirm.image : (sc?.screenThumb ?? view.thumbPreview)
+  const useEvent = confirm?.verticalEvent ?? view.show?.extras.useBroadcast ?? null
+  const priv = picked ? view.settings.privacy : schedPlan?.yt?.privacy ?? view.settings.privacy
+  const thumb = confirm?.group ? confirm.image : (sc?.screenThumb ?? (picked ? null : view.thumbPreview))
   return (
     <div className="ls-modal-back" data-test="ls-review-back" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="ls-modal" role="dialog" aria-modal="true" aria-labelledby="ls-review-title" data-test="ls-review">
@@ -1243,7 +1254,7 @@ export function ReviewModal({
             ×
           </button>
         </div>
-        {!listingReview.open && (
+        {!editing && (
           <div className="ls-review-body">
             <div className="ls-review-pic" data-test="ls-review-preview">
               {thumb ? (
@@ -1274,15 +1285,20 @@ export function ReviewModal({
                 <div data-test="ls-review-event">
                   <dt>YouTube event</dt>
                   <dd>
-                    Your scheduled event{useEvent.title ? ` “${useEvent.title}”` : ''}
-                    <span className="small muted"> goes live. No second event is made.</span>
+                    <b>{studioTime(useEvent.at)}</b> · {useEvent.id}
+                    {!picked && useEvent.title && <span> · {useEvent.title}</span>}
+                    <span className="small muted"> {picked ? 'Keeps the Studio listing and thumbnail.' : 'Uses this event without making another.'}</span>
                   </dd>
                 </div>
               )}
               <div data-test="ls-review-title-row">
                 <dt>Title</dt>
-                <dd style={{ overflowWrap: 'anywhere' }}>{listingReview.fields.title || 'Add a title or a stream topic'}</dd>
+                <dd style={{ overflowWrap: 'anywhere' }}>{picked ? confirm?.verticalEvent?.title : listingReview.fields.title || 'Add a title or a stream topic'}</dd>
               </div>
+              {picked && <div>
+                <dt>Description</dt>
+                <dd style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', maxHeight: '5em', overflowY: 'auto' }}>{confirm?.listing?.description || 'No description'}</dd>
+              </div>}
               <div data-test="ls-review-scene">
                 <dt>Opening scene</dt>
                 <dd>{opening}</dd>
@@ -1319,10 +1335,17 @@ export function ReviewModal({
             </dl>
           </div>
         )}
-        <AutoSeo review={listingReview} busy={busy.answer || !confirm} />
-        {!listingReview.open && (
+        {confirm && !confirm.group && (
+          <div hidden={editing}>
+            <VerticalReview key={reviewId} pid={pid} confirm={confirm} busy={!!busy.answer} view={view}
+              answer={vertical} change={answer => { setFormats({ reviewId, answer }); setAnswerError('') }} />
+          </div>
+        )}
+        {!picked && <AutoSeo review={listingReview} busy={busy.answer || !confirm} />}
+        {!editing && (
           <>
             <OpeningPoll checked={withPoll} kids={!!view.settings.madeForKids} busy={busy.answer} onChange={setWithPoll} />
+            {answerError && <p className="error-line small" role="alert">{answerError}</p>}
             <div className="ls-modal-foot">
               <button type="button" onClick={close} data-test="ls-review-back-btn">
                 Back
@@ -1330,14 +1353,23 @@ export function ReviewModal({
               <span className="spacer" />
               <GoLiveButton
                 aria-label="Go live on YouTube"
+                aria-busy={!!busy.answer}
                 className="ls-go"
-                disabled={!confirm || !ok || busy.answer || !listingReview.ready}
-                title={!confirm ? (refused ?? 'Getting the stream ready…') : undefined}
+                disabled={!confirm || !ok || busy.answer || (!picked && !listingReview.ready) || vertical === null || (picked && !vertical)}
+                title={!confirm ? (refused ?? 'Getting the stream ready…') : vertical === null ? 'Confirm your formats in YouTube Studio first.' : undefined}
                 onClick={() => {
-                  const listing = listingReview.listing
-                  if (!confirm || !listingReview.ready || !listing) return
-                  act('answer', () => api.liveAnswer(pid, confirm.id, true, withPoll && !view.settings.madeForKids, listing))
-                  onClose()
+                  const listing = picked ? undefined : listingReview.listing ?? undefined
+                  if (!confirm || (!picked && (!listingReview.ready || !listing)) || vertical === null || (picked && !vertical)) return
+                  act('answer', async () => {
+                    setAnswerError('')
+                    const result = await api.liveAnswer(pid, confirm.id, true, withPoll && !view.settings.madeForKids, listing, vertical)
+                      .catch(() => ({ ok: false as const, error: 'Couldn’t confirm the stream. Check the event in YouTube Studio before trying again.' }))
+                    if (!result.ok) {
+                      setAnswerError(result.error)
+                      if (vertical) setFormats({ reviewId, answer: null })
+                    } else onClose()
+                    return result
+                  })
                 }}
                 data-test="ls-go-live"
               />

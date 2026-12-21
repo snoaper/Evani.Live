@@ -3,6 +3,7 @@ const frameMs = 1000 / 30
 type ProgramOutput = {
   stream: MediaStream
   manual?: CanvasCaptureMediaStreamTrack
+  audioCopy?: MediaStreamTrack
 }
 
 function openOutput(canvas: HTMLCanvasElement): ProgramOutput {
@@ -12,7 +13,8 @@ function openOutput(canvas: HTMLCanvasElement): ProgramOutput {
   try {
     probe = canvas.captureStream(0)
     const track = probe.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
-    if (typeof track?.requestFrame === 'function') return { stream: probe, manual: track }
+    if (track?.readyState === 'live' && typeof track.requestFrame === 'function')
+      return { stream: probe, manual: track }
   } catch {
     // Use browser-paced capture below.
   }
@@ -52,7 +54,10 @@ export function createProgramClock(draw: () => void) {
   }
 
   function release(stream = output?.stream) {
-    if (portrait?.stream === stream) portrait = undefined
+    if (portrait && portrait.stream === stream) {
+      portrait.audioCopy?.stop()
+      portrait = undefined
+    }
     if (output?.stream === stream) {
       output = undefined
       if (portrait) release(portrait.stream)
@@ -78,6 +83,37 @@ export function createProgramClock(draw: () => void) {
       if (output) throw Error('A capture is already in progress.')
       output = openOutput(canvas)
       return output.stream
+    },
+    // Both recorders follow one paint and one audio mix, but have distinct
+    // tracks and containers. Fail before starting a YouTube event if either
+    // canvas is unavailable, has the wrong geometry or cannot be captured.
+    captureDual(wideCanvas: HTMLCanvasElement, portraitCanvas: HTMLCanvasElement, sound: MediaStreamTrack) {
+      if (output) throw Error('A capture is already in progress.')
+      if (
+        !wideCanvas.width ||
+        wideCanvas.width * 9 !== wideCanvas.height * 16 ||
+        portraitCanvas.width !== wideCanvas.height ||
+        portraitCanvas.height !== wideCanvas.width
+      )
+        throw Error('Check the 16:9 and 9:16 pictures before starting both encoders.')
+      if (sound.kind !== 'audio' || sound.readyState !== 'live') throw Error('Studio audio is unavailable.')
+      output = openOutput(wideCanvas)
+      try {
+        portrait = openOutput(portraitCanvas)
+        const [wideVideo] = output.stream.getVideoTracks()
+        const [tallVideo] = portrait.stream.getVideoTracks()
+        if (wideVideo?.readyState !== 'live' || tallVideo?.readyState !== 'live' || wideVideo === tallVideo)
+          throw Error('Could not capture two independent video tracks.')
+        const copy = sound.clone()
+        if (copy === sound || copy.readyState !== 'live') throw Error('Could not share the mix with both encoders.')
+        portrait.audioCopy = copy
+        output.stream.addTrack(sound)
+        portrait.stream.addTrack(copy)
+        return { wide: output.stream, portrait: portrait.stream }
+      } catch (error) {
+        release()
+        throw error
+      }
     },
     capturePortrait(canvas: HTMLCanvasElement) {
       if (!output || portrait) throw Error('A second canvas requires one active widescreen output.')

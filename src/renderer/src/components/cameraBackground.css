@@ -1,0 +1,62 @@
+.ev-camera-background {
+  display: grid;
+  min-width: 0;
+  width: 100%;
+  max-width: 420px;
+  padding: 10px 0;
+  gap: 7px;
+  color: inherit;
+  font:
+    500 13px/1.35 system-ui,
+    sans-serif;
+}
+.ev-camera-background > strong {
+  font-weight: 600;
+}
+.ev-camera-background .ev-background-modes,
+.ev-camera-background .ev-background-photo {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 5px;
+}
+.ev-camera-background .ev-background-photo {
+  grid-template-columns: 44px 1fr auto;
+}
+.ev-camera-background img {
+  width: 44px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.ev-camera-background :is(.ev-background-modes, .ev-background-photo) button[type='button'] {
+  font:
+    600 12px/1.35 system-ui,
+    sans-serif;
+  min-width: 0;
+  padding: 7px 5px;
+  border: 1px solid #37424f;
+  border-radius: 8px;
+  color: #e7edf5;
+  background: #252e39;
+  cursor: pointer;
+}
+.ev-camera-background .ev-background-modes button[aria-pressed='true'][type='button'] {
+  color: #6afad2;
+  background: #123932;
+  border-color: #368371;
+}
+.ev-camera-background button[type='button']:enabled:hover {
+  border-color: #86d3bc;
+}
+.ev-camera-background button[type='button']:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ev-camera-background small {
+  color: #aebacc;
+  font-size: 12px;
+}
+.ev-camera-background small[role='alert'] {
+  color: #ffbaaa;
+}

@@ -1,10 +1,12 @@
+import { createPlannerBridge } from './plannerBridge'
+import type { PlannerRequest } from '../shared/plannerIPC'
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost } from './liveStream'
+import { registerLive, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -146,9 +148,25 @@ async function start() {
     return !!state?.room?.members.find((m) => m.id === state.profile.id)?.permissions[kind]
   }
   const grants = { camera: 0, microphone: 0 }
+  const planningAllowed = () => !headless && voicePlanningAvailable() && !room.state()?.room
+  const planning = createPlannerBridge(planningAllowed)
+  let planningMicUntil = 0
+  handle('studio:planVoice', async (request: PlannerRequest) => {
+    const result = await planning.receive(request, 'studio')
+    if (request?.type === 'begin' && result.active) planningMicUntil = Date.now() + 10000
+    if (request?.type === 'stop' || request?.type === 'offer') planningMicUntil = 0
+    return result
+  })
+  function endPlanning() {
+    planningMicUntil = 0
+    planning.stop()
+  }
+  win.webContents.on('render-process-gone', endPlanning)
+  win.webContents.on('destroyed', endPlanning)
   const fromStudio = (url: string) => url === win.webContents.getURL() && url.startsWith('file:')
   const allowMedia = (types: readonly string[]) => types.length > 0 && types.every((track) => {
     const kind = track === 'video' ? 'camera' : track === 'audio' ? 'microphone' : null
+    if (kind === 'microphone' && planningMicUntil > Date.now() && planningAllowed()) return true
     return !!kind && mayUse(kind) && grants[kind] > Date.now()
   })
   session.defaultSession.setPermissionRequestHandler((contents, permission, done, details) => {
@@ -243,6 +261,14 @@ async function start() {
       writeRoomProgram(kind, data)
   })
   win.webContents.on('render-process-gone', () => { if (activeGroup) groupConnectionLost(activeGroup) })
+  win.webContents.on('render-process-gone', producerDisconnected)
+  win.webContents.on('unresponsive', producerDisconnected)
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      endPlanning()
+      producerDisconnected()
+    }
+  })
   app.on('before-quit', () => { files.close(); room.disconnect(); localService?.close() })
   setLiveUi(win)
   onRequests((n) => send('studio:requests', n))

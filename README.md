@@ -10,6 +10,37 @@ Run a YouTube Live studio from a Codex conversation on Windows. Set up scenes, m
 
 The main preview uses the existing studio renderer. Click **Screen** to choose a source, **Scenes** to switch, **Layout** to arrange layers, or **Guests** to open Group Studio. Check the thumbnail, description, visibility, output quality and mic input beside the picture. Use voice or text in your Codex chat to control the studio. [Controls and examples](plugins/evani-live/README.md#controls-and-voice).
 
+### Talk to Producer before going live
+
+Open **Schedules → Producer** on Mac or **Planner → Producer** on Windows. Choose **Talk to Producer** to start a private microphone conversation. Ask for a few ideas, refine them, then choose **Draft my shows**. Wait for the readback and select **End conversation**. Review up to three drafts. Each has an editable title, private agenda and local start time. Check the suggested times, especially if you spoke a relative date. **Save draft** keeps the plan local. Scheduling on YouTube is a separate confirmation.
+
+The call shares microphone audio with GPT-Live 1.2 and plays the replies on your device. It runs only off air. Evani keeps the working transcript in memory and closes the microphone when you end the conversation or leave the planner. At $0.05 per minute, each planning call stops just before 20 minutes, about $1. **Add draft** also works without an API key.
+
+### Windows camera backgrounds
+
+In **Layout → Camera background**, choose **Blur** or **Replace** and select a local JPG, PNG or WebP. The app saves a resized copy locally. **Off** restores the original view. Effects run on the Windows PC for webcams and USB phone cameras, up to 720p at 30 fps before placement. Check the edges of your hair and hands before going live. Segmentation can miss details.
+
+### Dual output on Windows
+
+1. Set up **Stream now** or an upcoming event in YouTube Studio. Enable Auto-start and use a dedicated, idle widescreen stream key. Set the audience and visibility.
+2. In Evani Live, open **Review → Add 9:16 · Find stream** and choose that event. Match **Formats** to YouTube Studio. **YouTube Fit** and **YouTube Crop** send one landscape feed. Set the corresponding Vertical canvas layout in Studio.
+3. For **Wide + custom 9:16**, assign a different, uniquely named reusable key via **Vertical canvas → Encoder** in Studio. Pick the same second key in Evani, edit the portrait framing and confirm both assignments before going live. Allow roughly twice the selected upload bitrate.
+4. Check whether YouTube is receiving the second feed. Only Studio shows its actual assignment. If it fails during a show, the widescreen feed can keep running.
+
+The [normal watch page stays widescreen](https://support.google.com/youtube/answer/2474026?hl=en) on phones as well as PCs. The portrait version is for the mobile Shorts feed. [Scheduled shows are excluded from vertical live discovery](https://support.google.com/youtube/answer/13822251?hl=en). Use public **Stream now** to be eligible. Placement is up to YouTube.
+
+### Private agenda and live producer
+
+Open **Agenda** in the Dynamic panel. Enter one topic per line, save, then use **Done & next** or click a topic to jump to it. The studio saves the topic list locally and starts each show with fresh progress. Windows starts from the planned show's playlist when available. Agenda works offline. On Mac, use **Sample cues** before a stream to try the layout.
+
+**Producer** starts only when enabled during a live stream. It sends the studio microphone, title, current and next topics, and recent viewer chat to OpenAI’s GPT-Live 1.2. It shows brief **Check**, **Chat** and **Try this** cues at the top of the private panel. They expire after 15 seconds. The model's voice stays out of the show. Mute, take a break or press **Pause** to stop monitoring.
+
+Video is optional. On Windows, use a PC mic and a private Dynamic display. The Windows app can share the on-air screen at about one frame per second and runs independently of the Mac. On Mac, video uses the outgoing program picture. Keep the studio outside the captured area before revealing private notes.
+
+The host reads `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY`. The Mac server also checks `OPENAI_API_KEY` in a private `.env.local` in its launch directory. Keep credentials out of the agenda, source tree and release packages. Use a project with GPT-Live 1.2 access.
+
+At [GPT-Live 1.2 rates](https://developers.openai.com/api/docs/models/gpt-live-1.2), three active hours cost about $9 for audio or $12.60 including video. Evani stops Producer as the estimated cost approaches $20 per stream and leaves the broadcast running. The estimate includes reconnects within that broadcast. Check actual charges in your OpenAI project.
+
 ### Local studio in Codex
 
 Run `node scripts/preview.mjs --local` after installing the dependencies below. For broadcasting, [prepare the Mac encoder](#mac-encoder) once. Run `node .tmp/evani-server.cjs` and open [the studio](http://127.0.0.1:41783/) in the Codex in-app browser. One studio at a time controls the Mac. Use the same Codex tab if you pop it out or dock it. A second window shows **The studio is already open**. To move to another tab, first end any broadcast, close the original tab and click **Try again** in the other one. Keep the sending tab open while streaming. The Windows MCP server and guest rooms require Windows.
@@ -38,10 +69,16 @@ For **Shorts**, ask Codex to plan a finished portrait MP4 (up to 180 seconds and
 
 A fresh setup starts at **Public**. Saved visibility and existing events take precedence. Check the visibility and audience before every show. YouTube controls actual exposure and [notification delivery](https://support.google.com/youtube/answer/7389684?hl=en).
 
-1. Open **Review & go live**. The **Formats** control starts with **Wide + vertical · Fit** to keep the whole game visible. Switch to **Crop** for a centered portrait. The 9:16 preview is a local guide. On narrow screens press **Show** to expand it.
+1. Open **Review & go live**. The **Formats** control starts with **Wide + YouTube Fit** to keep the whole game visible. Switch to **Wide + YouTube Crop** for a centered portrait. The 9:16 preview is a local guide. On narrow screens press **Show** to expand it.
 2. Open **YouTube Studio** from Review. For an immediate show, choose **Stream**, set up the title, thumbnail, visibility, audience and Auto-start with a dedicated idle encoder assignment. Check **Vertical canvas → Edit layout** and match **Fit to phone width** or **Center crop** before starting. YouTube generates the vertical view from the one widescreen feed, keeping a shared link and chat. See [YouTube’s format guide](https://support.google.com/youtube/answer/2474026?hl=en).
 3. Return to Evani Live, select **Find stream** and choose the exact event. Verify the event ID, channel, title, sound, visibility, vertical layout and any assigned encoder before clicking **Go live**. Studio events retain their own listing. If a Studio event is unavailable, check Auto-start, channel, audience and stream assignment in Studio and refresh. Scheduled events allow reminders, but [YouTube excludes them from its vertical live feed](https://support.google.com/youtube/answer/13822251?hl=en).
 4. **Widescreen only** skips the vertical check and allows a new broadcast with the local Auto SEO listing. For an existing event, set **Vertical stream off** in YouTube Studio if needed. Review overrides last for this review. To change the default, use **Output quality → Formats** and **Save as defaults**. YouTube’s public API does not expose a switch or a readback for Vertical canvas.
+
+#### Reconnecting a YouTube stream on Mac
+
+If video delivery stops during a show, the studio displays **Reconnecting** and retries the original event for up to 90 seconds. Leave the studio open. Your watch link, chat, source and audio controls stay with the same event. **End stream** cancels recovery and ends the show. If YouTube finishes the event during the interruption, it cannot receive more video.
+
+New Mac events have **Auto-stop** disabled. For an existing event, turn **Enable Auto-stop** off in **YouTube Studio → Stream settings → Additional settings**, then refresh the event in Evani Live. If recovery times out, check the event in YouTube Studio. End it there if you are done.
 
 #### Custom 9:16 layout on Mac
 
@@ -140,6 +177,12 @@ Codex talks to a local MCP server over standard input and output. The server reu
 Use `live_control` for several changes in one call. It validates the argument shapes first and returns a compact summary of the new settings. A runtime error or a studio review stops later steps. Earlier changes stay in effect. Use the dedicated tools for actions such as signing in, going live and posting chat messages.
 
 After building, run `npm run bench:controls` to measure the local MCP round trip. It opens a hidden test studio, warms it up and reports the median and tail latency over 100 samples per operation. Startup is measured separately. Results exclude model time, screen repaint, hardware response and viewer delay.
+
+## Update an existing Windows x64 v1.4.1 installation
+
+From a checkout with the dependencies installed, run `node scripts/pack-studio-update.mjs` to build `release/Evani-Live-Studio-Windows-Update.zip`. It includes a verified local model, an updater and **READ ME FIRST.txt** with installation and rollback instructions. Extract into a separate folder. Keep the original permanent installation, runtime and helpers. Close Evani Live and Codex before updating. This package can also update a previous Producer preview.
+
+With Rust and the project dependencies installed on Windows x64, run `npm run typecheck` and `node scripts/check-windows.mjs` to test the Windows helper, panel, encoder layout, planner and updater. These checks use simulated inputs and leave devices closed.
 
 ## Build from source
 

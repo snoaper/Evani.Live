@@ -22,6 +22,7 @@ import type { LayerId, TiltPlan } from '../shared/liveLayout'
 import type { LiveMixer } from '../shared/liveMixer'
 import { mixerChains, type MixerInputs } from './liveMixerCore'
 import { zoomChain } from './liveZoomCore'
+import { dualOutputArgs, portraitGraph, type VerticalEncoder } from './liveVerticalCore'
 import { AUDIO_HZ, AUDIO_KBPS, KEYFRAME_SECONDS, widthOfHeight } from '../shared/liveQuality'
 
 // ---- Encoders ----
@@ -134,7 +135,8 @@ export function taglineFilter(o: { height: number; font: string; file: string; f
 }
 
 // What ffmpeg reads on its input to turn the clock on or off while it streams.
-export const clockCommand = (on: boolean): string => `c${CLOCK_FILTER} -1 enable ${on ? 1 : 0}\n`
+export const clockCommand = (on: boolean, custom = false): string =>
+  `c${CLOCK_FILTER} -1 enable ${on ? 1 : 0}\n` + (custom ? `cdrawtext@portraitClock -1 enable ${on ? 1 : 0}\n` : '')
 
 // ---- The capture's command ----
 //
@@ -349,6 +351,7 @@ export interface StreamPlan {
   // recorded, up to 2). When it ends the normal picture shows again in the same running stream.
   intro?: IntroInput | null
   output: string // rtmp(s)://… or a file (tests)
+  vertical?: VerticalEncoder | { mode: 'fit' | 'center' } // Studio handles fit/center on the single horizontal feed
   format?: string // default flv
   audioKbps?: number // AAC: 128 (YouTube's advice)
   audioHz?: 44100 | 48000 // the output's sample rate (48000; 44100 only if YouTube's health asks for it)
@@ -387,6 +390,7 @@ export const stackPresent = (st: Pick<StreamStack, 'camera' | 'screen' | 'banner
 // (slot 1 = the back); only the one whose turn it is for that slot is switched on, the others pass
 // the picture through. Changing the order is switching them on and off over stdin: no restart.
 export const overlayName = (id: LayerId, slot: number): string => `overlay@${id}${slot}`
+export const portraitCoverCommand = (on: boolean): string => `coverlay@portraitCover -1 enable ${on ? 1 : 0}\n`
 
 // The layers that are there, back to front.
 export const stackSlots = (order: readonly LayerId[], present: readonly LayerId[]): LayerId[] => {
@@ -411,20 +415,26 @@ export function stackEnableState(order: readonly LayerId[], on: Partial<Record<L
 // one command line every 0.1 s, so with `from` (what it was last told) only the overlays that change
 // are sent, the ones going on first: a swap of two layers is four lines, under half a second, and
 // nothing is ever missing from the picture in between.
-export function stackEnableCommands(order: readonly LayerId[], on: Partial<Record<LayerId, boolean>>, from?: StackState | null): string {
+export function stackEnableCommands(order: readonly LayerId[], on: Partial<Record<LayerId, boolean>>, from?: StackState | null, custom = false): string {
   const now = stackEnableState(order, on)
   const line = (key: string, v: boolean) => {
     const m = /^(camera|screen|banner)(\d)$/.exec(key) as RegExpExecArray
     return `c${overlayName(m[1] as LayerId, Number(m[2]))} -1 enable ${v ? 1 : 0}\n`
   }
   const keys = Object.keys(now).filter((k) => !from || from[k] !== now[k])
-  return [...keys.filter((k) => now[k]), ...keys.filter((k) => !now[k])].map((k) => line(k, now[k])).join('')
+  const lines = [...keys.filter((k) => now[k]), ...keys.filter((k) => !now[k])].map((k) => line(k, now[k]))
+  if (custom) for (const id of STACK_INPUTS) {
+    if (on[id] === undefined || (from && Object.keys(from).some((k) => k.startsWith(id) && from[k]) === on[id])) continue
+    lines.push(`coverlay@portrait_${id} -1 enable ${on[id] ? 1 : 0}\n`)
+  }
+  return lines.join('')
 }
 
 // Move one layer (every one of its overlays).
-export function stackMoveCommands(id: LayerId, slots: number, at: { x: number; y: number }): string {
+export function stackMoveCommands(id: LayerId, slots: number, at: { x: number; y: number }, custom = false): string {
   const lines: string[] = []
   for (let i = 1; i <= slots; i++) lines.push(`c${overlayName(id, i)} -1 x ${Math.round(at.x)}\nc${overlayName(id, i)} -1 y ${Math.round(at.y)}\n`)
+  if (custom && id === 'banner') lines.push(`coverlay@portrait_banner -1 x ${Math.round(at.x)}\ncoverlay@portrait_banner -1 y ${Math.round(at.y)}\n`)
   return lines.join('')
 }
 
@@ -432,10 +442,11 @@ export function stackMoveCommands(id: LayerId, slots: number, at: { x: number; y
 // top-left): the spot goes exactly where and as big as the layout wants it (`want`: liveLayout.ts
 // layoutPixels, the same numbers the Layout preview draws). A new place is a command to the running
 // stream; a new size means the camera's capture restarts at that size (`resize`). Never the stream.
-export function cameraSpotChange(cur: { x: number; y: number; w: number; h: number }, want: { x: number; y: number; w: number; h: number }, slots: number): { rect: { x: number; y: number; w: number; h: number }; resize: boolean; commands: string } {
+export function cameraSpotChange(cur: { x: number; y: number; w: number; h: number }, want: { x: number; y: number; w: number; h: number }, slots: number, custom = false): { rect: { x: number; y: number; w: number; h: number }; resize: boolean; commands: string } {
   const rect = { x: Math.round(want.x), y: Math.round(want.y), w: want.w, h: want.h }
   const resize = rect.w !== cur.w || rect.h !== cur.h
-  const commands = rect.x !== Math.round(cur.x) || rect.y !== Math.round(cur.y) ? stackMoveCommands('camera', slots, rect) : ''
+  let commands = rect.x !== Math.round(cur.x) || rect.y !== Math.round(cur.y) ? stackMoveCommands('camera', slots, rect) : ''
+  if (custom && resize) commands += `ccrop@portraitSpot -1 w ${rect.w}\nccrop@portraitSpot -1 h ${rect.h}\n`
   return { rect, resize, commands }
 }
 
@@ -462,17 +473,28 @@ export function videoGraph(p: StreamPlan): { graph: string; width: number; heigh
   }
   const parts = [src, clockFilter({ height, font: p.fonts.mono, on: p.clock })]
   if (p.taglineFile) parts.push(taglineFilter({ height, font: p.fonts.text, file: p.taglineFile, fps }))
-  if (!stacked || !st) return { graph: `${parts.join(',')}[vout]`, width, height }
+  const portrait = p.vertical?.mode === 'custom'
+    ? portraitGraph(p.vertical, width, height, parts.slice(1).map((part) =>
+        part.replace(CLOCK_FILTER, 'drawtext@portraitClock').replace(TAGLINE_FILTER, 'drawtext@portraitTagline')), stacked ? st : undefined)
+    : ''
+  if (!stacked || !st) {
+    const graph = portrait
+      ? `${src},split=2[wideBase][portraitBase];[wideBase]${parts.slice(1).join(',')}[vout];${portrait}`
+      : `${parts.join(',')}[vout]`
+    return { graph, width, height }
+  }
   // The picture, then the layers over it in the owner's order; the clock and the tagline on top of
   // everything (the delay check reads the clock).
-  const chain: string[] = [`[0:v]${zoomAt('yuv420p')}[b0]`]
+  const chain: string[] = [`[0:v]${zoomAt('yuv420p')}${portrait ? ',split=2[b0][portraitBase]' : '[b0]'}`]
   const n = present.length
   const slots = stackSlots(st.order, present)
   const alphaOf = (id: LayerId) => id !== 'camera' || p.stack?.camera?.format === 'rgba'
   present.forEach((id, k) => {
     const alpha = alphaOf(id)
     const zoom = p.zoom && id === 'screen' ? `,${zoomChain(width, height)}` : ''
-    chain.push(`[${k + 1}:v]format=${alpha ? 'yuva420p' : 'yuv420p'}${zoom},split=${n}${Array.from({ length: n }, (_, i) => `[${id}_${i + 1}]`).join('')}`)
+    const outputs = Array.from({ length: n }, (_, i) => `[${id}_${i + 1}]`)
+    if (portrait) outputs.push(`[portrait_${id}]`)
+    chain.push(`[${k + 1}:v]format=${alpha ? 'yuva420p' : 'yuv420p'}${zoom},split=${outputs.length}${outputs.join('')}`)
   })
   let cur = '[b0]'
   for (let slot = 1; slot <= n; slot++) {
@@ -485,6 +507,7 @@ export function videoGraph(p: StreamPlan): { graph: string; width: number; heigh
     }
   }
   chain.push(`${cur}${['format=nv12', ...parts.slice(1)].join(',')}[vout]`)
+  if (portrait) chain.push(portrait)
   return { graph: chain.join(';'), width, height }
 }
 
@@ -521,15 +544,29 @@ export function introParts(
   index: number,
   size: { width: number; height: number },
   fps: number,
-  audioIndex: number
+  audioIndex: number,
+  custom = false
 ): { input: string[]; video: (graph: string) => string; audio: string | null } {
   const from = intro.from && intro.from > 0 ? ['-ss', intro.from.toFixed(2)] : []
   // A local file is paced by -re. Recent FFmpeg builds reject an input queue
   // size here because the option now applies to the muxer.
   const input = ['-re', ...from, '-i', intro.file]
   const { width: w, height: h } = size
-  const video = (graph: string) =>
-    `${graph.replace(/\[vout\]$/, '[vbase]')};[${index}:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${fps},format=yuv420p[introv];[vbase][introv]${INTRO_OVERLAY}=x=0:y=0:eof_action=pass:format=yuv420:enable=1,format=nv12[vout]`
+  const video = (graph: string) => {
+    const fit = (width: number, height: number) =>
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,fps=${fps},format=yuv420p`
+    const overlay = '=x=0:y=0:eof_action=pass:format=yuv420:enable=1,format=nv12'
+    const base = graph.replace('[vout]', '[vbase]')
+    const wide = `${fit(w, h)}[introv];[vbase][introv]${INTRO_OVERLAY}${overlay}[vout]`
+    if (!custom) return `${base};[${index}:v]${wide}`
+    return [
+      base.replace('[portrait]', '[portraitUnderIntro]'),
+      `[${index}:v]split=2[wideClip][portraitClip]`,
+      `[wideClip]${wide}`,
+      `[portraitClip]${fit(h, w)}[portraitIntro]`,
+      `[portraitUnderIntro][portraitIntro]overlay@portraitIntro${overlay}[portrait]`,
+    ].join(';')
+  }
   const audio = intro.audio === false ? null : `[${index}:a]${INTRO_VOLUME}=volume=${introVolume(intro.volume)},aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${audioIndex}]`
   return { input, video, audio }
 }
@@ -537,15 +574,18 @@ export function introParts(
 // While it streams: the intro's volume (ffmpeg's command input, as the layers use).
 export const introVolumeCommand = (v: number): string => `c${INTRO_VOLUME} -1 volume ${introVolume(v)}\n`
 // Stop the intro now: hidden and silent (the file runs out unseen); the stream goes on.
-export const introStopCommands = (): string => `c${INTRO_OVERLAY} -1 enable 0\nc${INTRO_VOLUME} -1 volume 0\n`
+export const introStopCommands = (custom = false): string =>
+  `c${INTRO_OVERLAY} -1 enable 0\nc${INTRO_VOLUME} -1 volume 0\n` + (custom ? 'coverlay@portraitIntro -1 enable 0\n' : '')
 
 // Every argument of the one ffmpeg process that captures, encodes and sends the stream.
 // Inputs: the audio pipes (or a silent track: YouTube wants sound in every stream); the picture
 // comes from the filter graph itself. ffmpeg's own input stays open for `q` (stop) and the clock.
 export function buildStreamArgs(p: StreamPlan): string[] {
-  const { graph } = videoGraph(p)
+  const vertical = p.vertical?.mode === 'custom' ? p.vertical : undefined
+  const video = videoGraph(p)
+  const { graph } = video
   // ffmpeg takes one command line per period: re-stacking, the mixer and the zoom need 0.1 s
-  const quick = stackPresent(p.stack ?? {}).length > 0 || !!p.mixer || !!p.zoom || !!p.intro
+  const quick = stackPresent(p.stack ?? {}).length > 0 || !!p.mixer || !!p.zoom || !!p.intro || !!vertical
   const args = ['-hide_banner', '-loglevel', 'warning', '-progress', 'pipe:1', '-stats_period', quick ? '0.1' : '1', '-nostats']
   const audio: string[] = []
   let n = 0
@@ -607,7 +647,7 @@ export function buildStreamArgs(p: StreamPlan): string[] {
   let fullGraph = graph
   if (p.intro) {
     // after the silent track (if any), so the mix never ends when the intro does
-    const intro = introParts(p.intro, n++, videoGraph(p), Math.round(p.fps), mixN)
+    const intro = introParts(p.intro, n++, video, Math.round(p.fps), mixN, !!vertical)
     args.push(...intro.input)
     fullGraph = intro.video(graph)
     if (intro.audio) {
@@ -618,11 +658,14 @@ export function buildStreamArgs(p: StreamPlan): string[] {
   const mix = mixN > 1 ? `;${Array.from({ length: mixN }, (_, i) => `[a${i}]`).join('')}amix=inputs=${mixN}:duration=longest:normalize=0[aout]` : ''
   const aOut = mixN > 1 ? '[aout]' : '[a0]'
   args.push('-filter_complex', [fullGraph, ...audio].join(';') + mix)
-  args.push('-map', '[vout]', '-map', aOut)
+  args.push('-map', '[vout]')
+  if (vertical) args.push('-map', '[portrait]')
+  args.push('-map', aOut)
   args.push(...encoderArgs(p.encoder, { fps: p.fps, kbps: p.kbps, keyframeS: keyframeSeconds(p.latency) }), ...(p.encoderExtra ?? []))
   args.push('-fps_mode', 'cfr', '-r', String(Math.round(p.fps)))
   args.push('-c:a', 'aac', '-b:a', `${p.audioKbps ?? AUDIO_KBPS}k`, '-ar', String(p.audioHz ?? AUDIO_HZ), '-ac', '2')
   args.push('-max_muxing_queue_size', '1024', '-flush_packets', '1')
+  if (vertical) return [...args, ...dualOutputArgs(p.output, vertical.output)]
   args.push('-f', p.format ?? 'flv')
   if ((p.format ?? 'flv') === 'flv') args.push('-flvflags', 'no_duration_filesize')
   args.push(p.output)

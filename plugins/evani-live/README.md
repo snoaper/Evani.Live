@@ -48,9 +48,19 @@ Choose the account for your channel and review access on Google's page. Codex re
 
 Evani Live keeps the client and sign-in encrypted on this PC. Select the file only in the studio picker. Keep JSON, login codes and passwords out of chat. The optional API key can read public data but cannot authorize a broadcast.
 
+## Private planning and camera effects
+
+Open **Planner → Producer** before streaming. **Talk to Producer** starts a GPT-Live 1.2 audio call. Use **Draft my shows** and let Producer finish reading the ideas back. End the call, check times and agendas, then save the local drafts you want. Choose **Schedule on YouTube** separately. Planning uses your computer microphone and plays replies locally. Each conversation is limited to about $1 (just under 20 minutes).
+
+Use **Layout → Camera background** for local blur or a replacement image. Rehearse with the selected effect. The app saves a resized copy on this PC. Choose **Off** for the original picture.
+
 ## Broadcast
 
 Verify the title, visibility, source, sound and camera before you click **Go live**. The initial setting is Unlisted, which means anyone with the link can watch. Pick Private for a private broadcast. The final confirmation is in the studio window. Use **End stream** there to stop. Closing a Codex conversation does not end a broadcast.
+
+For dual-format shows, choose **Add 9:16 · Find stream** in Review. Select the Studio event, then match the Vertical canvas settings. Choose YouTube Fit or Crop for a single upload. **Wide + custom 9:16** requires a separate vertical key assigned to the same event in Studio. Check the Studio previews and allow twice the upload bitrate. [Mobile Shorts viewers see portrait](https://support.google.com/youtube/answer/2474026?hl=en), while a regular phone watch page stays wide. [Scheduled shows are excluded from the vertical live feed](https://support.google.com/youtube/answer/13822251?hl=en).
+
+**Agenda** in the private Dynamic panel keeps notes and completion marks off the program. Enable Producer to send the PC microphone, current and next topics, stream title and recent viewer chat to GPT-Live 1.2. Screen input is optional. The private cues expire in 15 seconds. Producer stops near $20 estimated spend per broadcast. Both Producer modes need a host API key in `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY`. Never enter the key in chat.
 
 ## Stream together
 

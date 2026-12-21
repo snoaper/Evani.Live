@@ -160,6 +160,8 @@ export interface CamSettings {
   zoom: number | null // a fine zoom on top of the lens (phone)
   ev: number // exposure steps
   torch: boolean
+  background?: 'off' | 'blur' | 'replace'
+  backgroundImage?: string // locally resized JPEG, never a path or remote URL
 }
 
 export const DEFAULT_CAM_SETTINGS: CamSettings = { fps: 30, quality: 'high', turn: false, stabilise: true, zoom: null, ev: 0, torch: false }
@@ -174,7 +176,18 @@ export function cleanCamSettings(raw: unknown, base: CamSettings = DEFAULT_CAM_S
   if (r.zoom === null || (typeof r.zoom === 'number' && Number.isFinite(r.zoom) && r.zoom > 0 && r.zoom <= 100)) out.zoom = r.zoom as number | null
   if (typeof r.ev === 'number' && Number.isFinite(r.ev)) out.ev = Math.round(Math.max(-40, Math.min(40, r.ev)))
   if (typeof r.torch === 'boolean') out.torch = r.torch
+  if (r.background === 'off' || r.background === 'blur' || r.background === 'replace') out.background = r.background
+  const image = r.backgroundImage
+  if (image === '' || image === null) out.backgroundImage = '' // propagate removal to every project's saved settings
+  else if (typeof image === 'string' && image.length <= 1_000_000 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image)) out.backgroundImage = image
+  if (out.background === 'replace' && !out.backgroundImage) out.background = 'blur'
   return out
+}
+
+export function cameraEffectChanged(before: CamSettings, after: CamSettings): boolean {
+  return (before.background ?? 'off') !== (after.background ?? 'off') ||
+    (after.background === 'replace' && before.backgroundImage !== after.backgroundImage) ||
+    before.turn !== after.turn
 }
 
 export const kbpsFor = (s: CamSettings, height: number, fps: number): number => {

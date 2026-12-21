@@ -11,6 +11,9 @@ export const bridge = {
   onRequests: (fn:Function) => listen('studio:requests',fn),
   onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
   onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),
+  planVoice: (request: import('./shared/plannerIPC').PlannerRequest): Promise<import('./shared/plannerIPC').PlannerResponse> => invoke('studio:planVoice', request),
+  onProducerCommand: (fn: (command: import('./shared/windowsProducerIPC').ProducerCommand) => void) => listen('live:producerCommand', fn),
+  producerReply: (reply: import('./shared/windowsProducerIPC').ProducerReply): Promise<string | null> => invoke('live:producerReply', reply),
 
   roomSettings: (): Promise<{ url: string; name: string; hostingHere: boolean }> => invoke('room:settings'),
   roomState: (): Promise<import('./shared/liveRoom').RoomState | null> => invoke('room:state'),
@@ -60,8 +63,14 @@ export const bridge = {
   livePickThumbnail: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:pickThumbnail', projectId),
   liveGoLive: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:goLive', projectId),
   liveStop: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:stop', projectId),
-  liveAnswer: (projectId: string, id: string, yes: boolean, withPoll?: boolean, listing?: import('./shared/liveSeo').StreamListing): Promise<import('./shared/liveStream').LiveResult> =>
-    invoke('live:answer', projectId, id, yes, withPoll, listing),
+  liveVerticalOptions: (projectId: string, confirmId: string): Promise<import('./shared/liveStream').LiveVerticalOptions> =>
+    invoke('live:verticalOptions', projectId, confirmId),
+  liveVerticalEvents: (projectId: string, confirmId: string): Promise<import('./shared/liveStream').LiveVerticalEvents> =>
+    invoke('live:verticalEvents', projectId, confirmId),
+  liveVerticalPick: (projectId: string, confirmId: string, eventId: string): Promise<import('./shared/liveStream').LiveResult> =>
+    invoke('live:verticalPick', projectId, confirmId, eventId),
+  liveAnswer: (projectId: string, id: string, yes: boolean, withPoll?: boolean, listing?: import('./shared/liveSeo').StreamListing, vertical?: import('./shared/liveStream').LiveVerticalChoice): Promise<import('./shared/liveStream').LiveResult> =>
+    invoke('live:answer', projectId, id, yes, withPoll, listing, vertical),
 
   liveDownloadTool: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:downloadTool'),
   liveCheckTool: (): Promise<{ ok: boolean }> => invoke('live:checkTool'),

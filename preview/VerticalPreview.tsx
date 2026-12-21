@@ -1,9 +1,31 @@
 import { defaultPortrait, moveLayer, type PortraitLayout, type Layer } from './portrait'
+import type { Channel } from './youtube'
 import type { PointerEvent, KeyboardEvent } from 'react'
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import './verticalPreview.css'
 
 type Mode = 'center' | 'fit'
+
+// YouTube can report receipt on a key, but only Studio shows the event's
+// vertical assignment. A local render is never evidence of receipt.
+export function verticalDelivery(channel?: Pick<Channel, 'verticalStatus' | 'verticalIssue' | 'phase'> | null) {
+  if (channel?.phase === 'Ending') return '9:16 ending'
+  if (channel?.phase === 'Reconnecting') return '9:16 reconnecting'
+  if (channel?.verticalIssue) return '9:16 interrupted'
+  switch (channel?.verticalStatus) {
+    case 'starting':
+      return '9:16 starting'
+    case 'encoding':
+      return 'Encoding 9:16 · Checking YouTube'
+    case 'receiving':
+      return 'YouTube receiving 9:16'
+    case 'stalled':
+      return '9:16 delivery problem · Check Studio'
+    default:
+      return '9:16 unverified · Check Studio'
+  }
+}
+
 interface Props {
   canvas: RefObject<HTMLCanvasElement | null>
   mode: Mode
@@ -204,7 +226,7 @@ export const VerticalPreview = memo(function VerticalPreview({ canvas, mode, edi
           id={id}
           width={270}
           height={480}
-          aria-label={editor ? 'Custom 9:16 output' : '9:16 framing · ' + framing}
+          aria-label={editor ? 'Custom 9:16 preview' : '9:16 framing · ' + framing}
         />
         {editing && <PortraitEditor {...editor} />}
       </div>
@@ -240,7 +262,13 @@ export const VerticalPreview = memo(function VerticalPreview({ canvas, mode, edi
         ) : (
           <>
             {customize || editor ? (
-              <button type="button" className="ev-customize" onClick={openEditor} ref={editButton}>
+              <button
+                type="button"
+                className="ev-customize"
+                onClick={openEditor}
+                ref={editButton}
+                title={customize ? 'Switch to two encoders and edit your 9:16 layout' : 'Edit your 9:16 layout'}
+              >
                 Edit 9:16
               </button>
             ) : (

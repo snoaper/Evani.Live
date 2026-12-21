@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { PRIVACY_NAME, type LivePrivacy } from '../src/shared/liveStream'
 import type { CalendarEvent, CalendarResponse } from './calendarTypes'
 import { request } from './channel'
@@ -7,15 +7,24 @@ import './discovery.css'
 
 export const isDual = (mode: Vertical) => mode === 'fit' || mode === 'center' || mode === 'custom'
 
+// A failure refreshing Shorts can accompany a complete set of upcoming live
+// events. Keep those events, but never accept another account's snapshot.
+export function studioEvents(result: CalendarResponse, revision?: string) {
+  if (!('snapshot' in result) || !revision || result.snapshot.accountRevision !== revision) throw Error()
+  const events = [...(result.snapshot.instant ?? []), ...result.snapshot.events]
+  if (!events.length && result.snapshot.warning) throw Error()
+  return events
+}
+
 type Picker = { mode: Vertical; change: (value: Vertical) => void; disabled: boolean }
 export function FormatPicker({ mode, change, disabled }: Picker) {
   return (
     <label className="ev-line">
       Formats
       <select value={mode} disabled={disabled} onChange={(e) => change(e.currentTarget.value as Vertical)}>
-        <option value="fit">Wide + vertical · Fit</option>
-        <option value="center">Wide + vertical · Crop</option>
         <option value="custom">Wide + custom 9:16</option>
+        <option value="fit">Wide + YouTube Fit</option>
+        <option value="center">Wide + YouTube Crop</option>
         <option value="portrait">Vertical only · Custom</option>
         <option value="off">Widescreen only</option>
       </select>
@@ -99,7 +108,12 @@ function VerticalKey({
         ))}
       </select>
       {error && <p role="alert">Couldn’t load keys. Check the channel and refresh.</p>}
-      {options?.length === 0 && <p role="status">Create a separate key in Studio, then refresh keys.</p>}
+      {options?.length === 0 && (
+        <p role="status">
+          No idle vertical keys found. Create a separate reusable RTMP key in Studio, assign it to the vertical encoder,
+          then refresh keys.
+        </p>
+      )}
       {titles?.some(duplicate) && <p role="status">Give duplicate keys unique names in Studio, then refresh keys.</p>}
     </div>
   )
@@ -121,8 +135,14 @@ export function Discovery({
   chooseVertical,
 }: Props) {
   const [results, setResults] = useState<CalendarEvent[]>()
+  const [keyRevision, setKeyRevision] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => {
+    setLoading(false)
+    return () => pending.current?.abort()
+  }, [mode])
   const dual = isDual(mode)
   const custom = mode === 'custom'
   const portrait = mode === 'portrait'
@@ -132,28 +152,36 @@ export function Discovery({
       ? 'https://studio.youtube.com/channel/' + encodeURIComponent(channelId) + '/livestreaming'
       : 'https://studio.youtube.com/'
   async function find() {
+    pending.current?.abort()
+    const requestController = new AbortController()
+    pending.current = requestController
+    if (event) chooseVertical()
     setResults(undefined)
     setLoading(true)
     setError('')
     try {
-      const result: CalendarResponse = await request('calendar', { action: 'list' })
-      if (
-        !('snapshot' in result) ||
-        result.snapshot.warning ||
-        !accountRevision ||
-        result.snapshot.accountRevision !== accountRevision
-      )
-        throw Error()
-      setResults([...(result.snapshot.instant ?? []), ...result.snapshot.events])
+      const result: CalendarResponse = await request('calendar', { action: 'list' }, requestController.signal)
+      if (requestController.signal.aborted) return
+      const events = studioEvents(result, accountRevision)
+      if (event) {
+        const fresh = events.find((item) => item.id === event.id)
+        if (!fresh?.canUse) {
+          setError('This event is no longer ready. Check its audience, encoder and Auto-start in Studio, then refresh.')
+          return
+        }
+        setKeyRevision((value) => value + 1)
+        select(fresh)
+      } else setResults(events)
     } catch {
-      setError('Could not refresh Studio. Check the connected channel and try again.')
+      if (!requestController.signal.aborted)
+        setError('Could not refresh Studio. Check the connected channel and try again.')
     } finally {
-      setLoading(false)
+      if (!requestController.signal.aborted) setLoading(false)
     }
   }
   return (
     <section className="ev-discovery" aria-label="YouTube discovery">
-      <FormatPicker mode={mode} change={change} disabled={disabled} />
+      <FormatPicker mode={mode} change={change} disabled={disabled || loading} />
       {privacy !== 'public' ? (
         <p>{PRIVACY_NAME[privacy]} streams are outside public discovery.</p>
       ) : event && !event.instant ? (
@@ -172,27 +200,39 @@ export function Discovery({
       )}
       {dual && (
         <>
+          <p>
+            {custom ? (
+              <>
+                <strong>Two feeds.</strong> Evani sends widescreen and your custom 9:16 layout to the same event.
+              </>
+            ) : (
+              <>
+                <strong>One feed.</strong> Evani sends widescreen. YouTube creates 9:16 when you enable it in Studio.
+                Choose Wide + custom 9:16 to send both from this Mac.
+              </>
+            )}
+          </p>
           <div className="ev-find">
             <a href={studio} target="_blank" rel="noopener noreferrer">
               YouTube Studio ↗
             </a>
-            {!event && (
-              <button type="button" disabled={disabled || loading} onClick={() => void find()}>
-                {loading ? 'Checking…' : 'Find stream'}
-              </button>
-            )}
+            <button type="button" disabled={disabled || loading} onClick={find}>
+              {loading ? 'Checking…' : event ? 'Refresh event' : 'Find stream'}
+            </button>
           </div>
           <p>
             {!event && 'In Studio, open Stream → '}
             <strong>Vertical canvas</strong> →{' '}
             {custom
-              ? 'Encoder. Assign a second key just for 9:16. Keep the main key for widescreen.'
+              ? 'Encoder. Assign a second key just for 9:16. If Encoder is missing, choose YouTube Fit or Crop.'
               : 'Edit layout → ' + (mode === 'fit' ? 'Fit to phone width.' : 'Center crop.')}{' '}
-            {event ? '' : 'Set the audience and Auto-start. Selecting an event uses its own listing.'}
+            {event
+              ? 'Refresh event after changes in Studio.'
+              : 'Set the audience and Auto-start, then find this event here.'}
           </p>
+          {error && <p role="alert">{error}</p>}
           {!event && (
             <div aria-live="polite">
-              {error && <p>{error}</p>}
               {results?.length === 0 && <p>No waiting events found. Finish setup in Studio and try again.</p>}
               {results?.map((row) => (
                 <button
@@ -214,10 +254,11 @@ export function Discovery({
           )}
         </>
       )}
-      {custom && event && eligible && (
+      {custom && event && eligible && !error && (
         <VerticalKey
+          key={keyRevision}
           accountRevision={accountRevision}
-          disabled={disabled}
+          disabled={disabled || loading}
           verticalStreamId={verticalStreamId}
           chooseVertical={chooseVertical}
         />
@@ -227,7 +268,7 @@ export function Discovery({
           <input
             type="checkbox"
             checked={confirmed}
-            disabled={disabled || !eligible || (custom && !verticalStreamId)}
+            disabled={disabled || !eligible || (dual && (loading || !!error)) || (custom && !verticalStreamId)}
             onChange={(e) => confirm(e.currentTarget.checked)}
           />
           <span>
@@ -238,7 +279,7 @@ export function Discovery({
               </>
             ) : (
               <>
-                {dual ? 'I checked Vertical canvas for this event. ' : ''}
+                {dual ? 'I enabled Vertical canvas and matched the layout in Studio. ' : ''}
                 {event.bound ? 'Use its assigned stream key.' : ''}
               </>
             )}

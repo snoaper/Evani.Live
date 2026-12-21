@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { setImmediate as flush } from 'node:timers/promises'
 import { build } from 'esbuild'
 
 const mocks = new Map([
@@ -24,7 +25,7 @@ const mocks = new Map([
   ['./youtubeKeychain', 'export const macYouTubeStore = () => null'],
   ['./calendarBridge', 'export const startCalendarBridge = async () => {}'],
   ['./youtubeConnection', 'export const createYouTubeConnection = () => ({view:()=>({accountRevision:"rev"})})'],
-  ['./replayQueue', 'export const createReplayQueue = () => ({})'],
+  ['./replayQueue', 'export const createReplayQueue = () => ({note(){},tick:async()=>{}})'],
 ])
 const { outputFiles } = await build({
   stdin: {
@@ -32,7 +33,7 @@ const { outputFiles } = await build({
     loader: 'ts',
     contents:
       readFileSync('preview/youtube.ts', 'utf8') +
-      '\nexport { changeAccount }; export {fake} from "node:child_process"; export function check(now:number){vertical?.check(now)}',
+      '\nexport { changeAccount, update }; export {fake} from "node:child_process"; export function check(now:number){vertical?.check(now)}',
   },
   bundle: true,
   platform: 'node',
@@ -62,12 +63,25 @@ function feed(id) {
 }
 async function setup(bound = true) {
   const api = {}
-  new Function('module', 'require', '__dirname', 'setInterval', outputFiles[0].text)(
+  let now = Date.now()
+  new Function('module', 'require', '__dirname', 'setInterval', 'Date', outputFiles[0].text)(
     api,
     createRequire(import.meta.url),
     resolve('preview'),
     () => ({ unref() {} }),
+    class extends Date {
+      static now() {
+        return now
+      }
+    },
   )
+  const advance = (ms) => {
+    now += ms
+  }
+  const tick = async () => {
+    await api.exports.update()
+    await flush()
+  }
   const { fake, youtube, changeAccount, check } = api.exports
   const portrait = feed('portrait')
   const feeds = [feed('wide'), portrait]
@@ -108,7 +122,7 @@ async function setup(bound = true) {
       if (route === 'liveStreams') {
         if (id) {
           fake.beforeRead?.(id)
-          return Response.json({ items: feeds.filter((item) => item.id === id) })
+          return Response.json({ items: feeds.filter((item) => id.split(',').includes(item.id)).reverse() })
         }
         assert.equal(u.searchParams.get('mine'), 'true')
         assert.equal(init.headers.Authorization, 'Bearer test')
@@ -139,7 +153,7 @@ async function setup(bound = true) {
     rate: 'standard',
     mp4: true,
   }
-  return { start, call, events, writes, feeds, portrait, fake, check }
+  return { start, call, events, writes, feeds, portrait, fake, check, tick, advance }
 }
 
 test('Review lists only owned idle reusable options, paginates and never returns keys', async () => {
@@ -270,4 +284,189 @@ test('a cached wide stream chosen for portrait is replaced before the next bindi
   assert.match(fake.procs[2].args.at(-1), /SECRET_replacement$/)
   assert.match(fake.procs[3].args.at(-1), /SECRET_newWide$/)
   await call('stop', { id: second })
+})
+
+test('a cached wide key that became active or changed between dual shows is never bound again', async () => {
+  for (const problem of ['busy', 'changed']) {
+    const { call, start, events, feeds, writes, fake } = await setup(false)
+    const { id } = await call('start', start)
+    await call('stop', { id })
+    delete events[0].contentDetails.boundStreamId
+    const previous = feed('newWide')
+    if (problem === 'busy') previous.status.streamStatus = 'active'
+    else previous.cdn.ingestionInfo.streamName = 'CHANGED_SECRET'
+    feeds.push(previous)
+    const initialWrites = writes.length
+    await assert.rejects(call('start', start))
+    assert.equal(writes.length, initialWrites)
+    assert.equal(fake.procs.length, 2)
+    assert.doesNotMatch(JSON.stringify(await call('state')), /SECRET|rtmps:/)
+  }
+})
+
+test('idle keys with noData informational warnings remain usable, while blocking errors stay excluded', async () => {
+  const { call, portrait, start, feeds } = await setup()
+  const options = async () => (await call('verticalOptions', { accountRevision: 'rev' })).options
+  for (const severity of ['error', 'unexpected']) {
+    portrait.status.healthStatus.configurationIssues = [{ type: 'videoIngestionStarved', severity }]
+    assert.deepEqual(await options(), [])
+    await assert.rejects(call('start', start))
+  }
+  for (const [i, severity] of ['warning', 'info'].entries()) {
+    feeds[i].status.healthStatus.configurationIssues = [{ type: 'videoBitrateLow', severity }]
+  }
+  assert.deepEqual(await options(), [{ id: 'portrait', title: 'portrait' }])
+  const result = await call('start', start)
+  assert.equal(result.vertical, true)
+  await call('stop', { id: result.id })
+})
+
+function progress(proc, count = 1) {
+  proc.stderr.write(`frame=${count}\ntotal_size=${count * 1024}\nprogress=continue\n`)
+}
+
+test('preflight rejects a late blocking issue even if YouTube repeats an old warning of the same type', async () => {
+  for (const severity of ['error', 'unknown']) {
+    const { call, portrait, start, fake, writes } = await setup()
+    const warning = { type: 'videoBitrateLow', severity: 'warning' }
+    portrait.status.healthStatus.configurationIssues = [warning]
+    fake.beforeRead = () => {
+      portrait.status.healthStatus.configurationIssues.push({ ...warning, severity })
+    }
+    await assert.rejects(call('start', start))
+    assert.deepEqual(fake.procs, [])
+    assert.deepEqual(writes, [])
+  }
+})
+
+test('portrait status requires fresh video and healthy receipt at the correct ingest, even in reordered results', async () => {
+  const { call, start, events, feeds, portrait, fake, tick, advance } = await setup()
+  const { id } = await call('start', start)
+  const [wide, secondary] = fake.procs
+  const verify = async (expected) => {
+    const state = await call('state')
+    assert.equal(state.verticalStatus, expected)
+    assert.doesNotMatch(JSON.stringify(state), /SECRET|rtmps:/)
+    return state
+  }
+  await verify('starting')
+  progress(wide)
+  events[0].status.lifeCycleStatus = 'live'
+  feeds[0].status = { streamStatus: 'active', healthStatus: { status: 'good' } }
+  await tick()
+  assert.equal((await verify('starting')).phase, 'Live')
+  const reads = []
+  fake.beforeRead = (id) => reads.push(id)
+  progress(secondary)
+  await tick()
+  assert.equal((await verify('encoding')).health, 'good')
+  portrait.status = { streamStatus: 'active', healthStatus: { status: 'ok' } }
+  advance(5000)
+  await tick()
+  assert.equal((await verify('receiving')).health, 'good')
+  assert.deepEqual(reads, ['wide,portrait', 'wide,portrait'])
+  advance(1000)
+  progress(wide, 2)
+  await verify('stalled')
+  progress(secondary, 2)
+  await verify('receiving')
+  advance(46000)
+  progress(secondary, 3)
+  await verify('unavailable')
+  events[0].status.lifeCycleStatus = 'complete'
+  await call('stop', { id })
+  await verify(undefined)
+})
+
+test('portrait receipt can be checked while waiting for the primary input without declaring the event live', async () => {
+  const { call, start, portrait, fake, tick } = await setup()
+  const { id } = await call('start', start)
+  portrait.status = { streamStatus: 'active', healthStatus: { status: 'good' } }
+  progress(fake.procs[1])
+  await tick()
+  const state = await call('state')
+  assert.equal(state.verticalStatus, 'receiving')
+  assert.equal(state.phase, 'Starting')
+  assert.equal(state.health, 'noData')
+  assert.equal(state.watchUrl, '')
+  await call('stop', { id })
+})
+
+test('bad, missing and changed portrait destinations cannot report receipt or mask wide health', async () => {
+  for (const [problem, status] of [
+    ['noData', 'stalled'],
+    ['bad', 'stalled'],
+    ['missing', 'unavailable'],
+    ['changed', 'unavailable'],
+  ]) {
+    const { call, start, events, feeds, portrait, fake, tick, advance } = await setup()
+    const { id } = await call('start', start)
+    events[0].status.lifeCycleStatus = 'live'
+    feeds[0].status = { streamStatus: 'active', healthStatus: { status: 'good' } }
+    portrait.status = { streamStatus: 'active', healthStatus: { status: 'good' } }
+    if (problem === 'missing') feeds.pop()
+    else if (problem === 'changed') portrait.cdn.ingestionInfo.streamName = 'CHANGED_SECRET'
+    else portrait.status.healthStatus.status = problem
+    advance(16000)
+    await call('chunk/' + id)
+    for (const proc of fake.procs) progress(proc)
+    await tick()
+    await tick()
+    const state = await call('state')
+    assert.equal(state.verticalStatus, status, problem)
+    assert.equal(state.health, 'good')
+    assert.equal(state.phase, 'Live')
+    assert.doesNotMatch(JSON.stringify(state), /SECRET|rtmps:/)
+    events[0].status.lifeCycleStatus = 'complete'
+    await call('stop', { id })
+  }
+})
+
+test('reconnect waits for the old portrait connection to release and then restarts both on the same event', async () => {
+  const { call, start, fake, portrait, writes, advance } = await setup()
+  const { id } = await call('start', start)
+  portrait.status.streamStatus = 'active'
+  const resume = () => call('resume', { id, generation: 0 })
+  const retry = resume()
+  fake.procs[1].emit('close')
+  assert.deepEqual(await retry, { status: 'wait' })
+  assert.equal(fake.procs.length, 2)
+  portrait.status.streamStatus = 'inactive'
+  advance(2100)
+  const ready = { status: 'ready', generation: 1, vertical: true }
+  assert.deepEqual(await resume(), ready)
+  assert.deepEqual(await resume(), ready)
+  assert.equal(fake.procs.length, 4)
+  assert.equal(fake.procs[1].args.at(-1), fake.procs[3].args.at(-1))
+  assert.equal((await call('state')).verticalStatus, 'starting')
+  await assert.rejects(call('verticalChunk/' + id))
+  await assert.rejects(call('verticalStop', { id, generation: 0 }))
+  await call('verticalChunk/' + id + '/1')
+  await call('stop', { id })
+  assert.deepEqual(writes, [])
+})
+
+test('a replaced, reassigned or persistently busy portrait key permits only safe wide recovery', async () => {
+  for (const reason of ['replaced', 'shared', 'busy']) {
+    const { call, start, fake, events, portrait, advance } = await setup()
+    const { id } = await call('start', start)
+    if (reason === 'replaced') portrait.cdn.ingestionInfo.streamName = 'CHANGED_SECRET'
+    if (reason === 'shared') events.push({ ...events[0], id: 'other', contentDetails: { boundStreamId: 'portrait' } })
+    if (reason === 'busy') portrait.status.streamStatus = 'active'
+    const resume = () => call('resume', { id, generation: 0 })
+    const retry = resume()
+    fake.procs[1].emit('close')
+    if (reason === 'busy') {
+      assert.deepEqual(await retry, { status: 'wait' })
+      advance(11000)
+    }
+    const result = await (reason === 'busy' ? resume() : retry)
+    assert.deepEqual(result, { status: 'ready', generation: 1, vertical: false })
+    assert.equal(fake.procs.length, 3)
+    assert.match(fake.procs[2].args.at(-1), /SECRET_wide$/)
+    const state = await call('state')
+    assert.equal(state.verticalStatus, 'unavailable')
+    assert.match(state.verticalIssue, /unavailable/)
+    await call('stop', { id })
+  }
 })

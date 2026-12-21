@@ -1,0 +1,304 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { build } from 'esbuild'
+
+// Exercise the real Windows strip wiring and producer engine without Electron,
+// microphone access, an encoder, credentials or requests to OpenAI/YouTube.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evani-win-producer-'))
+const outfile = path.join(dir, 'producer.cjs')
+process.env.VIBEDECK_HEADLESS = '1'
+process.env.EVANI_LIVE_TEST_DIR = dir
+process.env.EVANI_OPENAI_API_KEY = 'test-only'
+test.after(() => fs.rmSync(dir, { force: true, recursive: true }))
+await build({
+  stdin: {
+    resolveDir: process.cwd(),
+    contents: `
+      export { fixture } from './src/main/liveStream'
+      export { selectProject } from './src/main/store'
+      export { inputs } from './src/main/producerModel'
+      export { channels, frames } from './src/main/windowsProducerMedia'
+      export { attachWindowsProducer } from './src/renderer/src/windowsProducerBridge'
+      export { peers } from './src/renderer/src/windowsPeer'
+    `,
+  },
+  outfile,
+  platform: 'node',
+  format: 'cjs',
+  bundle: true,
+  plugins: [
+    {
+      name: 'producer-bridge-fixture',
+      setup(b) {
+        b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents:
+            "module.exports={app:{getPath:()=>process.env.EVANI_LIVE_TEST_DIR,getVersion:()=>'test',getAppPath:()=>process.env.EVANI_LIVE_TEST_DIR}}",
+        }))
+        b.onResolve({ filter: /\?raw$/ }, (a) => ({
+          path: path.resolve(a.resolveDir, a.path.slice(0, -4)),
+          namespace: 'raw',
+        }))
+        b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: fs.readFileSync(a.path), loader: 'text' }))
+        b.onLoad({ filter: /windowsProducerMedia\.ts$/ }, () => ({
+          contents: `
+        export const channels = [], frames = []
+        export function startProducerMedia(o) {
+          const c = { ...o, stopped: false, stop() { c.stopped = true } }
+          channels.push(c)
+          return c
+        }
+        export function producerFrame(rpc, pout, masks) {
+          return new Promise(resolve => frames.push({ pout, masks, resolve }))
+        }
+      `,
+        }))
+        b.onLoad({ filter: /producerModel\.ts$/ }, () => ({
+          contents: `
+        export const inputs = []
+        export class ProducerModelError extends Error {}
+        export async function exchangeProducer(key,sdp,context,signal) {
+          inputs.push({ sdp, context, signal })
+          return 'answer'
+        }
+      `,
+        }))
+        b.onLoad({ filter: /windowsPeer\.ts$/ }, () => ({
+          contents: `
+        export const peers = []
+        export function startWindowsPeer(callbacks, screen) {
+          const p = {
+            callbacks, screen, contexts: [], pcm: [], frames: [], closed: false,
+            context(x) { p.contexts.push(x) }, audio(x) { p.pcm.push(x) },
+            frame(x) { p.frames.push(x) }, close() { p.closed = true }
+          }
+          peers.push(p)
+          return p
+        }
+      `,
+        }))
+        b.onLoad({ filter: /[\\/]main[\\/]liveStream\.ts$/ }, (a) => ({
+          loader: 'ts',
+          contents:
+            fs.readFileSync(a.path, 'utf8').replace('win.webContents.send(LIVE_UPDATE, liveView(id))', 'void id') +
+            `
+          export const fixture = {
+            set(session, strip, send) {
+              live = session
+              stripRun = strip
+              stripSent = ''
+              win = send ? { isDestroyed: () => false, webContents: {
+                isCrashed: () => false, isDestroyed: () => false, mainFrame: { send }, send: () => {}
+              }} : null
+            },
+            sample() { return live.producer.sample(live.producer.peer) },
+            breaks, studioOf, stripEvent, pushStrip, producerState, producerDisconnected, addChat
+          }
+        `,
+        }))
+      },
+    },
+  ],
+})
+
+const {
+  fixture: f,
+  selectProject,
+  channels,
+  frames,
+  inputs,
+  peers,
+  attachWindowsProducer,
+} = createRequire(import.meta.url)(outfile)
+const { id: projectId } = selectProject(dir)
+
+test('only the private panel can turn coaching on, and safe state follows the host’s live inputs', async (t) => {
+  const settings = f.studioOf(projectId).saved.settings
+  settings.mic = true
+  settings.showTagline = false
+  const child = { exitCode: null, signalCode: null }
+  const session = {
+    projectId,
+    phase: 'starting',
+    sourceId: 'screen:123',
+    stats: {},
+    listing: { title: 'Three models' },
+    chat: [],
+    stripWant: true,
+    strip: { handle: '123', monitor: { x: 0, width: 3440, height: 1440 }, strip: { x: 2560 } },
+    cropRight: 880,
+    producerPlan: { id: 'monday', playlist: 'First prompt\nSecond prompt', notes: 'Private draft' },
+    micHeardAt: Date.now(),
+    mixerHas: { mic: true },
+    helper: { rpc: {} },
+    sound: { micPipe: 'chosen', plan: { mic: { kind: 'pc', on: true } } },
+    stream: child,
+    capture: child,
+    video: { out: 'base', width: 1280, height: 720 },
+    layer: { stacked: true },
+    screen: { on: true, relay: { out: 'cropped', width: 1280, height: 720 } },
+    pip: { on: true, rect: { x: 900, y: 440, w: 380, h: 280 } },
+  }
+  let excluded = false
+  let feed
+  const strip = {
+    barUp: () => true,
+    panelsUp: () => true,
+    panelsExcluded: () => excluded,
+    post: (value) => {
+      feed = value
+    },
+  }
+  const commands = []
+  let listen
+  const detach = attachWindowsProducer({
+    onProducerCommand(fn) {
+      listen = fn
+      return () => {
+        listen = undefined
+      }
+    },
+    producerReply(reply) {
+      return session.producer.reply(reply)
+    },
+  })
+  f.set(session, strip, (channel, command) => {
+    assert.equal(channel, 'live:producerCommand')
+    commands.push(command)
+    listen(command)
+  })
+  t.after(() => {
+    session.producer?.dispose()
+    detach()
+    f.set(null, null)
+  })
+  const sdp = (p) => 'v=0\r\nm=audio 9 RTP\r\nm=application 9 SCTP\r\n' + (p.screen ? 'm=video 9 RTP\r\n' : '')
+  const connect = async (p) => {
+    assert.equal(await p.callbacks.exchange(sdp(p)), 'answer')
+    p.callbacks.status('connected')
+    f.pushStrip()
+  }
+  const send = (action, from = 'panels') => f.stripEvent({ event: 'page', data: { type: 'producer', action } }, from)
+  const start = { type: 'enable', on: true }
+  f.pushStrip()
+  assert.equal(feed.producer, undefined)
+  excluded = true
+  f.pushStrip()
+  assert.deepEqual(feed.producer.agenda.topics, ['First prompt', 'Second prompt'])
+  send(start)
+  assert.equal(feed.producer.enabled, false)
+  const agenda = { topics: ['Test speed', 'Try memory'], current: 1, done: [true, false] }
+  send({ type: 'agenda', agenda })
+  assert.deepEqual(feed.producer.agenda, agenda)
+  session.phase = 'live'
+  send(start, 'bar')
+  assert.equal(peers.length, 0)
+  send(start)
+  assert.equal(peers[0].screen, false)
+  assert.equal(channels.length, 0)
+  await connect(peers[0])
+  assert.equal(channels[0].micPipe, 'chosen')
+  assert.equal(inputs[0].context.topic, 'Try memory')
+  assert.equal(feed.producer.status, 'Listening')
+  channels[0].onPCM('AQID')
+  assert.deepEqual(peers[0].pcm, ['AQID'])
+  const first = commands[0].id
+  assert.equal(await session.producer.reply({ type: 'offer', id: first, sdp: sdp(peers[0]) }), null)
+  assert.equal(frames.length, 0)
+  send({ type: 'screen', on: true })
+  assert.ok(peers[0].closed)
+  assert.ok(channels[0].stopped)
+  assert.ok(inputs[0].signal.aborted)
+  assert.equal(peers[1].screen, true)
+  assert.equal(await session.producer.reply({ type: 'offer', id: first, sdp: sdp(peers[1]) }), null)
+  assert.equal(inputs.length, 1)
+  await connect(peers[1])
+  assert.equal(frames[0].pout, 'cropped')
+  assert.deepEqual(frames[0].masks, [session.pip.rect])
+  frames[0].resolve('data:image/jpeg;base64,abc')
+  await Promise.resolve()
+  assert.deepEqual(peers[1].frames, ['data:image/jpeg;base64,abc'])
+  f.addChat(session, [{ id: '1', text: 'Which model?', at: Date.now(), author: 'someone' }])
+  await wait(60)
+  assert.deepEqual(peers[1].contexts.at(-1).chat, [{ id: '1', text: 'Which model?' }])
+  peers[1].callbacks.cue({ kind: 'chat', text: 'Check the second run.' })
+  await wait(60)
+  assert.equal(feed.producer.cues[0].text, 'Check the second run.')
+  assert.doesNotMatch(JSON.stringify({ inputs, commands, feed }), /Private draft|test-only/)
+  assert.ok(feed.producer.cost > 0)
+  settings.mixer.mic.muted = true
+  f.pushStrip()
+  assert.ok(peers[1].closed)
+  assert.ok(channels[1].stopped)
+  channels[1].onPCM('AQID')
+  assert.deepEqual(peers[1].pcm, [])
+  assert.equal(feed.producer.active, false)
+  assert.deepEqual(feed.producer.cues, [])
+  settings.mixer.mic.muted = false
+  f.pushStrip()
+  const pending = peers[2].callbacks.exchange(sdp(peers[2]))
+  f.breaks.add(projectId)
+  f.pushStrip()
+  await assert.rejects(pending)
+  assert.ok(peers[2].closed)
+  assert.ok(inputs[2].signal.aborted)
+  f.breaks.delete(projectId)
+  f.pushStrip()
+  const spent = feed.producer.cost
+  session.cropRight = null
+  f.pushStrip()
+  assert.ok(peers[3].closed)
+  assert.equal(feed.producer, undefined)
+  session.cropRight = 880
+  f.pushStrip()
+  assert.equal(feed.producer.cost, spent)
+  assert.deepEqual(feed.producer.agenda, agenda)
+  await connect(peers[4])
+  peers[4].callbacks.status('closed')
+  assert.ok(peers[4].closed)
+  assert.equal(peers[5].closed, false)
+  await connect(peers[5])
+  f.producerDisconnected()
+  assert.ok(peers[5].closed)
+  assert.ok(channels.at(-1).stopped)
+  f.pushStrip()
+  assert.equal(feed.producer.enabled, false)
+  assert.match(feed.producer.status, /disconnected/)
+  send(start)
+  session.producer.dispose()
+  assert.ok(peers.at(-1).closed)
+  session.producer = undefined
+  f.pushStrip()
+  assert.equal(feed.producer.enabled, false)
+  assert.deepEqual(feed.producer.agenda, { topics: agenda.topics, current: 0, done: [false, false] })
+  session.producer.dispose()
+  session.producer = undefined
+  session.producerPlan.playlist = 'Revised plan'
+  f.pushStrip()
+  assert.deepEqual(feed.producer.agenda.topics, ['Revised plan'])
+
+  // A stalled screen relay should not leave a paid video session running.
+  send({ type: 'screen', on: true })
+  send(start)
+  await connect(peers.at(-1))
+  for (let i = 0; i < 4; i++) {
+    const pending = i ? f.sample() : Promise.resolve()
+    frames.at(-1).resolve(null)
+    await pending
+  }
+  f.pushStrip()
+  assert.equal(feed.producer.screenAvailable, false)
+  assert.equal(peers.at(-1).screen, false)
+  await connect(peers.at(-1))
+  channels.at(-1).onPCM('AQID')
+  assert.deepEqual(peers.at(-1).pcm, ['AQID'])
+  send({ type: 'screen', on: false })
+  assert.equal(feed.producer.status, 'Listening')
+  send({ type: 'screen', on: true })
+  assert.equal(peers.at(-1).screen, true)
+})

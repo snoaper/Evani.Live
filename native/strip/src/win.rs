@@ -694,8 +694,13 @@ fn start_view_in(hwnd: HWND, data_dir: &Path, page: Page) -> Result<(), String> 
                     let mut p = PWSTR::null();
                     if a.WebMessageAsJson(&mut p).is_ok() {
                         let text = take_pwstr(p);
-                        if text.len() <= 4096 {
+                        // The producer can send 30 topics of 160 characters, including JSON escapes.
+                        // Keep the original cap on all other WebView actions.
+                        if text.len() <= 32 * 1024 {
                             let data = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                            if text.len() > 4096 && (data["type"] != "producer" || data["action"]["type"] != "agenda") {
+                                return Ok(());
+                            }
                             // where the typing boxes are: kept here for WM_MOUSEACTIVATE, not an action
                             match typing_boxes_of(&data) {
                                 Some(boxes) => *TYPING_BOXES.lock().unwrap_or_else(|p| p.into_inner()) = boxes,

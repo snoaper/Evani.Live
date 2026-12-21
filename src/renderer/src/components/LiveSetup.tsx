@@ -23,6 +23,7 @@ import { api } from '../util'
 import { fetchTestClip } from '../phoneCamPreview'
 import { useMacCameras } from './LiveMacCameras'
 import LiveLayoutPanel from './LiveLayoutPanel'
+import { CameraBackground } from './CameraBackground'
 import LiveDeckEditor from './LiveDeckEditor'
 import LiveBrandingEditor from './LiveBranding'
 import LivePlanner from './LivePlanner'
@@ -544,6 +545,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
           <p className="lsu-hint small muted" data-test="lsu-camera-hint">
             Every scene in every project uses this camera{streaming ? '; saving changes it on air now' : ''}.
           </p>
+          {!mac && <CameraBackground view={view} pid={pid} act={act} busy={busy} />}
           <label className="lsu-row">
             <span className="lsu-label">Microphone</span>
             <select value={draft.micId} onChange={(e) => set({ micId: e.target.value })} data-test="lsu-mic">
@@ -564,6 +566,9 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
             <input type="checkbox" className="lsu-switch" role="switch" checked={draft.desktopAudio} onChange={(e) => set({ desktopAudio: e.target.checked })} data-test="lsu-desktop-audio" />
             <span className="small">{draft.desktopAudio ? 'On' : 'Off'}</span>
           </label>
+          {!mac && view.settings.cam.background && view.settings.cam.background !== 'off' && draft.cameraId && (
+            <p className="lsu-hint small muted">Test videos include your selected camera background.</p>
+          )}
           <TestRecording pid={pid} micName={micName} disabled={locked} cameraId={mac ? null : draft.cameraId || null} camera={view.camera} macCameraId={mac && macCams.access === 'granted' ? macCams.id : null} />
           <details className="lsu-more">
             <summary>All cameras and microphones (keys, hide, camera settings)</summary>
@@ -800,10 +805,14 @@ function TestRecording({ pid, micName, disabled, cameraId, camera, macCameraId }
     }
   }
   const go = () => void start()
+  const testing = test?.state === 'recording'
+  const label = testing
+    ? test.note + (test.left < test.seconds ? ` ${test.left} s` : '')
+    : state === 'recording' ? `Recording… ${Math.max(0, left)} s` : 'Test recording'
   return (
     <div className="lsu-test-rec" data-test="lsu-test-recording">
-      <button type="button" className="primary" disabled={disabled || state === 'recording' || !!waitClip} onClick={go} data-test="lsu-test-rec-go">
-        ● {state === 'recording' ? `Recording… ${Math.max(0, left)} s` : 'Test recording'}
+      <button type="button" className="primary" disabled={disabled || testing || state === 'recording' || !!waitClip} onClick={go} data-test="lsu-test-rec-go">
+        ● {label}
       </button>
       {state === 'done' && url && (video ? <video src={url} controls playsInline className="lsu-test-video" data-test="lsu-test-rec-play" /> : <audio src={url} controls className="lsu-test-audio" data-test="lsu-test-rec-play" />)}
       {state === 'failed' && (
@@ -811,7 +820,7 @@ function TestRecording({ pid, micName, disabled, cameraId, camera, macCameraId }
           {problem || 'The microphone couldn’t be opened here.'}
         </span>
       )}
-      {state === 'idle' && <span className="small muted">Records 5 seconds here and plays it back. Nothing goes online.</span>}
+      {!testing && state === 'idle' && <span className="small muted">Records 5 seconds here and plays it back. Nothing goes online.</span>}
     </div>
   )
 }

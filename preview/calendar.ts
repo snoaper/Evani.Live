@@ -82,6 +82,7 @@ function entry(b: yt.YtBroadcast | null, channelId: string): CalendarEvent | nul
     latency: b.latency ?? null,
     dvr: b.dvr,
     autoStart: b.autoStart ?? null,
+    autoStop: b.autoStop ?? null,
     instant,
     bound,
     canUse: b.autoStart === true && b.madeForKids != null && (bound ? key(b.boundStreamId) : !instant),
@@ -200,7 +201,13 @@ export function createCalendar(context: () => Context, store = createCalendarSto
         throw new Problem('A matching stream may already be scheduled. Refresh the calendar before trying again.')
       if (plan.startAt.getTime() <= Date.now()) throw new Problem('Choose a future time to schedule on YouTube.')
       recent.set(duplicate, Date.now() + 120000)
-      b = await yt.createBroadcast(c, { ...plan, latency: 'low', dvr: true, madeForKids: f.madeForKids })
+      b = await yt.createBroadcast(c, {
+        ...plan,
+        latency: 'low',
+        dvr: true,
+        madeForKids: f.madeForKids,
+        enableAutoStop: false,
+      })
     }
     current(ctx)
     const event = entry(b, ctx.channelId)
@@ -208,6 +215,8 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     const warnings: string[] = []
     if (event.privacy !== f.privacy || event.start !== f.start || event.madeForKids !== f.madeForKids)
       warnings.push('YouTube returned different settings. Check the time, audience and visibility in YouTube Studio.')
+    if (input.action === 'create' && event.autoStop === true)
+      warnings.push('Turn off Auto-stop in YouTube Studio to keep this event open if the encoder disconnects.')
     if (input.action === 'create' && hasId) {
       try {
         store.remove(id!, version!)

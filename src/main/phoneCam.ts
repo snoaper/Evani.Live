@@ -80,6 +80,8 @@ import {
   type TestAudio
 } from './phoneCamCore'
 import { claimAllows, reopenDelayMs, type CamWant } from './camFeedCore'
+import { connectCameraEffect } from './cameraEffect'
+import { cameraEffectPlan, createJpegReader } from './cameraEffectCore'
 
 // A test copy of Evani.App (as src/main/health.ts decides) never touches adb or a camera.
 const headless = process.env.VIBEDECK_HEADLESS === '1' || process.argv.includes('--smoke-test')
@@ -164,8 +166,8 @@ export function setCaptureSpawnForTest(fn: Spawner | null): void {
   captureSpawnForTest = fn
 }
 const captureWarnings = new WeakMap<ChildProcess, { bytes: number; lastAt: number }>()
-function spawnCapture(file: string, args: string[], stdin: boolean): ChildProcess {
-  const proc = captureSpawnForTest ? captureSpawnForTest(file, args) : spawn(file, args, { windowsHide: true, stdio: [stdin ? 'pipe' : 'ignore', 'ignore', 'pipe'] })
+function spawnCapture(file: string, args: string[], stdin: boolean, stdout = false): ChildProcess {
+  const proc = captureSpawnForTest ? captureSpawnForTest(file, args) : spawn(file, args, { windowsHide: true, stdio: [stdin ? 'pipe' : 'ignore', stdout ? 'pipe' : 'ignore', 'pipe'] })
   const warnings = { bytes: 0, lastAt: 0 }
   captureWarnings.set(proc, warnings)
   // FFmpeg can block on a full stderr pipe before sending its next picture. Drain it and keep only numeric evidence.
@@ -449,7 +451,8 @@ export function recheckPhone(serial: unknown): { ok: true } | { ok: false; error
 //
 // ws://127.0.0.1:<port>/<token>, on this computer only. Binary messages: 1 + JSON (a stream header:
 // codec, size, fps), 2 + flags(1) + pts(8) + data (a packet; flags 1 config, 2 key frame),
-// 3 + JPEG (a webcam's preview picture), 4 + bytes (a test clip's part), 5 (the clip's end).
+// 3 + JPEG (a webcam's preview picture), 4 + bytes (a test clip's part), 5 (the clip's end),
+// 6 + JPEG (live webcam after the selected background effect, before the layout crop).
 
 let previewServer: { server: http.Server; wss: WebSocketServer; port: number; token: string } | null = null
 const viewers = new Set<WebSocket>()
@@ -781,6 +784,14 @@ function startWebcamSession(sourceId: string, name: string, settings: CamSetting
 }
 
 let webcamPreview: ChildProcess | null = null
+function sendWebcamPicture(s: Session, jpeg: Buffer, tag: 3 | 6): void {
+  if (s !== session || s.ended || s.kind !== 'webcam') return
+  s.stats.frames++
+  if (!viewers.size || !s.uses.has('preview')) return
+  const msg = Buffer.concat([Buffer.from([tag]), jpeg])
+  for (const ws of viewers) if (ws.readyState === ws.OPEN && ws.bufferedAmount < 2 << 20) ws.send(msg)
+}
+
 function syncWebcamPreview(): void {
   const s = session
   const want = !!s && s.kind === 'webcam' && s.uses.has('preview') && !s.uses.has('live') && !claims.size && !(test.state === 'recording')
@@ -795,27 +806,9 @@ function syncWebcamPreview(): void {
   if (!ff || !name) return
   const p = track(spawn(ff, webcamPreviewArgs(name), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }))
   webcamPreview = p
-  let buf = Buffer.alloc(0)
-  p.stdout?.on('data', (d: Buffer) => {
-    buf = Buffer.concat([buf, d])
-    // mpjpeg: "--ffmpeg\r\nContent-type: image/jpeg\r\nContent-length: N\r\n\r\n<N bytes>"
-    for (;;) {
-      const headEnd = buf.indexOf('\r\n\r\n')
-      if (headEnd < 0) break
-      const len = Number(/Content-length:\s*(\d+)/i.exec(buf.subarray(0, headEnd).toString('latin1'))?.[1])
-      if (!Number.isFinite(len) || len <= 0 || len > 4 << 20) {
-        buf = buf.subarray(headEnd + 4)
-        continue
-      }
-      if (buf.length < headEnd + 4 + len) break
-      const jpeg = buf.subarray(headEnd + 4, headEnd + 4 + len)
-      buf = buf.subarray(headEnd + 4 + len)
-      s.stats.frames++
-      const msg = Buffer.concat([Buffer.from([3]), jpeg])
-      for (const ws of viewers) if (ws.readyState === ws.OPEN && ws.bufferedAmount < 2 << 20) ws.send(msg)
-    }
-    if (buf.length > 8 << 20) buf = Buffer.alloc(0)
-  })
+  p.stdout?.on('data', createJpegReader((jpeg) => {
+    if (webcamPreview === p) sendWebcamPicture(s, jpeg, 3)
+  }))
   let err = ''
   p.stderr?.on('data', (d) => (err = (err + d).slice(-2000)))
   p.on('exit', (code) => {
@@ -1029,10 +1022,30 @@ export interface CameraCapture {
 }
 
 // canvas: the camera spot's see-through layer (phoneCamCore.ts fitFilter); none: the picture itself.
-export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: import('./phoneCamCore').CamCanvas | null }): CameraCapture | null {
+export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: import('./phoneCamCore').CamCanvas | null; onEffectFailure?: () => void }): CameraCapture | null {
   const ff = hooks.ffmpeg()
   if (!ff || headless) return null
   const webcam = webcamNameOf(sourceId)
+  const capture = (args: string[], stdin: boolean) => {
+    const plan = cameraEffectPlan(args, o.settings)
+    if (!plan) return track(spawnCapture(ff, args, stdin))
+    const proc = track(spawnCapture(ff, plan.capture, stdin, true))
+    const writer = track(spawnCapture(ff, plan.relay, true))
+    let previewAt = 0
+    try {
+      connectCameraEffect(proc, writer, o.settings, (jpeg) => {
+        if (!webcam || !session || session.sourceId !== sourceId || Date.now() < previewAt) return
+        previewAt = Date.now() + 100
+        sendWebcamPicture(session, jpeg, 6)
+      }, () => o.onEffectFailure?.())
+    } catch {
+      // Do not retry on the unmodified path when the background is unavailable.
+      kill(writer)
+      kill(proc)
+      o.onEffectFailure?.()
+    }
+    return proc
+  }
   const claim: Claim = { ...wantOf(sourceId, o.settings), settings: o.settings }
   // Let go of the claim (and the connection's "live" use when it was the last one).
   const unclaim = () => {
@@ -1050,7 +1063,7 @@ export function cameraCapture(sourceId: string, o: { width: number; height: numb
     claims.add(claim)
     if (s) use(s, 'live', true)
     syncWebcamPreview()
-    const proc = track(spawnCapture(ff, webcamCaptureArgs({ name: webcam, width: o.width, height: o.height, fps: 30, turn: o.settings.turn, output: o.output, canvas: o.canvas }), false))
+    const proc = capture(webcamCaptureArgs({ name: webcam, width: o.width, height: o.height, fps: 30, turn: o.settings.turn, output: o.output, canvas: o.canvas }), false)
     webcamsOpen.set(proc, webcam)
     proc.on('exit', () => {
       webcamsOpen.delete(proc)
@@ -1070,7 +1083,28 @@ export function cameraCapture(sourceId: string, o: { width: number; height: numb
   claims.add(claim)
   reopenAttempt = 0
   use(s, 'live', true)
-  const proc = track(spawnCapture(ff, phoneCaptureArgs({ codec: 'h264', width: o.width, height: o.height, turn: o.settings.turn, output: o.output, canvas: o.canvas }), true))
+  const proc = capture(phoneCaptureArgs({ codec: 'h264', width: o.width, height: o.height, turn: o.settings.turn, output: o.output, canvas: o.canvas }), true)
+  const consumer = attachPhoneCapture(proc, s)
+  const stop = () => {
+    taps.delete(consumer)
+    unclaim()
+    try {
+      proc.stdin?.end()
+    } catch {
+      // Gone.
+    }
+    setTimeout(() => kill(proc), 800).unref?.()
+  }
+  proc.on('exit', () => {
+    taps.delete(consumer)
+    unclaim()
+  })
+  return { proc, stop }
+}
+
+// Shared by the stream and background-enabled test recordings. Only the
+// camera decoder receives these packets. The recorder accepts masked JPEGs.
+function attachPhoneCapture(proc: ChildProcess, s: Session): Consumer {
   proc.stdin?.on('error', () => undefined)
   let started = false
   // Fed by whichever connection is current (taps): another lens, a new frame rate or a connection
@@ -1098,21 +1132,7 @@ export function cameraCapture(sourceId: string, o: { width: number; height: numb
   }
   taps.add(consumer)
   if (s.header) s.requestKey()
-  const stop = () => {
-    taps.delete(consumer)
-    unclaim()
-    try {
-      proc.stdin?.end()
-    } catch {
-      // Gone.
-    }
-    setTimeout(() => kill(proc), 800).unref?.()
-  }
-  proc.on('exit', () => {
-    taps.delete(consumer)
-    unclaim()
-  })
-  return { proc, stop }
+  return consumer
 }
 
 // The phone's microphone for the stream or a test video: ffmpeg reads it straight from the USB
@@ -1228,7 +1248,11 @@ export async function recordTest(o: { sourceId: string | null; settings: CamSett
   const s = webcam ? null : sessionFor(o.sourceId, o.settings, 'test')
   if (!webcam && (!s || s.kind !== 'phone')) return { ok: false, error: 'That camera isn’t available right now.' }
   const seconds = Math.max(3, Math.min(30, Math.round(o.seconds)))
-  test = { state: 'recording', seconds, left: seconds, clipId: null, note: 'Recording…' }
+  const effect = o.settings.background === 'blur' || o.settings.background === 'replace'
+  let effectStarted: number | null = null
+  let effectFailure = false
+  let effectCamera: ChildProcess | null = null
+  test = { state: 'recording', seconds, left: seconds, clipId: null, note: effect ? 'Preparing camera background…' : 'Recording…' }
   hooks.emit()
   let mic: PhoneMic | null = null
   let relay: { path: string; stop: () => void } | null = null
@@ -1261,7 +1285,34 @@ export async function recordTest(o: { sourceId: string | null; settings: CamSett
       const lines = err.split(/\r?\n/).filter(Boolean)
       return (lines.filter((l) => /error|invalid|could not|cannot|failed|no such/i.test(l)).pop() ?? lines.pop())?.slice(0, 200) || 'The test video wasn’t made.'
     }
-    if (s) {
+    if (effect) {
+      // Neither the device nor its unmodified video ever goes to this recorder.
+      // No temporary raw clip is created and there is no fallback to stream copy.
+      const fit = { width: 1280, height: 720, turn: o.settings.turn, output: 'pipe:1' }
+      const input = s
+        ? phoneCaptureArgs({ ...fit, codec: s.header?.codec ?? 'h264' })
+        : webcamCaptureArgs({ ...fit, fps: 30, name: webcam as string })
+      const plan = cameraEffectPlan(input, o.settings)
+      if (!plan) throw Error('Camera background unavailable.')
+      effectCamera = track(spawnCapture(ff, plan.capture, !!s, true))
+      if (s) consumer = attachPhoneCapture(effectCamera, s)
+      const args = testRecordArgs({ video: { kind: 'effect', encoder: hooks.encoderArgs() }, audio, seconds, output: file })
+      proc = recorder = track(spawnCapture(ff, args, true))
+      proc.stderr?.on('data', chunk => (err = (err + chunk).slice(-3000)))
+      let previewAt = 0
+      connectCameraEffect(effectCamera, proc, o.settings, jpeg => {
+        if (!webcam || !session || session.sourceId !== o.sourceId || Date.now() < previewAt) return
+        previewAt = Date.now() + 100
+        sendWebcamPicture(session, jpeg, 6)
+      }, () => { effectFailure = true }, {
+        seconds,
+        onStart: () => {
+          effectStarted = performance.now()
+          test.note = 'Recording…'
+          hooks.emit()
+        }
+      })
+    } else if (s) {
       // The phone: its packets go to ffmpeg as MPEG-TS with their own times (createClipVideoFeed),
       // counted from the moment the sound starts (see testRecordArgs).
       const codec = s.header?.codec ?? 'h264'
@@ -1332,24 +1383,36 @@ export async function recordTest(o: { sourceId: string | null; settings: CamSett
       proc.stderr?.on('data', (chunk) => (err = (err + chunk).slice(-3000)))
     }
     const ticker = setInterval(() => {
-      test.left = Math.max(0, test.left - 1)
+      if (effect) {
+        if (effectStarted === null) return
+        test.left = Math.max(0, seconds - Math.floor((performance.now() - effectStarted) / 1000))
+      } else test.left = Math.max(0, test.left - 1)
       hooks.emit()
     }, 1000)
     const stopIn = setTimeout(() => {
+      if (effect) {
+        effectFailure = true
+        kill(proc)
+        return
+      }
       try {
         proc.stdin?.end()
       } catch {
         // Gone.
       }
-    }, (seconds + 1.5) * 1000)
-    const code = await new Promise<number>((res) => proc.on('exit', (c) => res(c ?? 1)))
+    }, (seconds + (effect ? 15 : 1.5)) * 1000)
+    const code = await new Promise<number>((res) => {
+      proc.once('exit', (c) => res(c ?? 1))
+      proc.once('error', () => res(1))
+    })
     clearInterval(ticker)
     clearTimeout(stopIn)
+    if (effect && (effectFailure || effectStarted === null)) throw Error('The camera background could not be recorded. No video saved.')
     if (code !== 0 || !fs.existsSync(file) || fs.statSync(file).size < 1000) throw new Error(lastLine())
     pruneClips()
     const size = fs.statSync(file).size
     test = { state: 'ready', seconds, left: 0, clipId: id, note: `${seconds} seconds, ${(size / 1e6).toFixed(1)} MB${audio ? '' : ', no sound'}. The phone’s own video, copied as it is.` }
-    if (webcam) test.note = `${seconds} seconds, ${(size / 1e6).toFixed(1)} MB${audio ? '' : ', no sound'}.`
+    if (webcam || effect) test.note = `${seconds} seconds, ${(size / 1e6).toFixed(1)} MB${audio ? '' : ', no sound'}.`
     return { ok: true }
   } catch (e) {
     // A camera another app holds (Windows Camera, a video call) says so in plain words (cameraStopWords).
@@ -1362,6 +1425,7 @@ export async function recordTest(o: { sourceId: string | null; settings: CamSett
     if (consumer) {
       taps.delete(consumer)
     }
+    kill(effectCamera)
     if (recorder && running(recorder)) kill(recorder)
     relay?.stop()
     mic?.stop()

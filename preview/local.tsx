@@ -1,6 +1,8 @@
+import { useProducer } from './Producer'
 import { paintScreen, type PortraitLayout } from './portrait'
 import { publishVertical } from './verticalUpload'
-import { VerticalPreview } from './VerticalPreview'
+import { VerticalPreview, verticalDelivery } from './VerticalPreview'
+import { isDual } from './Discovery'
 import { Replays } from './Replays'
 import type { Vertical } from './preferences'
 import { drawClosedScene, studioScenes as scenes, type ProgramMode } from './scenes'
@@ -178,6 +180,11 @@ function Studio() {
   const [download, setDownload] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null)
   const recorder = useRef<MediaRecorder | null>(null)
+  const liveUpload = useRef<ReturnType<typeof publish> | null>(null)
+  useEffect(() => () => liveUpload.current?.dispose(), [])
+  useEffect(() => {
+    if (yt?.phase === 'Live' && yt.encoderLastProgressAt) liveUpload.current?.recovered(yt.encoderLastProgressAt)
+  }, [yt?.phase, yt?.encoderLastProgressAt])
   const mix = useRef<ReturnType<typeof createMix> | null>(null)
   const device = info.device
   const setDevice = (id: string) => setInfo((old) => ({ ...old, device: id }))
@@ -273,7 +280,7 @@ function Studio() {
       }
     }
     const leaving = (event: BeforeUnloadEvent) => {
-      if (recorder.current?.state === 'recording' || starting) {
+      if (liveUpload.current || recorder.current?.state === 'recording' || starting) {
         event.preventDefault()
         event.returnValue = true
       }
@@ -288,6 +295,12 @@ function Studio() {
   }, [starting, mac.screens])
   const mic = !!sources.mic
   const camera = !!sources.camera
+  const producer = useProducer({
+    mix, canvas: format === 'portrait' ? portraitRef : canvas,
+    onAir:sending, live:sending && yt?.phase === 'Live',
+    mic:mic && info.gain > 0 && !pending.mic, hold:onProgram?'Paused · intro':mode==='break'?'Paused · break':'',
+    share: macSource?.id, eventId: scheduled?.id,
+  })
   // Warn about the routing, never a quiet moment in a working audio feed.
   const noStreamAudio = (!mic || info.gain === 0) && (!desktop || mac.trackMuted || info.desktopGain === 0)
   const audioWarning = 'No stream audio. Check mic or desktop.'
@@ -583,10 +596,12 @@ function Studio() {
     player.stop()
     let stream: MediaStream | undefined,
       secondary: MediaRecorder | undefined,
-      stopVertical: (() => void) | undefined,
       id = ''
     setActiveFormat(format)
     try {
+      if (isDual(format) && !scheduled) throw Error('Use Find stream to select the event in YouTube Studio.')
+      if (format === 'custom' && !verticalStreamId)
+        throw Error('Choose and confirm the separate vertical key in Review.')
       const mimeType = ['video/webm;codecs=vp8,opus', 'video/mp4'].find((t) => window.MediaRecorder?.isTypeSupported(t))
       if (!mimeType) throw Error('This browser cannot encode video for YouTube.')
       const mixer = audio()
@@ -601,17 +616,25 @@ function Studio() {
       if (custom && !portraitCanvas.getContext('2d'))
         throw Error('Vertical canvas unavailable. Check your output format.')
       repaint.current()
-      stream = clock.capture(format === 'portrait' ? portraitCanvas : canvas.current!)
       const sound = mixer.out.stream.getAudioTracks()[0]
-      stream.addTrack(sound)
       const settings = { mimeType, videoBitsPerSecond: kbps * 1000, audioBitsPerSecond: 160000 }
-      const r = new MediaRecorder(stream, settings)
+      let secondaryStream: MediaStream | undefined
       if (format === 'custom') {
-        if (!verticalStreamId || !scheduled) throw Error('Review your vertical encoder assignment before going live.')
-        const second = clock.capturePortrait(portraitCanvas)
-        second.addTrack(sound)
-        secondary = new MediaRecorder(second, settings)
+        const pair = clock.captureDual(canvas.current!, portraitCanvas, sound)
+        stream = pair.wide
+        secondaryStream = pair.portrait
+        try {
+          secondary = new MediaRecorder(secondaryStream, settings)
+        } catch {
+          throw Error('Cannot encode the 9:16 feed. Try 720p or use a YouTube Fit or Crop layout.')
+        }
+      } else {
+        stream = clock.capture(format === 'portrait' ? portraitCanvas : canvas.current!)
+        stream.addTrack(sound)
       }
+      const primaryStream = stream
+      const renew = () => new MediaRecorder(primaryStream, settings)
+      const r = renew()
       const result = await request('start', {
         confirm: 'GO LIVE',
         ...(secondary && { verticalStreamId, confirmVertical: 'USE VERTICAL ENCODER' }),
@@ -634,13 +657,25 @@ function Studio() {
         openingPoll: wantsOpeningPoll(startWithPoll, audience !== 'general'),
       })
       id = result.id
-      if (secondary && !result.vertical)
-        throw Error('Vertical encoder unavailable. Check your assignment in YouTube Studio.')
-      publish(
-        r,
+      if (secondary && result.vertical !== true)
+        throw Error('Vertical encoder unavailable. Check Vertical canvas → Encoder in Studio, then refresh the event.')
+      liveUpload.current = publish({
+        recorder: r,
+        renew,
         id,
-        (error) => {
-          stopVertical?.()
+        generation: result.generation ?? 0,
+        vertical: !!secondary && result.vertical === true,
+        startVertical: (generation) => {
+          try {
+            const next = generation === 0 ? secondary : secondaryStream && new MediaRecorder(secondaryStream, settings)
+            if (next) return publishVertical(next, id, setNotice, openingBufferMs, generation, true)
+          } catch {
+            void request('verticalStop', { id, generation }).catch(() => {})
+            setNotice('Vertical output could not reconnect. Widescreen is still running.')
+          }
+        },
+        finish: (error) => {
+          liveUpload.current = null
           setActiveFormat(undefined)
           player.stop()
           if (stream) clock.release(stream)
@@ -651,20 +686,14 @@ function Studio() {
           setReviewFormat(undefined)
           setNotice(error)
         },
-        setQueue,
-        openingBufferMs,
-      )
-      if (secondary) {
-        stopVertical = publishVertical(secondary, id, setNotice, openingBufferMs)
-        r.addEventListener('stop', stopVertical, { once: true })
-      }
+        status: setQueue,
+        startupMs: openingBufferMs,
+      })
       player.encoding()
-      recorder.current = r
       setPublished(listing)
       setSending(true)
       setPanel('')
     } catch (e) {
-      stopVertical?.()
       setActiveFormat(undefined)
       player.stop()
       if (stream) clock.release(stream)
@@ -790,7 +819,12 @@ function Studio() {
       {sending && yt?.phase === 'Live' && yt.dvr != null && <span> · DVR {yt.dvr ? 'on' : 'off'}</span>}
       {activeFormat === 'portrait' && <span> · 9:16 only</span>}
       {activeFormat === 'custom' && (
-        <span> · {recording ? '9:16 recording' : yt?.verticalIssue ? 'Wide only' : 'Wide + 9:16'}</span>
+        <span role="status">
+          {' '}· {recording ? '9:16 recording' : starting ? 'Preparing both feeds' : verticalDelivery(yt)}
+        </span>
+      )}
+      {(activeFormat === 'fit' || activeFormat === 'center') && (
+        <span> · {recording ? 'Widescreen recording' : 'Widescreen feed · Check 9:16 in YouTube Studio'}</span>
       )}
       {yt?.verticalIssue && <span role="alert"> · {yt.verticalIssue}</span>}
       {queue && <span role="status"> · {queue}</span>}
@@ -822,7 +856,7 @@ function Studio() {
   return (
     <>
       <StudioHome
-        watchUrl={yt?.phase === 'Live' ? yt.watchUrl : null}
+        watchUrl={sending && yt?.watchUrl ? yt.watchUrl : null}
         chat={<Chat key={live ? 'broadcast' : 'offline'} state={yt ?? undefined} />}
         subscribers={yt?.subscribers}
         viewers={yt?.viewers}
@@ -954,6 +988,7 @@ function Studio() {
           },
         }}
         local={{
+          producer,
           banner,
           verticalToggle: (
             <button
@@ -964,11 +999,19 @@ function Studio() {
               title={
                 format === 'off'
                   ? 'Activate a vertical layout'
-                  : 'Vertical layout selected. Confirm YouTube setup in Review. Click to turn it off.'
+                  : custom
+                    ? 'Custom layout selected. Confirm the output in Review. Click to turn it off.'
+                    : 'YouTube creates 9:16 from widescreen. Confirm Vertical canvas in Studio. Click to turn it off.'
               }
               onClick={() => setReviewFormat(format === 'off' ? lastVertical.current : 'off')}
             >
-              {format === 'off' ? 'Activate vertical' : 'Vertical on'}
+              {format === 'off'
+                ? 'Activate vertical'
+                : format === 'custom'
+                  ? 'Dual output'
+                  : format === 'portrait'
+                    ? '9:16 only'
+                    : 'YouTube 9:16'}
             </button>
           ),
           verticalPreview: format !== 'off' && !calendarOpen && !replayOpen && (
@@ -1382,7 +1425,7 @@ function Studio() {
         arrange={arrange}
         review={() => (recording ? recorder.current?.stop() : setPanel(panel === 'review' ? '' : 'review'))}
         end={() => {
-          if (sending && recorder.current?.state === 'recording') recorder.current.stop()
+          if (sending) liveUpload.current?.stop()
         }}
       />
     </>

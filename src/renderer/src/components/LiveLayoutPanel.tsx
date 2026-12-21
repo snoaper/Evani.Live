@@ -12,7 +12,7 @@
 // the same stage over the whole window (Esc closes it). Main side: src/main/liveStream.ts
 // (setLayout, sceneOp, setBanner, setStagePreview).
 
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { LiveIntroStage } from './LiveIntroVideo'
 import { createPortal } from 'react-dom'
 import type { LiveResult, LiveSceneView, LiveView } from '../../../shared/liveStream'
@@ -28,6 +28,7 @@ import { ShortcutTools } from './LiveDevices'
 import { SET_KEY_HELP } from '../../../shared/liveDevices'
 import { stageMarks } from '../../../shared/liveGoLive'
 import { CameraHandles, CropControls } from './CameraFrame'
+import { CameraBackground } from './CameraBackground'
 import { cameraGeometry, defaultCrop, frameRadius, type CameraFrame } from '../../../shared/cameraFrame'
 
 type Act = (key: string, fn: () => Promise<LiveResult | { ok: boolean }>, ok?: string) => void
@@ -230,7 +231,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
     startDrag,
     feedUrl: running ? feedUrl : null,
     camUrl: running ? camUrl : null,
-    camTurn: view.settings.cam.turn,
+    camSettings: view.settings.cam,
     mainCam,
     camTitle,
     camWords,
@@ -377,6 +378,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
           </select>
         </div>
 
+        <CameraBackground view={view} pid={pid} act={act} busy={busy} />
         {layout.camera.on && !mainCam && <div>
           <CropControls frame={cameraFrame} change={editor.change} />
           <label className="row small">
@@ -589,7 +591,7 @@ interface StageProps {
   startDrag: (part: Part, mode: 'move' | 'size', e: ReactPointerEvent<HTMLElement>) => void
   feedUrl: string | null // the screen's live feed
   camUrl: string | null // the camera's live picture
-  camTurn: boolean
+  camSettings: LiveView['settings']['cam']
   mainCam: boolean // a camera is the main picture: it fills the frame, the screen layer is hidden
   camTitle: string
   camWords: string // what the camera spot says before its picture arrives
@@ -607,6 +609,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
   const [screenLive, setScreenLive] = useState(false)
   const [feedNote, setFeedNote] = useState<string | null>(null) // why there is no picture (main's plain line)
   const [camLive, setCamLive] = useState(false)
+  const [effectNote, setEffectNote] = useState('')
 
   useEffect(() => {
     const el = ref.current
@@ -643,13 +646,22 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
 
   // The camera's own decoded video, fitted with black bars as the stream fits it.
   const cam = p.live ? p.camUrl : null
-  useEffect(() => {
+  const { background, backgroundImage, turn } = p.camSettings
+  const effect = !!background && background !== 'off'
+  useLayoutEffect(() => {
     const c = camCanvas.current
-    if (!cam || !c) return
     setCamLive(false)
-    const h = openPreview(cam, c, (s: PreviewStats) => setCamLive(s.decoded > 0), () => undefined, { maxFps: () => p.fps.current })
+    setEffectNote('')
+    if (!cam || !c) return
+    // Erase the previous scene before a new background starts loading.
+    c.width = 0
+    const h = openPreview(cam, c, (s: PreviewStats) => setCamLive(s.decoded > 0), () => undefined, {
+      maxFps: () => effect ? Math.min(20, p.fps.current) : p.fps.current,
+      settings: p.camSettings,
+      effectNote: setEffectNote
+    })
     return () => h.close()
-  }, [cam])
+  }, [cam, sc.layout.camera.sourceId, background, backgroundImage, turn])
 
   const scale = size.w / W
   const scaleY = size.h / H // the stage has a border, so its inside is a hair off the stream's shape: each way scaled by its own size
@@ -669,7 +681,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
   const handle = (part: Part) => <span className="live-stage-size" onPointerDown={(e) => p.startDrag(part, 'size', e)} title="Drag to size" aria-hidden="true" />
   // where the camera's picture goes: the whole frame (the main picture) or the camera spot
   const camPlace = p.mainCam ? { left: 0, top: 0, width: '100%', height: '100%', zIndex: 1 } : px.camera ? { ...fr(px.camera), zIndex: zOf('camera') } : null
-  const camWaiting = !p.camUrl || !camLive
+  const camWaiting = !p.camUrl || !camLive || !!effectNote
   const b = p.cameraFrame.box
   const media = cameraGeometry(p.cameraFrame, sc.cameraAspect)
   const cropStyle: CSSProperties | undefined = !p.mainCam && layout.camera.crop ? {
@@ -721,8 +733,8 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
       )}
       {camPlace && (
         <div className={`live-stage-camera${camWaiting ? ' waiting' : ''}${p.mainCam ? ' main' : ''}`} style={{ ...camPlace, borderRadius: cropStyle ? frameRadius(p.cameraFrame) : undefined }} aria-hidden="true" data-test="live-stage-camera-picture" title={p.camTitle}>
-          <canvas ref={camCanvas} style={cropStyle} className={p.camTurn ? 'turned' : ''} data-test="live-stage-camera-video" />
-          {camWaiting && <span className="live-stage-wait ellipsis small">{p.mainCam || px.camera ? p.camWords : ''}</span>}
+          <canvas ref={camCanvas} style={cropStyle} className={turn && !effect ? 'turned' : ''} data-test="live-stage-camera-video" />
+          {camWaiting && <span className="live-stage-wait ellipsis small">{p.mainCam || px.camera ? effectNote || p.camWords : ''}</span>}
         </div>
       )}
       {!p.mainCam && (px.camera || (p.editor.edit && p.editor.open)) && (

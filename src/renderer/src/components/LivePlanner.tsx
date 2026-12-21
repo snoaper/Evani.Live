@@ -18,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveView } from '../../../shared/liveStream'
 import { PLAN_PRIVACIES, PLAN_WEEKS, PRIVACY_WORD, SCHEDULE_LEAD_MS, canReschedule, fieldWords, newShowId, planPrivacy, planThumbWords, planWeeks, sameDay, scheduleReview, startOfWeek, type PlanPrivacy, type PlanYtView, type PlannedStream } from '../../../shared/liveShow'
 import { api } from '../util'
+import { VoicePlanner } from './VoicePlanner'
 import type { Act, Busy } from './LiveStudio'
 
 const DAY = 86_400_000
@@ -233,6 +234,19 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
       <section className="lsu-card lpl-cal" aria-label="Planned streams" data-test="lpl-calendar">
         <div className="lpl-cal-head">
           <h3>Planner</h3>
+          <VoicePlanner
+            key={pid}
+            request={api.planVoice}
+            available={(view.phase === 'idle' || view.phase === 'error') && !view.lockedBy && view.camera?.test.state !== 'recording'}
+            save={async ({ title, topics }, at) => {
+              const playlist = topics.join('\n')
+              if (playlist.length > 2000) throw Error('Shorten the agenda to 2,000 characters.')
+              const value = { ...blankPlan(at, plans.map(p => p.id)), title, playlist, privacy: 'private' as const }
+              const result = await api.liveShow(pid, { op: 'savePlan', value })
+              if (!result.ok) throw Error(result.error || 'Check the planner before trying again.')
+              setFrom(startOfWeek(at))
+            }}
+          />
           <span className="small muted">{plans.filter((p) => p.at >= now - DAY).length} planned ahead</span>
           <span className="spacer" />
           <button type="button" className="small" onClick={() => setFrom(from - 7 * DAY)} aria-label="A week earlier" data-test="lpl-prev">

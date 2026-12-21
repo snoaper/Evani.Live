@@ -3,3 +3,4 @@
 *.exe binary
 *.jar binary
 *.zip binary
+*.tflite binary

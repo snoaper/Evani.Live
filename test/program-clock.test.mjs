@@ -178,3 +178,68 @@ test('both outputs sample the same paint and release video without stopping shar
   clock.stop()
   assert.equal(other.track.readyState, 'ended')
 })
+
+function dualFixture(t, height = 720) {
+  const log = []
+  const { clock, advance } = studio(t, () => log.push('paint'))
+  const camera = (name, width, height) => {
+    const media = stream(() => log.push(name))
+    media.addTrack = t.mock.fn()
+    return { width, height, captureStream: () => media, media }
+  }
+  const wide = camera('wide', (height * 16) / 9, height)
+  const portrait = camera('portrait', height, (height * 16) / 9)
+  const clone = { kind: 'audio', readyState: 'live', stop: t.mock.fn() }
+  const sound = { ...clone, stop: t.mock.fn(), clone: () => clone }
+  return { clock, advance, log, wide, portrait, clone, sound }
+}
+
+for (const height of [720, 1080]) {
+  test(
+    'paired canvas capture has a shared paint clock, isolated mixer tracks and deterministic release at ' +
+      height +
+      'p',
+    (t) => {
+      const { clock, advance, log, wide, portrait, clone, sound } = dualFixture(t, height)
+      const pair = clock.captureDual(wide, portrait, sound)
+      assert.equal(pair.wide, wide.media)
+      assert.equal(pair.portrait, portrait.media)
+      assert.equal(wide.media.addTrack.mock.calls[0].arguments[0], sound)
+      assert.equal(portrait.media.addTrack.mock.calls[0].arguments[0], clone)
+      clock.start()
+      advance(33)
+      assert.deepEqual(log, ['paint', 'wide', 'portrait', 'paint', 'wide', 'portrait'])
+      clock.release(pair.wide)
+      clock.stop()
+      assert.equal(sound.stop.mock.callCount(), 0)
+      assert.equal(clone.stop.mock.callCount(), 1)
+      assert.equal(wide.media.track.readyState, 'ended')
+      assert.equal(portrait.media.track.readyState, 'ended')
+    },
+  )
+}
+
+test('mis-sized canvases and dead mixer audio fail closed before obtaining either capture', (t) => {
+  const { clock, wide, portrait, sound } = dualFixture(t)
+  assert.throws(() => clock.captureDual(wide, wide, sound), /9:16/)
+  assert.throws(() => clock.captureDual(wide, portrait, { ...sound, readyState: 'ended' }), /audio/)
+  assert.equal(wide.media.track.readyState, 'live')
+  assert.equal(portrait.media.track.readyState, 'live')
+  clock.captureDual(wide, portrait, sound)
+  clock.stop()
+})
+
+test('partial dual capture failure releases both videos and the clone without invalidating the mixer or retry', (t) => {
+  const { clock, wide, portrait, sound, clone } = dualFixture(t)
+  portrait.media.addTrack = () => {
+    throw Error('Missing recorder')
+  }
+  assert.throws(() => clock.captureDual(wide, portrait, sound), /Missing recorder/)
+  assert.equal(sound.stop.mock.callCount(), 0)
+  assert.equal(clone.stop.mock.callCount(), 1)
+  assert.equal(wide.media.track.readyState, 'ended')
+  assert.equal(portrait.media.track.readyState, 'ended')
+  const retry = stream(() => {})
+  assert.equal(clock.capture({ captureStream: () => retry }), retry)
+  clock.stop()
+})

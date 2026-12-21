@@ -138,10 +138,11 @@ export function controlTools(p: Project): StudioTool[] {
         id ? (xs.find((x) => x.id === id) ?? fail('Unknown ID.')) : xs
       const { playlist, folder, ...music } = v.settings.mixer.music
       const mixer = { ...v.settings.mixer, music }
+      const { backgroundImage, ...cam } = v.settings.cam
       switch (section) {
         case 'settings':
           return answer({
-            settings: { ...v.settings, mixer, linkSharp: linkSharpOn() },
+            settings: { ...v.settings, cam, mixer, linkSharp: linkSharpOn() },
             defaults: v.defaults,
             thumbnail: v.meta.thumbnail ? path.basename(v.meta.thumbnail) : null,
             extras: sh.extras,

@@ -3,17 +3,22 @@ import { studioHeaders } from './windowId'
 const maxChunk = 1024 * 1024
 const timeout = 10_000
 
-// The two recorders share audio. The primary owns the event and closes both
+// The recorders share a mix. The primary owns the event and closes both
 // encoders on normal shutdown. Only a separate portrait failure needs a POST.
 export function publishVertical(
   recorder: MediaRecorder,
   id: string,
   report: (message: string) => void,
   delayMs: number,
+  generation = 0,
+  keepTrack = false,
 ): () => void {
+  const path = '/youtube/verticalChunk/' + id + (generation ? '/' + generation : '')
   const started = performance.now()
   const queue: { data: Blob; at: number }[] = []
   const controller = new AbortController()
+  const [video] = recorder.stream.getVideoTracks()
+  const [audio] = recorder.stream.getAudioTracks()
   let bytes = 0
   let lastData = started
   let sending = false
@@ -28,6 +33,8 @@ export function publishVertical(
     clearTimeout(startup)
     controller.abort()
     queue.length = 0
+    video?.removeEventListener('ended', lostTrack)
+    audio?.removeEventListener('ended', lostTrack)
     recorder.ondataavailable = recorder.onerror = recorder.onstop = null
     if (recorder.state !== 'inactive') {
       try {
@@ -36,7 +43,13 @@ export function publishVertical(
         // A failing recorder can already be shutting down.
       }
     }
-    for (const track of recorder.stream.getVideoTracks()) track.stop()
+    if (!keepTrack) for (const track of recorder.stream.getVideoTracks()) track.stop()
+  }
+
+  // A MediaRecorder can continue to emit audio-only blobs after the canvas
+  // track ends. That is not a working portrait feed, even if uploads succeed.
+  function lostTrack() {
+    fail('The browser lost the vertical picture or its audio mix.')
   }
 
   function fail(reason: string) {
@@ -45,7 +58,7 @@ export function publishVertical(
     void fetch('/youtube/verticalStop', {
       method: 'POST',
       headers: studioHeaders,
-      body: JSON.stringify({ id }),
+      body: JSON.stringify(generation ? { id, generation } : { id }),
       signal: AbortSignal.timeout(timeout),
     }).catch(() => {})
     report('Vertical stream stopped. ' + reason)
@@ -55,6 +68,7 @@ export function publishVertical(
   // silent there may be no more events to wake the uploader.
   function checkDeadline() {
     if (closed) return
+    if (!video || !audio || video.readyState === 'ended' || audio.readyState === 'ended') return lostTrack()
     const age = performance.now() - (queue[0]?.at ?? lastData)
     if (age >= timeout) {
       fail(queue.length ? 'The encoder fell 10 seconds behind.' : 'No video arrived for 10 seconds.')
@@ -74,7 +88,7 @@ export function publishVertical(
           size += queue[count++].data.size
         }
         const body = count === 1 ? queue[0].data : new Blob(queue.slice(0, count).map((part) => part.data))
-        const response = await fetch('/youtube/verticalChunk/' + id, {
+        const response = await fetch(path, {
           method: 'POST',
           headers: studioHeaders,
           body,
@@ -116,9 +130,11 @@ export function publishVertical(
       }, remaining)
     } else void drain()
   }
+  video?.addEventListener('ended', lostTrack)
+  audio?.addEventListener('ended', lostTrack)
   checkDeadline()
   try {
-    recorder.start(250)
+    if (!closed) recorder.start(250)
   } catch {
     fail('The browser could not start the recorder.')
   }

@@ -16,6 +16,7 @@ export interface CalendarEvent extends CalendarDraft {
   latency: 'normal' | 'low' | 'ultraLow' | null
   dvr: boolean | null
   autoStart: boolean | null
+  autoStop?: boolean | null
   bound?: boolean
   instant?: boolean
   canUse: boolean

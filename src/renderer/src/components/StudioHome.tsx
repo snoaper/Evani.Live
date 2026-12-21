@@ -66,6 +66,7 @@ interface Props {
   sidePanel?: ReactNode
   chooseScreen?: () => void
   chooseLayout?: () => void
+  cameraBackground?: ReactNode
   title: string
   description: string
   thumbnail?: string | null
@@ -76,6 +77,7 @@ interface Props {
   preview: ReactNode
   demo?: boolean
   local?: {
+    producer?: { top: ReactNode; panel: ReactNode }
     banner: ReactNode
     verticalPreview?: ReactNode
     verticalToggle?: ReactNode
@@ -116,8 +118,9 @@ export function StudioHome(p: Props) {
   // Follow the broadcast boundary once. Chat updates and meter ticks must
   // never pull a streamer out of Settings while they adjust the mix.
   const defaultChat = p.onAir && !!p.chat
-  const [chat, setChat] = useState(defaultChat)
-  useEffect(() => setChat(defaultChat), [defaultChat])
+  const [tab, selectTab] = useState(defaultChat ? 'Chat' : 'Settings')
+  const chat = tab === 'Chat'
+  useEffect(() => selectTab(old => old === 'Agenda' ? old : defaultChat ? 'Chat' : 'Settings'), [defaultChat])
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -137,7 +140,7 @@ export function StudioHome(p: Props) {
   }, [p.dismiss])
   const go = (to: Destination) => {
     close()
-    if (p.local && to === 'settings') setChat(false)
+    if (p.local && to === 'settings') selectTab('Settings')
     p.navigate(to)
   }
   const mic = p.mic ? (p.muted ? 'Mic muted' : 'Mic on') : 'Mic off'
@@ -193,7 +196,7 @@ export function StudioHome(p: Props) {
                     p.chooseScreen
                       ? () => {
                           close()
-                          setChat(false)
+                          selectTab('Settings')
                           p.chooseScreen?.()
                         }
                       : () => setSheet('Screen')
@@ -232,12 +235,13 @@ export function StudioHome(p: Props) {
           </div>
           {p.local?.verticalPreview}
           <aside className="ev-monitor" hidden={!!(p.local?.sidePanel || p.sidePanel)} aria-label="Stream information">
+            {p.local?.producer?.top}
             {p.local?.scheduleButton}
             {p.chat && (
               <>
                 <div className="ev-tabs">
-                  {['Settings', 'Chat'].map((name, i) => (
-                    <button key={name} aria-pressed={chat === !!i} onClick={() => setChat(!!i)}>
+                  {(p.local?.producer ? ['Settings', 'Chat', 'Agenda'] : ['Settings', 'Chat']).map(name => (
+                    <button key={name} aria-pressed={tab === name} onClick={() => selectTab(name)}>
                       {name}
                     </button>
                   ))}
@@ -251,7 +255,8 @@ export function StudioHome(p: Props) {
                 </div>
               </>
             )}
-            <div className="ev-settings" hidden={chat}>
+            {tab === 'Agenda' && p.local?.producer?.panel}
+            <div className="ev-settings" hidden={tab !== 'Settings'}>
               <button className="ev-info" onClick={() => go('details')} aria-label="Edit stream details">
                 <span>
                   Stream details <em>Edit</em>
@@ -354,6 +359,7 @@ export function StudioHome(p: Props) {
                 ))}
               {sheet === 'Layout' && (
                 <>
+                  {p.cameraBackground}
                   <p>These presets replace the current placement. Camera layouts turn on the camera layer.</p>
                   {LAYOUT_PRESETS.map((id) => (
                     <button
@@ -407,7 +413,7 @@ export function StudioHome(p: Props) {
               p.chooseScreen
                 ? () => {
                     close()
-                    setChat(false)
+                    selectTab('Settings')
                     p.chooseScreen?.()
                   }
                 : () => setSheet('Screen')

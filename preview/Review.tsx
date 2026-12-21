@@ -240,6 +240,19 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
                       <span>{kids === null ? 'Unknown' : kids ? 'Made for kids' : 'Not made for kids'}</span>
                     </div>
                     {!eligible && <small role="alert">This event is unavailable. Check it in the calendar.</small>}
+                    {scheduled.autoStop === true && (
+                      <small role="status">
+                        Turn off Auto-stop in{' '}
+                        <a
+                          href={'https://studio.youtube.com/video/' + encodeURIComponent(scheduled.id) + '/livestreaming'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          YouTube Studio
+                        </a>{' '}
+                        to keep this event open if the encoder disconnects. Refresh Schedules when done.
+                      </small>
+                    )}
                   </>
                 ) : (
                   <>
@@ -308,10 +321,21 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
             <span title={p.channel}>YouTube · {p.channel}</span>
             <strong data-privacy={privacy}>{PRIVACY_NAME[privacy]}</strong>
           </div>
-          {scheduled && eligible && <small>Go live starts this event now.</small>}
-          {dual && !scheduled && <small>Select a YouTube Studio event above to send both formats.</small>}
+          {scheduled && eligible && formatReady && <small>Go live starts this event now.</small>}
+          {dual && !scheduled && <small>Use Find stream to select your YouTube Studio event.</small>}
+          {scheduled && eligible && !formatReady && (
+            <small role="status">
+              {custom && !verticalStreamId
+                ? 'Select the separate vertical key above.'
+                : 'Confirm the Studio setup above to continue.'}
+            </small>
+          )}
           {portrait && <small className="ev-output-summary">Vertical only · 9:16</small>}
-          {custom && scheduled && <small className="ev-output-summary">Widescreen + custom 9:16</small>}
+          {dual && scheduled && formatReady && (
+            <small className="ev-output-summary">
+              {custom ? 'Two encoders · Widescreen + custom 9:16' : 'One encoder · YouTube creates 9:16'}
+            </small>
+          )}
           <GoLiveButton
             disabled={!ready}
             aria-busy={p.starting}

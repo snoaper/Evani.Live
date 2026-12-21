@@ -390,7 +390,17 @@ export const EMPTY_STATS: LiveStats = { encoder: null, fps: 0, kbps: 0, dropped:
 // endStream: the phone deck's or a script's End stream, shown on the PC as the same End stream confirm.
 export type LiveConfirmKind = 'goLive' | 'details' | 'thumbnail' | 'source' | 'tagline' | 'chat' | 'privacy' | 'endStream' | 'studioAction'
 
+export type LiveVerticalChoice =
+  | { mode: 'fit' | 'center'; confirmed: true }
+  | { mode: 'custom'; confirmed: true; streamId: string; portrait: import('../../preview/portrait').PortraitLayout }
+export type LiveVerticalOptions = { ok: true; options: { id: string; title: string }[] } | { ok: false; error: string }
+export type LiveVerticalEvents =
+  | { ok: true; events: { id: string; title: string; at: number | null; privacy: string; madeForKids: boolean | null; ready: boolean }[] }
+  | { ok: false; error: string }
+
 export interface LiveConfirm {
+  verticalEvent?: { id: string; title: string; at?: number | null }
+  verticalRequired?: boolean
   opening?: { scene: string; intro?: string }
   listing?: import('./liveSeo').StreamListing
   group?: boolean
@@ -458,6 +468,7 @@ export interface LiveView {
   phaseNote: string
   stats: LiveStats
   confirm: LiveConfirm | null
+  vertical?: { mode: LiveVerticalChoice['mode']; receiving?: boolean; issue?: string }
   chat: LiveChatMessage[]
   // Evani Live redesign, step 2: polls, branding, the planner, scripts and this stream's extras (src/shared/liveShow.ts)
   show?: import('./liveShow').LiveShowView

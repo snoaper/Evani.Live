@@ -30,7 +30,7 @@ const mocks = new Map([
     './youtube',
     [
       'let live=false; export const setLive = value => { live=value }',
-      'export const isBroadcasting = () => live',
+      'export const producerBroadcast = () => null, isBroadcasting = () => live',
       'export const youtube = async () => ({ accepted: true })',
       'export class StaleAccount extends Error {}',
       'export const startYouTube = () => {}, youtubeConnectionView = () => ({})',

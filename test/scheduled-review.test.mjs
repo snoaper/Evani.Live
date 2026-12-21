@@ -27,6 +27,7 @@ async function loadReview() {
           import React from 'react'
           import { renderToStaticMarkup } from 'react-dom/server'
           import { Review } from './preview/Review'
+          export { studioEvents } from './preview/Discovery'
           export function render(props) {
             const controls = []
             capture = (...args) => {
@@ -41,12 +42,12 @@ async function loadReview() {
         `,
       },
     })
-    return createRequire(import.meta.url)(outfile).render
+    return createRequire(import.meta.url)(outfile)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
-const render = await loadReview()
+const { render, studioEvents } = await loadReview()
 
 const event = Object.freeze({
   id: 'example1234',
@@ -97,6 +98,7 @@ function fixture(patch = {}) {
     poll: controls.find((c) => c['aria-label'] === 'Start stream with poll'),
     detach: controls.find((c) => c.children === 'Use a new stream instead'),
     record: controls.find((c) => c.children === 'Start local recording'),
+    refresh: controls.find((c) => c.children === 'Refresh event'),
   }
 }
 
@@ -119,6 +121,14 @@ test('scheduled review shows the original event, independent of the draft, write
   assert.deepEqual(calls, [])
   live.onClick()
   assert.deepEqual(calls, [['go live', { title: event.title, description: event.description, tags: [] }, true]])
+})
+
+test('review warns when YouTube can close an event during an encoder interruption', () => {
+  const { html, live } = fixture({ scheduled: { ...event, autoStop: true } })
+  assert.match(html, /Turn off Auto-stop/)
+  assert.match(html, /https:\/\/studio\.youtube\.com\/video\/example1234\/livestreaming/)
+  assert.equal(live.disabled, false)
+  assert.doesNotMatch(fixture({ scheduled: { ...event, autoStop: false } }).html, /Turn off Auto-stop/)
 })
 
 test('detaching and local recording stay separate from the human Go live action', () => {
@@ -182,6 +192,10 @@ test('a Studio stream needs an explicit assignment and Vertical canvas confirmat
   const { html, live, calls } = fixture({ discovery, scheduled: instant })
   assert.match(html, /Stream now/)
   assert.match(html, /Fit to phone width/)
+  assert.match(html, /One feed./)
+  assert.match(html, /Evani sends widescreen/)
+  assert.match(html, /Refresh event/)
+  assert.doesNotMatch(html, /Vertical stream key/)
   assert.match(html, /studio.youtube.com\/video\/example1234\/livestreaming/)
   assert.match(html, /assigned stream key/)
   assert.doesNotMatch(html, /Start time unavailable|Invalid Date/)
@@ -195,6 +209,57 @@ test('a Studio stream needs an explicit assignment and Vertical canvas confirmat
   assert.equal(fixture({ discovery: { ...discovery, mode: 'off' } }).live.disabled, false)
 })
 
+test('Find stream retains usable events when Shorts refresh fails, but rejects stale or failed reads', () => {
+  const instant = { ...event, id: 'instant', instant: true, start: '', bound: true }
+  const snapshot = {
+    accountRevision: 'same',
+    instant: [instant],
+    events: [event],
+    warning: 'Could not refresh Shorts.',
+  }
+  assert.deepEqual(studioEvents({ snapshot }, 'same'), [instant, event])
+  assert.throws(() => studioEvents({ snapshot }, 'other'))
+  assert.throws(() => studioEvents({ snapshot }))
+  assert.throws(() => studioEvents({ error: 'Offline' }, 'same'))
+  assert.throws(() => studioEvents({ snapshot: { ...snapshot, instant: [], events: [] } }, 'same'))
+  assert.deepEqual(studioEvents({ snapshot: { accountRevision: 'same', events: [] } }, 'same'), [])
+})
+
+test('YouTube Crop sends only one wide feed and keeps the separate encoder controls hidden', () => {
+  const discovery = { mode: 'center', channelId: 'UC_TEST', change() {}, select() {} }
+  const { html, live } = fixture({ discovery })
+  assert.match(html, /Center crop/)
+  assert.match(html, /One feed./)
+  assert.match(html, /YouTube creates 9:16/)
+  assert.doesNotMatch(html, /Vertical stream key|Two feeds|Select the separate vertical key/)
+  assert.ok(live.disabled)
+})
+
+test('refresh after Studio setup only reselects the same eligible event on the same account', async (t) => {
+  const requests = []
+  const selections = []
+  const ready = { ...event, version: 'after setup', bound: true }
+  const other = { ...ready, id: 'another' }
+  const snapshot = { accountRevision: 'same', events: [other, ready] }
+  t.mock.method(globalThis, 'fetch', async (path, { body }) => {
+    requests.push([path, JSON.parse(body)])
+    return Response.json({ snapshot })
+  })
+  const discovery = { mode: 'custom', accountRevision: 'same', change() {}, select: (row) => selections.push(row) }
+  const { refresh, calls } = fixture({ discovery })
+  await refresh.onClick()
+  snapshot.events = [other]
+  await refresh.onClick()
+  snapshot.events = [{ ...ready, canUse: false }]
+  await refresh.onClick()
+  snapshot.events = [ready]
+  snapshot.accountRevision = 'different'
+  await refresh.onClick()
+  assert.deepEqual(requests, Array(4).fill(['/youtube/calendar', { action: 'list' }]))
+  assert.deepEqual(selections, [ready])
+  assert.deepEqual(calls, [])
+})
+
 test('custom dual delivery blocks go live without an event and a confirmed separate encoder key', () => {
   const discovery = { mode: 'custom', channelId: 'UC_TEST', accountRevision: 'example', change() {}, select() {} }
   const fresh = fixture({ scheduled: undefined, discovery })
@@ -204,6 +269,10 @@ test('custom dual delivery blocks go live without an event and a confirmed separ
   for (const scheduled of [event, { ...event, instant: true, bound: true, start: '' }]) {
     const { html, live, calls } = fixture({ scheduled, discovery })
     assert.match(html, /Encoder. Assign a second key/)
+    assert.match(html, /Two feeds./)
+    assert.match(html, /Refresh event/)
+    assert.match(html, /Select the separate vertical key above/)
+    assert.doesNotMatch(html, /Go live starts this event now/)
     assert.match(html, /Choose by name/)
     assert.match(html, /I assigned this separate key .*<strong>example1234/)
     if (scheduled.bound) assert.match(html, /assigned main key for widescreen/)

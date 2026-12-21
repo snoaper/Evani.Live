@@ -19,7 +19,7 @@ const mocks = new Map([
     `
     let live = false
     export const setLive = value => { live=value }
-    export const isBroadcasting = () => live
+    export const producerBroadcast = () => null, isBroadcasting = () => live
     export const calls = []
     export const youtube = async action => {
       calls.push(action)

@@ -1,3 +1,5 @@
+import { createPlannerBridge } from '../src/main/plannerBridge'
+import { createProducerBridge, producerKey } from './producerBridge'
 import { screenRequest } from './screens'
 import { createIntroStore } from './introStore'
 import { createStudioOwner } from './studioOwner'
@@ -11,6 +13,8 @@ import { join } from 'node:path'
 const host = '127.0.0.1:41783'
 const html = join(__dirname, 'Evani-Studio.html')
 const owner = createStudioOwner(isBroadcasting)
+const producer = createProducerBridge()
+const planner = createPlannerBridge(() => !isBroadcasting(), producerKey)
 // The store checks this guard again immediately before committing an upload.
 // A former window cannot replace the new owner's intro with a late write.
 const introRequest = new AsyncLocalStorage<IncomingMessage>()
@@ -60,6 +64,23 @@ createServer(async (req, res) => {
     if (!owner.owns(req)) {
       req.resume()
       return res.writeHead(423).end()
+    }
+    if (req.url?.startsWith('/producer/')) {
+      const op = req.url.slice('/producer/'.length)
+      const limit = op === 'offer' || op === 'plan' ? 100000 : 32768
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        if ((size += chunk.length) > limit) return res.writeHead(413).end()
+        chunks.push(chunk)
+      }
+      if (!owner.owns(req)) return res.writeHead(423).end()
+      const ownerId = String(req.headers['x-evani-window'])
+      const body = Buffer.concat(chunks)
+      const result = op === 'plan'
+        ? await planner.receive(JSON.parse(body.toString()), ownerId)
+        : await producer.receive(op, body, ownerId, Number(req.headers['x-producer-sequence']))
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
     }
     if (req.url?.startsWith('/intro/')) return await introRequest.run(req, () => intro.request(req, res))
     if (req.url?.startsWith('/youtube/') || req.url === '/seo') {

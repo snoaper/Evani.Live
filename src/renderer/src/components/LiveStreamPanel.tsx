@@ -45,6 +45,7 @@ import { isTypingTarget } from '../../../shared/liveDevices'
 const goToProject = () => window.focus()
 import type { Destination } from './StudioHome'
 import LiveStudio, { EditDetails, EndConfirm, ReviewModal, clockWords, type Act, type Busy, type LiveTab } from './LiveStudio'
+import { VerticalStatus } from './WindowsVertical'
 import LiveGroup from './LiveGroup'
 import { ComputerSetup, ProjectSetup } from './LiveSetup'
 import { introCall } from './LiveIntroVideo'
@@ -368,7 +369,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
     setTab('studio')
     setReview(true)
   }
-  const reviewOpen = !locked && (review || view.confirm?.kind === 'goLive')
+  const reviewOpen = !locked && ((review && !busy.answer) || view.confirm?.kind === 'goLive')
   const onFix = (what: 'share' | 'mic' | 'youtube') => {
     if (what === 'youtube') return setTab('computer')
     setTab('studio')
@@ -466,6 +467,7 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
       </nav>
       </>}
 
+      {view.vertical && <VerticalStatus output={view.vertical} open={view.watchUrl ? () => act('studio', () => api.liveOpen(pid, 'studio')) : undefined} />}
       {view.cameraStale && (
         <p className="live-cam-stale" role="status" data-test="live-cam-stale" title="No new camera picture for a few seconds. Evani Live is asking the camera for a fresh picture; the stream keeps going.">
           <span aria-hidden="true">⚠</span>
@@ -493,6 +495,12 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
         </p>
       )}
       {said && !error && <p className="info-line live-msg">{said}</p>}
+      {!locked && tab !== 'computer' && view.camera?.test.state === 'recording' && (
+        <p className="info-line live-msg" role="status" data-test="live-test-recording">
+          Local test video · {view.camera.test.note}
+          {view.camera.test.left < view.camera.test.seconds && ` ${view.camera.test.left} s`}
+        </p>
+      )}
       {view.phaseNote && !view.ended && streaming && <p className="muted small live-msg">{view.phaseNote}</p>}
 
       <div className="live-v3-body" role="tabpanel" data-test={`live-body-${tab}`}>

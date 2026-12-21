@@ -9,8 +9,16 @@ import { build } from 'esbuild'
 const dir = mkdtempSync(join(tmpdir(), 'evani-calendar-'))
 const outfile = join(dir, 'calendar.cjs')
 await build({ entryPoints: ['src/main/youtubeLiveCore.ts'], bundle: true, platform: 'node', outfile })
-const { getBroadcast, listUpcomingCalendar, updateCalendarBroadcast, unbindCalendarBroadcast, setThumbnail } =
-  createRequire(import.meta.url)(outfile)
+const {
+  broadcastBody,
+  getBroadcast,
+  getStream,
+  getStreamsById,
+  listUpcomingCalendar,
+  updateCalendarBroadcast,
+  unbindCalendarBroadcast,
+  setThumbnail,
+} = createRequire(import.meta.url)(outfile)
 rmSync(dir, { recursive: true, force: true })
 
 const start = '2030-07-14T18:00:00.000Z'
@@ -47,6 +55,43 @@ function mock(...answers) {
   return { calls, client }
 }
 const current = (item = original) => getBroadcast(mock({ items: [item] }).client, item.id)
+
+test('receiver checks correlate only valid requested IDs and fail closed on ambiguous results', async () => {
+  const raw = (id) => ({
+    id,
+    cdn: { ingestionInfo: { rtmpsIngestionAddress: 'rtmps://a.youtube.com/live2', streamName: 'PRIVATE' } },
+    status: { streamStatus: 'active', healthStatus: { status: 'good' } },
+  })
+  const { client, calls } = mock(
+    { items: [raw('elsewhere'), raw('tall'), raw('wide')] },
+    { items: [raw('elsewhere')] },
+    { items: [raw('wide'), raw('wide')] },
+  )
+  const result = await getStreamsById(client, ['wide', 'tall', 'wide'])
+  assert.equal(result.size, 2)
+  assert.equal(result.get('tall').id, 'tall')
+  assert.equal(result.get('wide').id, 'wide')
+  assert.deepEqual(calls[0].query, { part: 'cdn,status', id: 'wide,tall' })
+  assert.equal(await getStream(client, 'wide'), null)
+  await assert.rejects(getStreamsById(client, ['wide', 'tall']), { reason: 'badStream' })
+  for (const invalid of [[], ['wide,tall'], Array.from({ length: 51 }, (_, n) => String(n))])
+    await assert.rejects(getStreamsById(client, invalid), { reason: 'badId' })
+  assert.equal(calls.length, 3)
+})
+
+test('the broadcast API preserves Auto-stop by default and supports opt-out for encoder recovery', async () => {
+  const plan = { ...draft, latency: 'low' }
+  assert.equal(broadcastBody(plan).contentDetails.enableAutoStop, true)
+  assert.equal(broadcastBody({ ...plan, enableAutoStop: false }).contentDetails.enableAutoStop, false)
+  assert.equal((await current()).autoStop, null)
+  for (const enabled of [true, false]) {
+    const event = await current({
+      ...original,
+      contentDetails: { ...original.contentDetails, enableAutoStop: enabled },
+    })
+    assert.equal(event.autoStop, enabled)
+  }
+})
 
 test('a failed start detaches the stream without deleting an event or passing an empty stream id', async () => {
   const { client, calls } = mock({ id: original.id, contentDetails: {} }, original)

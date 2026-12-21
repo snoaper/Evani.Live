@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { build } from 'esbuild'
+import { buildCamera } from './build-camera.mjs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
@@ -58,6 +59,7 @@ await build({
   outfile: out + '/studio.js',
 })
 fs.copyFileSync('src/renderer/index.html', out + '/index.html')
+await buildCamera(out)
 fs.copyFileSync('src/renderer/public/live-music-tap.js', out + '/live-music-tap.js')
 await build({
   ...opts,

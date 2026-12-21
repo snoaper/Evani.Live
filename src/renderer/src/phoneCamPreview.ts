@@ -1,7 +1,7 @@
 // The Camera panel's live picture (LiveStreamPanel.tsx): the phone's own compressed video, sent by
 // src/main/phoneCam.ts over a socket on this computer only, decoded by the window's WebCodecs
-// decoder (on the graphics card) and drawn as it is, with no colour work. A webcam's preview
-// arrives as small JPEG pictures instead. Test clips come over the same socket.
+// decoder (on the graphics card). Webcam previews use JPEG. Apply the selected camera effect
+// to raw frames only. Test clips come over the same socket.
 //
 // The H.264 set-up is adapted from Tango / ya-webadb's WebCodecs decoder
 // (@yume-chan/scrcpy-decoder-webcodecs and @yume-chan/media-codec),
@@ -11,6 +11,8 @@
 // (Annex B, as their H26xTransformStream). The rest is Evani.App's own.
 
 import { frameGate } from '../../shared/liveStagePreview'
+import type { CamSettings } from '../../shared/phoneCam'
+import { cameraPreviewPaint } from './cameraPreviewPaint'
 
 export interface PreviewStats {
   decoded: number
@@ -66,8 +68,8 @@ const errText = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` 
 
 // opts.maxFps: draw at most this often (the Layout panel's preview: 60, or 30 while live; 0 pauses
 // drawing). Leave it out to draw every picture.
-export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s: PreviewStats) => void, onProblem: (words: string) => void, opts: { noPictureMs?: number; maxFps?: () => number } = {}): PreviewHandle {
-  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s: PreviewStats) => void, onProblem: (words: string) => void, opts: { noPictureMs?: number; maxFps?: () => number; settings?: CamSettings; effectNote?: (text: string) => void } = {}): PreviewHandle {
+  const painter = cameraPreviewPaint(canvas, opts.settings, opts.effectNote ?? (() => {}))
   const noPictureMs = opts.noPictureMs ?? NO_PICTURE_MS
   const gate = opts.maxFps ? frameGate(opts.maxFps) : null
   let ws: WebSocket | null = null
@@ -116,16 +118,12 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
     }
     const f = pending
     pending = null
-    if (!f || !ctx) {
-      f?.close()
-      return
+    if (!f) return
+    try {
+      painter.paint(f, f.displayWidth, f.displayHeight)
+    } finally {
+      f.close()
     }
-    if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
-      canvas.width = f.displayWidth
-      canvas.height = f.displayHeight
-    }
-    ctx.drawImage(f, 0, 0)
-    f.close()
   }
   const show = (f: VideoFrame) => {
     if (pending) {
@@ -238,20 +236,19 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
     decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: bytes }))
   }
 
-  const onJpeg = (data: Uint8Array) => {
+  const onJpeg = (data: Uint8Array, processed: boolean) => {
     const blob = new Blob([data as BlobPart], { type: 'image/jpeg' })
     createImageBitmap(blob).then(
       (bmp) => {
-        if (!ctx || closed) return bmp.close()
-        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-          canvas.width = bmp.width
-          canvas.height = bmp.height
+        if (closed) return bmp.close()
+        try {
+          painter.paint(bmp, bmp.width, bmp.height, processed)
+        } finally {
+          bmp.close()
         }
-        ctx.drawImage(bmp, 0, 0)
         stats.decoded++
-        stats.width = bmp.width
-        stats.height = bmp.height
-        bmp.close()
+        stats.width = canvas.width
+        stats.height = canvas.height
       },
       () => undefined
     )
@@ -283,7 +280,7 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
         const flags = b[1]
         const ts = Number(new DataView(b.buffer, b.byteOffset + 2, 8).getBigUint64(0))
         onPacket(flags, ts, b.subarray(10))
-      } else if (type === 3) onJpeg(b.subarray(1))
+      } else if (type === 3 || type === 6) onJpeg(b.subarray(1), type === 6)
       else if (type === 4 && clip) clip.parts.push(b.slice(1))
       else if (type === 5 && clip) {
         const c = clip
@@ -316,6 +313,7 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
   return {
     close: () => {
       closed = true
+      painter.close()
       clearInterval(timer)
       if (retry) clearTimeout(retry)
       if (raf) cancelAnimationFrame(raf)

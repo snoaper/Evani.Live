@@ -547,7 +547,7 @@ export type TestAudio = { kind: 'pipe'; path: string; rate: number; channels: nu
 // the moment its first sample was taken (for this PC's microphone, the start ffmpeg reports for it,
 // micStartOf; for the phone's, the moment ffmpeg connects to it), so both streams start at 0 and
 // last the full length. ffmpeg's "info" level is what reports that start.
-export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h265' } | { kind: 'webcam'; name: string; encoder: string[] }; audio: TestAudio; seconds: number; output: string }): string[] {
+export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h265' } | { kind: 'webcam'; name: string; encoder: string[] } | { kind: 'effect'; encoder: string[] }; audio: TestAudio; seconds: number; output: string }): string[] {
   const phone = o.video.kind === 'phone'
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', phone ? 'info' : 'error']
   const audioArgs: string[] = []
@@ -562,8 +562,15 @@ export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h26
     if (o.audio) args.push('-map', '0:a:0', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000')
     args.push('-c:v', 'copy')
   } else {
-    if (/["\u0000-\u001f]/.test(o.video.name)) throw new Error('bad camera name')
-    args.push('-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${o.video.name}`, ...audioArgs, '-map', '0:v:0')
+    if (o.video.kind === 'effect') {
+      // Only composited pictures on stdin. Probe the first picture before opening
+      // the microphone so loading the model adds no silent lead-in or clock drift.
+      args.push('-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-f', 'mjpeg', '-framerate', '30', '-i', 'pipe:0')
+    } else {
+      if (/["\u0000-\u001f]/.test(o.video.name)) throw new Error('bad camera name')
+      args.push('-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${o.video.name}`)
+    }
+    args.push(...audioArgs, '-map', '0:v:0')
     if (o.audio) args.push('-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000')
     args.push(...o.video.encoder, '-pix_fmt', 'yuv420p')
   }

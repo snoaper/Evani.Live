@@ -34,6 +34,7 @@ export interface Strip {
   closePanels(): Promise<void> // the panels' window only (the strip stays kept): before they are opened again
   held(): Reserved | null
   panelsUp(): boolean
+  panelsExcluded(): boolean // Windows confirmed display-affinity exclusion for this exact panels process
   barUp(): boolean // the strip program that holds the strip is running
   // Asks the strip program what Windows says now (is the strip still kept, where, the screen's work
   // area): the dynamic display's watch while live (liveStream.ts checkStrip). Null: no answer.
@@ -81,6 +82,7 @@ const exited = (p: ChildProcess, ms: number): Promise<boolean> =>
 export function createStrip(d: StripDeps): Strip {
   let bar: ChildProcess | null = null
   let panels: ChildProcess | null = null
+  let excluded = false
   let reserved: Reserved | null = null
   let releasing: Promise<{ ok: boolean; repaired: boolean; words: string | null }> | null = null
   // The give-back after the strip program ended by itself: a new reserve waits for it, or its recover
@@ -110,6 +112,7 @@ export function createStrip(d: StripDeps): Strip {
     stateFile: () => state,
     held: () => reserved,
     panelsUp: () => !!panels && panels.exitCode === null,
+    panelsExcluded: () => !!panels && panels.exitCode === null && excluded,
     barUp: () => !!bar && bar.exitCode === null && !!reserved,
 
     status(ms = 2000) {
@@ -184,13 +187,14 @@ export function createStrip(d: StripDeps): Strip {
       if (!d.exe) return { error: 'The strip program isn’t in this copy of Evani.App.' }
       if (panels && panels.exitCode === null) {
         write(panels, { op: 'rect', ...rect })
-        return { excluded: true }
+        return { excluded }
       }
       fs.mkdirSync(d.dir, { recursive: true })
       const page = path.join(d.dir, 'panels.html')
       fs.writeFileSync(page, STRIP_PAGE_HTML)
       const args = ['panels', '--rect', `${rect.x},${rect.y},${rect.width},${rect.height}`, '--page', page, '--data', path.join(d.dir, 'webview'), '--parent', parent, ...(d.test ? ['--test'] : [])]
       const p = spawn(d.exe, args, { ...opts, windowsHide: true })
+      excluded = false
       panels = p
       p.stdin?.on('error', () => undefined)
       return await new Promise((res) => {
@@ -212,8 +216,12 @@ export function createStrip(d: StripDeps): Strip {
         lines(
           p,
           (e) => {
-            if (e.event === 'shown') finish({ excluded: e.excluded })
-            else if (e.event === 'error') finish({ error: e.error })
+            if (panels !== p) return // no late page actions from a retired panel
+            if (e.event === 'shown') {
+              excluded = e.excluded
+              finish({ excluded })
+            } else if (e.event === 'error') finish({ error: e.error })
+            else if (e.event === 'closed' || e.event === 'failed') excluded = false
             d.onEvent(e, 'panels')
           },
           d.log
@@ -221,7 +229,11 @@ export function createStrip(d: StripDeps): Strip {
         p.on('error', (err) => finish({ error: `The panels couldn’t start (${err.message}).` }))
         p.on('exit', () => {
           finish({ error: 'The panels closed.' })
-          if (panels === p) panels = null
+          if (panels === p) {
+            panels = null
+            if (excluded) d.onEvent({ event: 'closed' }, 'panels')
+            excluded = false
+          }
         })
       })
     },

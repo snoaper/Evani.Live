@@ -8,11 +8,11 @@
 //     snapped windows fill only the 16:9 part on the left, and gives it back when the stream ends,
 //     Evani.App quits or is killed (a state file and `recover` at the next start for a hard crash);
 //   - the stream captures only that 16:9 part (the capture's crop_right): the strip is never on stream;
-//   - the panels sit in the strip in a topmost window kept out of every capture: the chat messages
-//     that mention the owner along the top, the stream deck (the scenes, layouts, the cameras ticked
+//   - the panels sit in the strip in a topmost window kept out of every capture: private producer cues
+//     above chat mentions and the stream deck (the scenes, layouts, the cameras ticked
 //     for the side panel and the microphone: the same actions as their shortcuts) in the top-right
 //     corner, then the tools (Sound: camera and microphone on and off, each sound's volume and dip;
-//     Quality; the banner helper) and the live chat with a box to answer it, down the right side
+//     Quality; the banner helper; Agenda) and the live chat with a box to answer it, down the right side
 //     (owner 2026-11-19).
 //
 // Here: the program's lines read and checked, the mentions, the deck, the panels' data and page,
@@ -23,6 +23,7 @@ import type { LiveChatMessage } from '../shared/liveStream'
 import { presetById } from '../shared/liveQuality'
 import { DUCK_LIMITS, VOLUME_MAX, type LiveMixer } from '../shared/liveMixer'
 import { screenCropFor } from '../shared/liveScreenCrop'
+import { producerActionOf, PRODUCER_LIMIT, TOPIC_LENGTH, TOPIC_LIMIT, type ProducerView, type ProducerAction } from '../shared/liveProducer'
 
 export const STRIP_EXE = 'evani-strip.exe'
 
@@ -322,13 +323,14 @@ export interface StripFeed {
   deck: DeckButton[]
   fullscreen: boolean
   tools?: StripTools
+  producer?: ProducerView // omitted unless the panels are safely outside the broadcast
 }
 
 export const CHAT_KEEP = 150
 export const MENTIONS_KEEP = 12
 export const STRIP_BANNER_LINES = 8
 
-export function stripFeedOf(o: { live: boolean; status: string; chat: readonly LiveChatMessage[]; names: readonly string[]; deck: DeckButton[]; fullscreen: boolean; chatOpen: boolean; tools?: StripTools }): StripFeed {
+export function stripFeedOf(o: { live: boolean; status: string; chat: readonly LiveChatMessage[]; names: readonly string[]; deck: DeckButton[]; fullscreen: boolean; chatOpen: boolean; tools?: StripTools; producer?: ProducerView }): StripFeed {
   const chat = o.chat.slice(-CHAT_KEEP).map((m) => ({ id: m.id, author: m.author.slice(0, 80), text: m.text.slice(0, 600), at: m.at, mention: !m.mine && isMention(m.text, o.names), mine: !!m.mine }))
   const mentions = chat
     .filter((m) => m.mention)
@@ -345,6 +347,7 @@ export function stripFeedOf(o: { live: boolean; status: string; chat: readonly L
     chatNote: chat.length ? '' : o.chatOpen ? 'No messages yet.' : 'The chat shows here once you’re live on YouTube.',
     deck: o.deck,
     fullscreen: o.fullscreen,
+    ...(o.producer ? { producer: o.producer } : {}),
     ...(o.tools ? { tools: o.tools } : {})
   }
 }
@@ -366,6 +369,7 @@ export function stripSoundsOf(o: { mixer: LiveMixer; desktopOn: boolean; micOn: 
 // ---- What the panel may ask for (each checked; anything else is ignored) ----
 
 export type StripAction =
+  | { type: 'producer'; action: ProducerAction }
   | { type: 'deck'; id: string }
   | { type: 'switch'; what: 'camera' | StripSoundId; on: boolean }
   | { type: 'volume'; id: StripSoundId; value: number }
@@ -389,6 +393,10 @@ export function stripActionOf(raw: unknown): StripAction | null {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
   if (!r || typeof r.type !== 'string') return null
   switch (r.type) {
+    case 'producer': {
+      const action = producerActionOf(r.action)
+      return action ? { type: 'producer', action } : null
+    }
     case 'deck':
       return typeof r.id === 'string' && r.id.length <= 500 ? { type: 'deck', id: r.id } : null
     case 'switch':
@@ -463,15 +471,15 @@ export function stripWords(st: StripStatus): string {
 
 // ---- The panels' page (drawn by WebView2 in the strip; data arrives as JSON messages) ----
 //
-// Top: "For you" (chat lines that mention the owner) beside the stream deck. Middle: the tools, one
-// tab at a time (Sound, Quality, Banner helper). Bottom: the live chat with a box to answer it
+// Top: private producer cues, then "For you" beside the stream deck. Middle: the tools, one
+// tab at a time (Sound, Quality, Banner helper, Agenda). Bottom: the live chat with a box to answer it
 // (clicking a line answers that person). The page sends only the checked actions of stripActionOf (and
 // where its typing boxes are, which the strip program keeps for itself);
 // the boxes and sliders are built once and only their values follow the feed, so a slider being
 // dragged or a half-typed message is never thrown away by an update.
 //
 // Typing: the window never takes the keyboard from the game on a click, except a click in a typing box
-// (the chat reply, the banner helper, the bitrate, a chat line, which answers into the reply box). The page
+// (the chat reply, banner helper, agenda, bitrate, or a chat line, which answers into the reply box). The page
 // reports where those are ({type:'typingBoxes'}, client pixels; rust-shell/strip typing_boxes_of) whenever
 // the layout moves, and the window takes the keyboard only for a click inside one (owner 2026-11-21: "I
 // can't actually type in the message box or in the AI helper box"). When the strip is too short for every
@@ -485,9 +493,9 @@ export const STRIP_PAGE_HTML = `<!doctype html>
 <style>
 :root{color-scheme:dark;--bg:#0d1017;--card:#161b26;--card2:#1c2331;--line:#262f40;--text:#e9edf5;--muted:#8d97ab;--accent:#ff4fa3;--blue:#2f6bff;--lime:#b6f23a;--orange:#ff7a1a;--violet:#8a4dff;--red:#ff3b30}
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
-#app{display:flex;flex-direction:column;height:100%;padding:12px;gap:10px}
+#app{display:flex;flex-direction:column;height:100%;padding:12px;gap:10px;overflow-y:auto}
 #top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:10px;max-height:30vh;min-height:72px;flex:0 1 auto}
-@media (max-width:560px){#top{grid-template-columns:minmax(0,1fr);max-height:40vh}}
+@media (max-width:560px){#top{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(60px,.8fr) minmax(88px,1.2fr);min-height:158px;max-height:38vh}}
 section{background:var(--card);border:1px solid var(--line);border-radius:14px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 h2{margin:0;padding:10px 14px 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:8px;font-weight:600;user-select:none}
 h2 .n{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--text);background:var(--card2);border-radius:999px;padding:1px 8px;font-size:12px;letter-spacing:0}
@@ -554,19 +562,83 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 .to{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}.to b{color:var(--accent);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .to button{padding:0 7px;border-radius:999px;font-size:12px}
 .warn{background:#ff7a1a22;border:1px solid #ff7a1a88;color:#ffd2b0;border-radius:10px;padding:8px 10px;font-size:13px;margin:0 10px 10px}
+#producer{flex:none;padding:9px 13px;overflow-y:auto}
+/* Reserve space when listening so a new cue cannot move a deck button under the pointer. */
+#producer.active{height:224px}
+@media (max-width:560px){#producer.active{height:244px}}
+@media (min-width:561px) and (max-height:800px){
+  #producer.active{height:206px;padding:7px 12px}
+  #producer.active #pCues li{font-size:14px;padding-block:3px 0}
+  #producer.active+#top{min-height:116px}
+}
+.p-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.p-head h2{padding:0;color:var(--text);margin-right:auto}
+#producer.active .dot{background:var(--lime)}
+#pCost{font-size:12px;font-variant-numeric:tabular-nums;color:#afbbcf}
+#producer button,#p-agenda button{padding:5px 11px;font-size:13px;font-weight:600;border-radius:8px}
+#pSettings{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:5px}
+#pSettings label{font-size:13px;display:flex;align-items:center;gap:5px;cursor:pointer}
+#pSettings input{margin:0;accent-color:var(--blue)}
+#pStatus,#pDisclosure{font-size:13px;overflow-wrap:anywhere;color:#b9c4d6}
+#pStatus{flex:1;min-width:120px}
+#pDisclosure{margin-top:5px;text-wrap:pretty}
+#pCues{margin:0;padding:0;list-style:none;overflow-y:auto;min-height:50px}
+#pCues:empty{min-height:0}
+#producer.active #pCues:empty::after{content:attr(data-idle);display:block;padding:10px 0;margin-top:8px;border-top:1px solid var(--line);overflow-wrap:anywhere;color:#b9c4d6}
+#pCues li{display:grid;grid-template-columns:68px 1fr;align-items:baseline;gap:5px;padding:4px 0 1px;margin-top:2px;border-top:1px solid var(--line);font-size:15px;line-height:1.3;overflow-wrap:anywhere}
+#pCues b{color:#ffb97a;font-size:13px;font-weight:650}
+#pCues .chat{color:#8cbaff}
+#pCues .try{color:var(--lime)}
+#aSummary{flex:1;min-width:75px;color:#b9c4d6;font-size:13px}
+#aPlan .p-head{position:sticky;top:-8px;background:var(--card);padding:4px 0}
+#aTopics{padding:0;margin:6px 0 0;list-style:none}
+#aTopics li{display:flex;align-items:center;border-radius:8px}
+#aTopics li.now{background:#ff4fa31a}
+#aTopics button{border:0;background:transparent;text-align:left;overflow-wrap:anywhere;padding:7px 9px}
+#aTopics button:hover{background:#ffffff0b}
+#aTopics button[aria-pressed]{min-width:34px;color:#afbbcf;font-size:16px}
+#aTopics button[aria-pressed=true]{color:var(--lime)}
+#aTopics .done button+button{color:#acb8ca;font-weight:400}
+#aTopics button+button{flex:1;font-size:14px}
+#aTopics button[aria-current=step]::before{content:'Now';font-weight:650;text-transform:uppercase;letter-spacing:.06em;font-size:11px;color:#ff77b7;margin-right:8px}
+#aEditor label{display:block;color:#b9c4d6;font-size:13px;margin-top:5px}
+#aText{display:block;margin:4px 0 6px;resize:vertical;min-height:60px;max-height:18vh}
+#aIssue{overflow-wrap:anywhere}
+@media (max-width:440px){
+  #app{padding:6px;gap:6px}
+  #producer{padding:7px 9px}
+  .tabs{padding:7px 6px 0;gap:3px}
+  .tabs button{padding:5px 7px;font-size:12px}
+  #pCues li{grid-template-columns:57px 1fr;font-size:14px}
+  #pCues b{font-size:12px}
+}
 .hide{display:none!important}
 @keyframes in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 </style></head>
 <body><div id="app">
+<section id="producer" aria-label="Private producer">
+<div class="p-head">
+<h2><span class="dot"></span>Producer</h2>
+<span id="pCost" title="Estimated API cost for this stream"></span>
+<button type="button" class="hide" id="pToggle" aria-describedby="pDisclosure pStatus">Start</button>
+</div>
+<div id="pSettings">
+<span id="pStatus" role="status">Waiting for a private display…</span>
+<label class="hide" id="pScreenLabel"><input type="checkbox" id="pScreen" aria-describedby="pDisclosure">Share on-air screen with GPT-Live (~1 fps)</label>
+</div>
+<div class="hide" id="pDisclosure"></div>
+<ul id="pCues" aria-live="polite" aria-label="Producer cues"></ul>
+</section>
 <div id="top">
 <section id="mentions"><h2><span>For you</span><span class="n" id="mn">0</span></h2><div class="list" id="ml"></div></section>
 <section id="deck"><h2 id="dh"><span class="dot"></span><span id="status">Stream deck</span></h2><div class="grid" id="dg"></div></section>
 </div>
 <section id="tools">
 <div class="tabs" role="tablist" id="tabs">
-<button type="button" role="tab" data-tab="sound" class="on">Sound</button>
-<button type="button" role="tab" data-tab="quality">Quality</button>
-<button type="button" role="tab" data-tab="banner">Banner helper</button>
+<button type="button" role="tab" data-tab="sound" aria-controls="p-sound" aria-selected="true" class="on">Sound</button>
+<button type="button" role="tab" data-tab="quality" aria-controls="p-quality" aria-selected="false">Quality</button>
+<button type="button" role="tab" data-tab="banner" aria-controls="p-banner" aria-selected="false">Banner helper</button>
+<button type="button" role="tab" data-tab="agenda" aria-controls="p-agenda" aria-selected="false" id="aTab" disabled>Agenda</button>
 </div>
 <div class="pane" id="p-sound" role="tabpanel">
 <div class="intro hide" id="introNote">The intro video is playing: it is over everything, and the other sounds are silent until it ends.</div>
@@ -588,6 +660,25 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <form id="bForm"><textarea id="bText" maxlength="600" placeholder="Ask for a change: bigger names, a blue theme, show the viewer count…" aria-label="Ask the banner helper"></textarea><button type="submit" class="primary" id="bSend">Send</button></form>
 <div class="line"><span id="bWords"></span><span style="flex:1"></span><button type="button" class="act hide" id="bStop">Stop</button><button type="button" class="act hide" id="bUndo">Undo</button></div>
 </div>
+<div class="pane hide" id="p-agenda" role="tabpanel" aria-labelledby="aTab">
+<div id="aPlan">
+<div class="p-head">
+<span id="aSummary"></span>
+<button type="button" id="aEdit">Edit</button>
+<button type="button" class="primary" id="aNext">Done &amp; next</button>
+</div>
+<ol id="aTopics"></ol>
+</div>
+<div class="hide" id="aEditor">
+<label for="aText">One topic per line · Up to ${TOPIC_LIMIT} topics</label>
+<textarea id="aText" rows="4" placeholder="Introduce the challenge&#10;Try a prompt from chat&#10;Compare the results" spellcheck="false"></textarea>
+<div class="p-head">
+<button type="button" id="aSave" class="primary">Save agenda</button>
+<button type="button" id="aCancel">Cancel</button>
+</div>
+</div>
+<div class="note hide" id="aIssue" role="alert"></div>
+</div>
 </section>
 <section id="chat"><h2><span>Live chat</span><span class="n" id="cn">0</span></h2><div class="warn hide" id="fs"></div><div class="list" id="cl"></div>
 <div class="composer"><div class="to hide" id="to"><span>Replying to</span><b id="toName"></b><button type="button" id="toX" aria-label="Don’t reply to them">×</button></div>
@@ -606,8 +697,184 @@ var stick = true, last = null, seenM = {}, tab = 'sound', soundsKey = '', replyT
 var cl = $('cl');
 cl.addEventListener('scroll', function(){ stick = cl.scrollHeight - cl.scrollTop - cl.clientHeight < 40 });
 // tabs
-Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function(b){
-  b.addEventListener('click', function(){ tab = b.getAttribute('data-tab'); Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function(x){ x.className = x === b ? 'on' : ''; x.setAttribute('aria-selected', x === b ? 'true' : 'false') }); ['sound','quality','banner'].forEach(function(t){ $('p-'+t).className = 'pane' + (t === tab ? '' : ' hide') }) });
+var tabs = document.querySelectorAll('#tabs button');
+function selectTab(name){
+  tab = name;
+  tabs.forEach(function(b){
+    var selected = name === b.dataset.tab;
+    b.classList.toggle('on', selected);
+    b.setAttribute('aria-selected', String(selected));
+    $('p-'+b.dataset.tab).classList.toggle('hide', !selected);
+  });
+  if(tab === 'agenda') revealCurrent();
+  boxesSoon();
+}
+tabs.forEach(function(b){ b.addEventListener('click', function(){ selectTab(b.dataset.tab) }) });
+// Only the private WebView consumes this feed. Never put a cue in chat or the banner composer.
+function producer(){ return last && last.producer }
+function askProducer(action){ if(producer()) send({type:'producer', action:action}) }
+$('pToggle').addEventListener('click',function(){
+  var p = producer();
+  if(p) askProducer({type:'enable', on:!p.enabled});
+});
+$('pScreen').addEventListener('change',function(){ askProducer({type:'screen', on:$('pScreen').checked}) });
+var cueKey = '', cueTimeout;
+function drawCues(cues){
+  var key = JSON.stringify(cues);
+  if(key === cueKey) return;
+  cueKey = key;
+  clearTimeout(cueTimeout);
+  var list = $('pCues');
+  list.textContent = '';
+  var labels = {check:'Check', chat:'Chat', try:'Try this'};
+  cues.slice(0,3).forEach(function(cue){
+    var li = el('li');
+    li.append(el('b',cue.kind,labels[cue.kind]), el('span','',cue.text));
+    list.appendChild(li);
+  });
+  // The host expires cues too. Never leave them pinned if the connection stalls.
+  if(cues.length) cueTimeout = setTimeout(function(){ list.textContent = ''; boxesSoon() },15000);
+}
+function drawProducer(p){
+  $('aTab').disabled = !p;
+  $('producer').classList.toggle('active', !!p && p.active);
+  $('pToggle').classList.toggle('hide', !p);
+  $('pScreenLabel').classList.toggle('hide', !p || !p.ready);
+  $('pDisclosure').classList.toggle('hide', !p || !p.ready || p.enabled);
+  var status = p ? p.status : 'Producer hidden until Dynamic is private again.';
+  if(p && p.active && p.screen && p.screenAvailable === false) status += ' · Screen unavailable, audio continues';
+  if($('pStatus').textContent !== status) $('pStatus').textContent = status;
+  $('pCost').textContent = p ? '$'+p.cost.toFixed(2)+' / $${PRODUCER_LIMIT}' : '';
+  drawCues(p && p.active ? p.cues : []);
+  if(!p){
+    $('pCues').setAttribute('data-idle','');
+    if(tab === 'agenda') selectTab('sound');
+    return;
+  }
+  $('pToggle').textContent = p.enabled ? 'Pause' : 'Start';
+  $('pToggle').disabled = !p.enabled && (!last.live || !p.ready || p.cost >= ${PRODUCER_LIMIT});
+  $('pToggle').className = p.enabled ? '' : 'primary';
+  $('pDisclosure').textContent = 'Start sends live PC mic audio, filtered chat, stream title and agenda topics (now and next) to OpenAI’s GPT-Live-1.2. Only you see the cues. Limit of $${PRODUCER_LIMIT} per stream.';
+  $('pScreen').checked = p.screen;
+  $('pScreen').disabled = !last.live && !p.screen;
+  var current = p.agenda.topics[p.agenda.current];
+  $('pCues').setAttribute('data-idle', current ? 'Now · '+current : 'Cues appear here when there’s something to add.');
+  drawAgenda(p.agenda);
+}
+// Save edits only after the host acknowledges them. Older strip helpers drop messages over 4 KiB.
+var agendaKey = '', pendingAgenda = '', agendaTimeout;
+function agendaNote(text){
+  $('aIssue').textContent = text;
+  $('aIssue').classList.toggle('hide', !text);
+}
+function editor(open){
+  $('aPlan').classList.toggle('hide', open);
+  $('aEditor').classList.toggle('hide', !open);
+  agendaNote('');
+  $('p-agenda').scrollTop = 0;
+  boxesSoon();
+}
+function agendaId(a){ return JSON.stringify([a.topics,a.done,a.current]) }
+function saveAgenda(a){
+  if(!producer() || pendingAgenda) return;
+  if(agendaId(a) === agendaKey){ editor(false); return }
+  agendaNote('');
+  pendingAgenda = agendaId(a);
+  $('aSave').disabled = $('aCancel').disabled = $('aEdit').disabled = true;
+  $('aText').readOnly = true;
+  agendaTimeout = setTimeout(function(){
+    finishSave(false);
+    agendaNote('Agenda update not confirmed. Try again or shorten long topics if using an older display helper.');
+  },2500);
+  askProducer({type:'agenda',agenda:a});
+}
+function finishSave(ok){
+  clearTimeout(agendaTimeout);
+  pendingAgenda = '';
+  $('aSave').disabled = $('aCancel').disabled = $('aEdit').disabled = false;
+  $('aText').readOnly = false;
+  if(ok) editor(false);
+}
+function nextOpen(done, i){
+  for(var j = 1; j <= done.length; j++){
+    var k = (i+j) % done.length;
+    if(!done[k]) return k;
+  }
+  return done.length;
+}
+function visitTopic(i, check){
+  if(!producer()) return;
+  var a = producer().agenda, done = a.done.slice(), current = a.current;
+  if(i < 0 || i >= done.length) return;
+  if(check){
+    done[i] = !done[i];
+    if(i === current && done[i]) current = nextOpen(done,i);
+    if(current === done.length && !done[i]) current = i;
+  } else {
+    done[i] = false;
+    current = i;
+  }
+  saveAgenda({topics:a.topics,done:done,current:current});
+}
+function revealCurrent(){
+  if(tab !== 'agenda') return;
+  var now = $('aTopics').querySelector('.now');
+  if(!now) return;
+  var panel = $('p-agenda'), bounds = panel.getBoundingClientRect(), row = now.getBoundingClientRect();
+  var header = $('aSummary').parentElement.getBoundingClientRect();
+  if(row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom + 5;
+  else if(row.top < header.bottom) panel.scrollTop -= header.bottom - row.top + 5;
+}
+function drawAgenda(a){
+  var key = agendaId(a);
+  if(pendingAgenda === key) finishSave(true);
+  if(agendaKey === key) return;
+  agendaKey = key;
+  var n = a.topics.length, done = a.done.filter(Boolean).length;
+  $('aSummary').textContent = n ? done+' of '+n+' covered' : 'No topics yet';
+  $('aEdit').textContent = n ? 'Edit' : 'Add topics';
+  $('aNext').classList.toggle('hide', !n || done === n);
+  $('aNext').textContent = done+1 === n ? 'Finish' : 'Done & next';
+  var list = $('aTopics');
+  list.textContent = '';
+  a.topics.forEach(function(topic,i){
+    var li = el('li', i === a.current ? 'now' : a.done[i] ? 'done' : '');
+    var mark = el('button','',a.done[i] ? '✓' : '○');
+    mark.type = 'button';
+    mark.setAttribute('aria-pressed',String(a.done[i]));
+    mark.setAttribute('aria-label','Covered · '+topic);
+    mark.addEventListener('click',function(){ visitTopic(i,true) });
+    var select = el('button','',topic);
+    select.type = 'button';
+    select.setAttribute('aria-current',i === a.current ? 'step' : 'false');
+    select.addEventListener('click',function(){ visitTopic(i,false) });
+    li.append(mark,select);
+    list.appendChild(li);
+  });
+  revealCurrent();
+}
+$('aNext').addEventListener('click',function(){ if(producer()) visitTopic(producer().agenda.current,true) });
+$('aEdit').addEventListener('click',function(){
+  if(!producer()) return;
+  $('aText').value = producer().agenda.topics.join('\\n');
+  editor(true);
+});
+$('aCancel').addEventListener('click',function(){ editor(false); revealCurrent() });
+$('aSave').addEventListener('click',function(){
+  if(!producer()) return;
+  var topics = $('aText').value.split('\\n').map(function(x){return x.replace(/\\s+/g,' ').trim()}).filter(Boolean);
+  if(topics.length > ${TOPIC_LIMIT}) return agendaNote('Use at most ${TOPIC_LIMIT} topics.');
+  var long = topics.findIndex(function(t){return t.length > ${TOPIC_LENGTH}});
+  if(long >= 0) return agendaNote('Shorten topic '+(long+1)+' to ${TOPIC_LENGTH} characters.');
+  var old = producer().agenda, remaining = old.topics.slice(), current = -1;
+  var done = topics.map(function(t,i){
+    var match = remaining.indexOf(t);
+    if(match < 0) return false;
+    remaining[match] = null;
+    if(match === old.current) current = i;
+    return old.done[match];
+  });
+  saveAgenda({topics:topics,done:done,current:current < 0 ? nextOpen(done,-1) : current});
 });
 // a value that follows the feed unless the owner is using it right now
 function follow(input, v){ if(document.activeElement !== input && input.__drag !== true) input.value = String(v) }
@@ -676,6 +943,7 @@ $('toX').addEventListener('click', function(){ replyTo = ''; $('to').className =
 submitOn($('cForm'), $('cText'), function(v){ send({type:'chat', text:v}); replyTo = ''; $('to').className = 'to hide' });
 function draw(s){
   last = s;
+  drawProducer(s.producer);
   $('dh').className = s.live ? 'live' : '';
   $('status').textContent = s.status || 'Stream deck';
   var ml = $('ml'); ml.textContent='';
@@ -722,7 +990,7 @@ function reportBoxes(){
 }
 function boxesSoon(){ if(!boxesDue){ boxesDue = true; requestAnimationFrame(reportBoxes) } }
 window.__boxes = function(){ reportBoxes(); return JSON.parse(boxesKey || '[]') };
-if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','top','tools','chat','p-banner','p-quality','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
+if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','producer','top','tools','chat','p-banner','p-quality','p-agenda','aText','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
 window.addEventListener('resize', boxesSoon);
 document.addEventListener('scroll', boxesSoon, true);
 document.addEventListener('click', boxesSoon, true);

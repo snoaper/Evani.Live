@@ -266,10 +266,13 @@ public static class EvLive {
   static ImageCodecInfo jpeg;
 
   static string Jpeg(IntPtr hbmp) {
+    using (Bitmap bmp = Image.FromHbitmap(hbmp)) return Jpeg(bmp);
+  }
+
+  static string Jpeg(Bitmap bmp) {
     if (jpeg == null) foreach (ImageCodecInfo ci in ImageCodecInfo.GetImageEncoders()) if (ci.MimeType == "image/jpeg") jpeg = ci;
-    using (Bitmap bmp = Image.FromHbitmap(hbmp))
+    using (EncoderParameters ps = new EncoderParameters(1))
     using (MemoryStream ms = new MemoryStream()) {
-      EncoderParameters ps = new EncoderParameters(1);
       ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 72L);
       bmp.Save(ms, jpeg, ps);
       return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
@@ -300,12 +303,14 @@ public static class EvLive {
   }
 
   // A screen or window as Windows shows it, fitted into tw x th; zero when it can't be drawn.
-  static IntPtr Picture(string kind, IntPtr h, int tw, int th) {
+  static IntPtr Picture(string kind, IntPtr h, int tw, int th, int cropRight = 0) {
     if (kind == "screen") {
       RECT r;
       if (!MonitorRect(h, out r)) return IntPtr.Zero;
+      // The first still must exclude the same private strip as gfxcapture.
+      if (cropRight < 0 || cropRight >= r.R - r.L) return IntPtr.Zero;
       IntPtr sdc = GetDC(IntPtr.Zero);
-      try { return Fit(sdc, sdc, r.L, r.T, r.R - r.L, r.B - r.T, tw, th); } finally { ReleaseDC(IntPtr.Zero, sdc); }
+      try { return Fit(sdc, sdc, r.L, r.T, r.R - r.L - cropRight, r.B - r.T, tw, th); } finally { ReleaseDC(IntPtr.Zero, sdc); }
     }
     if (kind != "window") return IntPtr.Zero;
     if (!IsWindow(h) || IsIconic(h) || IsHungAppWindow(h)) return IntPtr.Zero; // a hung window could stall the helper
@@ -334,8 +339,8 @@ public static class EvLive {
     }
   }
 
-  static string Thumb(string kind, IntPtr h) {
-    IntPtr b = Picture(kind, h, TW, TH);
+  static string Thumb(string kind, IntPtr h, int cropRight = 0) {
+    IntPtr b = Picture(kind, h, TW, TH, cropRight);
     if (b == IntPtr.Zero) return null;
     try { return Jpeg(b); } finally { DeleteObject(b); }
   }
@@ -383,7 +388,7 @@ public static class EvLive {
   }
 
   // ids: "screen:<handle>" or "window:<handle>", comma separated.
-  public static string Thumbs(string ids) {
+  public static string Thumbs(string ids, string cropId, int cropRight) {
     StringBuilder sb = new StringBuilder("{");
     bool first = true;
     foreach (string id in (ids ?? "").Split(',')) {
@@ -394,6 +399,13 @@ public static class EvLive {
       if (!first) sb.Append(',');
       first = false;
       sb.Append(J(s)).Append(':').Append(J(pic));
+      // The private picker uses its usual thumbnail. Recovery must use a
+      // separate image, cut before scaling just like the encoder's source.
+      if (s == cropId && kind == "screen" && cropRight > 0) {
+        string cropped = null;
+        try { cropped = Thumb(kind, hv, cropRight); } catch { }
+        sb.Append(",\"cropped\":").Append(J(cropped));
+      }
     }
     return sb.Append('}').ToString();
   }
@@ -553,6 +565,59 @@ public static class EvLive {
     return "true";
   }
 
+  // The producer gets only a stream's PC microphone and a picture already sent
+  // to the encoder. No device opens and no screen or window capture starts here.
+  public static string ProducerMic(string pipe, bool enabled) {
+    EvAudio a;
+    lock (audio) { if (!audio.TryGetValue(pipe ?? "", out a)) return "null"; }
+    return J(a.ProducerMic(enabled));
+  }
+
+  public static string ProducerFrame(string pout, int[] masks) {
+    EvVideo v;
+    lock (audio) { if (!video.TryGetValue(pout ?? "", out v)) return "null"; }
+    if (masks == null || masks.Length % 4 != 0 || masks.Length > 32) return "null";
+    byte[] frame = v.ProducerFrame();
+    if (frame == null) return "null";
+    int w = v.W, h = v.H, tw = Math.Min(640, w), th = Math.Max(1, h * tw / w);
+    if (th > 640) return "null";
+    using (Bitmap bmp = new Bitmap(tw, th, PixelFormat.Format32bppRgb)) {
+      BitmapData d = bmp.LockBits(new Rectangle(0, 0, tw, th), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+      try {
+        byte[] row = new byte[tw * 4];
+        for (int j = 0; j < th; j++) {
+          int y = j * h / th;
+          for (int i = 0; i < tw; i++) {
+            int x = i * w / tw, p = y * w + x, q = i * 4;
+            if (v.Rgba) {
+              // Never reveal hidden pixels under transparent parts of a layer.
+              if (frame[p*4+3] != 255) { row[q] = row[q+1] = row[q+2] = 0; continue; }
+              row[q] = frame[p*4+2]; row[q+1] = frame[p*4+1]; row[q+2] = frame[p*4];
+            } else {
+              int uv = w*h + (y/2)*w + (x & ~1);
+              int luma = 298 * (frame[p] - 16), u = frame[uv] - 128, r = frame[uv+1] - 128;
+              row[q] = Clip(luma + 516*u);
+              row[q+1] = Clip(luma - 100*u - 208*r);
+              row[q+2] = Clip(luma + 409*r);
+            }
+          }
+          Marshal.Copy(row, 0, new IntPtr(d.Scan0.ToInt64() + (long)j * d.Stride), row.Length);
+        }
+      } finally { bmp.UnlockBits(d); }
+      // Hide areas under program overlays before JPEG compression. Overdraw
+      // rounded edges so neither subsampling nor layout rounding can expose them.
+      using (Graphics g = Graphics.FromImage(bmp)) {
+        for (int i = 0; i < masks.Length; i += 4) {
+          int x = masks[i], y = masks[i+1], mw = masks[i+2], mh = masks[i+3];
+          if (mw <= 0 || mh <= 0) return "null";
+          g.FillRectangle(Brushes.Black, x*tw/w-2, y*th/h-2, mw*tw/w+5, mh*th/h+5);
+        }
+      }
+      return J(Jpeg(bmp));
+    }
+  }
+  static byte Clip(int n) { return (byte)Math.Max(0, Math.Min(255, (n + 128) >> 8)); }
+
   // The picture relay: a capture ffmpeg writes raw NV12 pictures into "in" whenever Windows has a
   // new one; the stream's ffmpeg reads "out" at a steady rate, the last picture repeated. "rgba"
   // carries see-through pictures instead (the banner: src/main/liveBanner.ts), transparent until
@@ -580,7 +645,7 @@ public static class EvLive {
   // The picture is drawn here as the relay's latest, unless a real one came in after "since"
   // (the relay's framesIn when this capture started). Answers whether it was used. With a layout
   // (rw > 0) the picture goes into that rect of the frame, on the background colour bg (0xRRGGBB).
-  public static string VideoSeed(string pout, string id, long since, int rx, int ry, int rw, int rh, int bg) {
+  public static string VideoSeed(string pout, string id, long since, int rx, int ry, int rw, int rh, int bg, int cropRight) {
     EvVideo v;
     lock (audio) { if (!video.TryGetValue(pout ?? "", out v)) throw new Exception("no such picture"); }
     bool placed = rw > 0 && rh > 0;
@@ -590,7 +655,7 @@ public static class EvLive {
     if (!ParseId(id, out kind, out h)) throw new Exception("bad source");
     if (v.FramesIn != since) return "false";
     if (placed && (rx < 0 || ry < 0 || rx + rw > v.W || ry + rh > v.H)) throw new Exception("bad place");
-    IntPtr b = placed ? Picture(kind, h, rw, rh) : Picture(kind, h, v.W, v.H);
+    IntPtr b = placed ? Picture(kind, h, rw, rh, cropRight) : Picture(kind, h, v.W, v.H, cropRight);
     if (b == IntPtr.Zero) return "false";
     byte[] pic;
     try {
@@ -767,6 +832,8 @@ public class EvVideo {
   readonly bool rgba;
   readonly object lk = new object();
   byte[] latest;
+  byte[] delivered;
+  long latestSource = -1, deliveredSource = -1;
   volatile bool stop, inConnected, outConnected, ended;
   long framesIn, framesOut, repeats, sources, seeds, readers, dropped;
   string error = "";
@@ -798,13 +865,22 @@ public class EvVideo {
   public int H { get { return h; } }
   public long FramesIn { get { lock (lk) return framesIn; } }
 
+  // The writer reuses one buffer. Copy only on demand and convert outside
+  // the relay lock. Never return seed pictures or a previous source's frame.
+  public byte[] ProducerFrame() {
+    lock (lk) {
+      if (stop || !inConnected || !outConnected || delivered == null || deliveredSource != sources) return null;
+      return (byte[])delivered.Clone();
+    }
+  }
+
   // A drawn picture as the latest, unless a real one came in after "since".
   public bool Seed(byte[] pic, long since) {
     if (pic == null || pic.Length != size) return false;
     lock (lk) {
       if (framesIn != since) return false;
       if (smooth > 0) Queued(pic);
-      else latest = pic;
+      else { latest = pic; latestSource = -1; delivered = null; }
       framesIn++;
       seeds++;
       return true;
@@ -845,8 +921,7 @@ public class EvVideo {
       try {
         pin.WaitForConnection();
         if (stop) break;
-        inConnected = true;
-        sources++;
+        lock (lk) { sources++; delivered = null; inConnected = true; }
         int off = 0;
         while (!stop) {
           int n = pin.Read(back, off, size - off);
@@ -855,7 +930,7 @@ public class EvVideo {
           if (off == size) {
             lock (lk) {
               if (smooth > 0) back = Queued(back);
-              else { byte[] t = latest; latest = back; back = t ?? new byte[size]; }
+              else { byte[] t = latest; latest = back; latestSource = sources; back = t ?? new byte[size]; }
               framesIn++;
             }
             off = 0;
@@ -874,7 +949,7 @@ public class EvVideo {
       for (int i = 0; i < w * h; i++) mine[i] = 16; // black until the first picture
       for (int i = w * h; i < size; i++) mine[i] = 128;
     } // rgba: see-through (all zero) until the first picture
-    long seen = 0;
+    long seen = 0, from = -1;
     try {
       System.Diagnostics.Stopwatch sw = EvClock.Of(group);
       bool first = true;
@@ -903,10 +978,16 @@ public class EvVideo {
                   Buffer.BlockCopy(next, 0, mine, 0, size);
                   spare.Push(next);
                 } else { primed = false; repeats++; }
-              } else if (latest != null && framesIn != seen) { Buffer.BlockCopy(latest, 0, mine, 0, size); seen = framesIn; }
+              } else if (latest != null && framesIn != seen) {
+                delivered = null;
+                Buffer.BlockCopy(latest, 0, mine, 0, size);
+                seen = framesIn;
+                from = latestSource;
+              }
               else repeats++;
             }
             pout.Write(mine, 0, size);
+            if (from >= 0 && delivered == null) lock (lk) { delivered = mine; deliveredSource = from; }
             written++;
             framesOut = written;
           }
@@ -943,6 +1024,43 @@ public class EvAudio {
   long written, padded, dropped, captured;
   float peak;
   NamedPipeServerStream pipe;
+
+  // An optional branch after a successful encoder-pipe write. 48 kHz float
+  // stereo to 16 kHz signed PCM mono. A stalled producer loses its samples
+  // after one second and never blocks the stream on the WebRTC peer or I/O.
+  sealed class ProducerPcm {
+    readonly byte[] pcm = new byte[32000];
+    int length, used;
+    float sum;
+    public void Feed(float[] buf, int frames) {
+      lock (pcm) {
+        for (int i = 0; i < frames * CH && length < pcm.Length; i++) {
+          sum += buf[i];
+          if (++used != 6) continue;
+          int n = (int)Math.Max(-32768, Math.Min(32767, sum * (32768.0 / 6)));
+          pcm[length++] = (byte)n;
+          pcm[length++] = (byte)(n >> 8);
+          sum = 0; used = 0;
+        }
+      }
+    }
+    public string Take() {
+      lock (pcm) {
+        string result = length < pcm.Length ? Convert.ToBase64String(pcm, 0, length) : "";
+        length = 0;
+        return result;
+      }
+    }
+  }
+  volatile ProducerPcm producer;
+  public string ProducerMic(bool enabled) {
+    if (!enabled || kind != "mic" || !on || muted || stop || !connected || state != 1) {
+      producer = null;
+      return null;
+    }
+    if (producer == null) producer = new ProducerPcm();
+    return producer.Take();
+  }
 
   public EvAudio(string group, string kind, string device, string pipeName, bool on) { this.group = group; this.kind = kind; this.device = device ?? ""; this.pipeName = pipeName; this.on = on; }
 
@@ -1105,6 +1223,7 @@ public class EvAudio {
   }
 
   public void Set(bool on, string device) {
+    producer = null;
     this.device = device ?? "";
     this.on = on;
     gen++;
@@ -1334,6 +1453,8 @@ public class EvAudio {
           if (fill > got) { Array.Clear(buf, got * CH, (fill - got) * CH); padded += fill - got; }
           Buffer.BlockCopy(buf, 0, bytes, 0, fill * CH * 4);
           pipe.Write(bytes, 0, fill * CH * 4);
+          ProducerPcm tap = producer;
+          if (tap != null && on && !muted && state == 1) tap.Feed(buf, fill);
           written += fill;
           need -= fill;
           if (fill < frames) break;
@@ -1376,17 +1497,19 @@ export const LIVE_HELPER_SCRIPT = [
   '    switch ([string]$q.op) {',
   "      'monitors' { $r = [EvLive]::Monitors() }",
   "      'windows' { $r = [EvLive]::Windows() }",
-  "      'thumbs' { $r = [EvLive]::Thumbs([string]$q.ids) }",
+  "      'thumbs' { $r = [EvLive]::Thumbs([string]$q.ids, [string]$q.cropId, [int]$q.cropRight) }",
   "      'mics' { $r = [EvLive]::Mics() }",
   "      'audioStart' { $r = [EvLive]::AudioStart([string]$q.group, [string]$q.kind, [string]$q.device, [string]$q.pipe, ($q.on -ne $false)) }",
   "      'audioSet' { $r = [EvLive]::AudioSet([string]$q.pipe, ($q.on -eq $true), [string]$q.device) }",
+  "      'producerMic' { $r = [EvLive]::ProducerMic([string]$q.pipe, ($q.enabled -eq $true)) }",
+  "      'producerFrame' { $r = [EvLive]::ProducerFrame([string]$q.pout, [int[]]$q.masks) }",
   "      'musicStart' { $r = [EvLive]::MusicStart([string]$q.group, [string]$q.pipe, [string]$q.ffmpeg) }",
   "      'musicSet' { $r = [EvLive]::MusicSet([string]$q.pipe, ($q.list -eq $true), [string]$q.files, [int]$q.index, ($q.playing -eq $true), ($q.loop -ne $false)) }",
   "      'musicSkip' { $r = [EvLive]::MusicSkip([string]$q.pipe, [int]$q.to) }",
   "      'zoomWatch' { $r = [EvLive]::ZoomWatch(($q.on -eq $true)) }",
   "      'zoomPoll' { $r = [EvLive]::ZoomPoll([string]$q.source, [int]$q.cropRight) }",
   "      'videoStart' { $r = [EvLive]::VideoStart([string]$q.group, [string]$q.pin, [string]$q.pout, [int]$q.width, [int]$q.height, [int]$q.fps, [string]$q.format, [int]$q.smooth) }",
-  "      'videoSeed' { $r = [EvLive]::VideoSeed([string]$q.pout, [string]$q.source, [long]$q.since, [int]$q.rx, [int]$q.ry, [int]$q.rw, [int]$q.rh, [int]$q.bg) }",
+  "      'videoSeed' { $r = [EvLive]::VideoSeed([string]$q.pout, [string]$q.source, [long]$q.since, [int]$q.rx, [int]$q.ry, [int]$q.rw, [int]$q.rh, [int]$q.bg, [int]$q.cropRight) }",
   "      'audioStop' { $r = [EvLive]::AudioStop([string]$q.pipe) }",
   "      'audioState' { $r = [EvLive]::AudioState() }",
   ...LIVE_DISPLAY_OPS, // the shared screen's size while live (liveDisplayCore.ts)
@@ -1522,6 +1645,12 @@ export function thumbsOf(raw: unknown): Record<string, string> {
   for (const [id, pic] of Object.entries(raw as Record<string, unknown>))
     if (/^(screen|window):\d{1,20}$/.test(id) && typeof pic === 'string' && pic.startsWith('data:image/jpeg;base64,') && pic.length < 400_000) out[id] = pic
   return out
+}
+
+// Keep recovery images separate from the picker's full-screen thumbnails.
+export function croppedThumbOf(raw: unknown): string | null {
+  const pic = (raw as { cropped?: unknown } | null)?.cropped
+  return typeof pic === 'string' && pic.length < 400_000 && /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(pic) ? pic : null
 }
 
 export interface AudioPipeInfo {

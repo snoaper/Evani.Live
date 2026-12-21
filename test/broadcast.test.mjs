@@ -40,6 +40,9 @@ await build({
       changeAccount({ token: async () => 'fixture', fetch }, { id: 'UC_test', title: 'Rehearsal' })
     }
     export function noProgress() { lastOutput = Date.now() - 6000 }
+    export function videoGap() { lastChunk = Date.now() - 16000 }
+    export function expireRecovery() { recoveryUntil = Date.now() - 1 }
+    export function allowResumeCheck() { nextResume = 0 }
     export function failEncoder() {
       processOut.stderr.write('rtmps://example.invalid/path/DO_NOT_LOG: connection refused\\n')
       processOut.emit('close',1)
@@ -107,7 +110,7 @@ const currentPoll = {
     },
   },
 }
-let life, mode, calls
+let life, mode, calls, recoveryFixture
 const fixture = async (link, init) => {
   const path = new URL(link).pathname.split('/v3/')[1]
   const op = init.method + ' ' + path
@@ -117,10 +120,12 @@ const fixture = async (link, init) => {
     id: 'liveVid-123',
     snippet: { title: 'Test', liveChatId: 'chat-id', channelId: 'UC_test' },
     status: { lifeCycleStatus: life, privacyStatus: 'private' },
-    contentDetails:
-      mode === 'normal'
+    contentDetails: {
+      ...(mode === 'normal'
         ? { enableDvr: false, latencyPreference: 'normal' }
-        : { enableDvr: null, latencyPreference: 'DO_NOT_LOG' },
+        : { enableDvr: null, latencyPreference: 'DO_NOT_LOG' }),
+      ...(recoveryFixture && { boundStreamId: recoveryFixture.binding }),
+    },
   }
   switch (op) {
     case 'POST liveStreams':
@@ -134,10 +139,13 @@ const fixture = async (link, init) => {
     case 'POST liveBroadcasts/bind':
     case 'POST liveBroadcasts/transition':
       return Response.json(video)
-    case 'GET liveBroadcasts':
-      return Response.json({ items: [video] })
+    case 'GET liveBroadcasts': {
+      const other = { ...video, id: 'OtherEvent1', contentDetails: { boundStreamId: 's_1' } }
+      const shared = recoveryFixture?.shared && new URL(link).searchParams.has('broadcastStatus')
+      return Response.json({ items: shared ? [video, other] : [video] })
+    }
     case 'GET liveStreams':
-      if (mode === 'failed health check') throw Error('DO_NOT_LOG')
+      if (mode === 'failed health check' || recoveryFixture?.networkError) throw Error('DO_NOT_LOG')
       if (mode === 'missing health') return Response.json({ items: [] })
       return Response.json({
         items: [
@@ -146,10 +154,11 @@ const fixture = async (link, init) => {
             cdn: {
               ingestionInfo: {
                 rtmpsIngestionAddress: 'rtmps://test.youtube.com/live2',
-                streamName: 'DO_NOT_LOG',
+                streamName: recoveryFixture?.key ?? 'DO_NOT_LOG',
               },
             },
             status: {
+              ...(recoveryFixture && { streamStatus: recoveryFixture.status }),
               healthStatus:
                 mode === 'buffering'
                   ? {
@@ -251,6 +260,7 @@ test('a confirmed live session publishes one optional opening poll, handles clos
       assert.equal(requests('POST liveBroadcasts')[0].body.status.privacyStatus, 'private')
       const { contentDetails } = requests('POST liveBroadcasts')[0].body
       assert.equal(contentDetails.enableDvr, true)
+      assert.equal(contentDetails.enableAutoStop, false)
       assert.equal(contentDetails.latencyPreference, mode === 'opt out' ? 'ultraLow' : 'low')
       life = 'live'
       await step()
@@ -362,9 +372,12 @@ test('a confirmed live session publishes one optional opening poll, handles clos
       if (mode === 'encoder error') {
         bridge.failEncoder()
         await flush()
-        assert.match((await state()).error, /connection/)
+        assert.equal((await state()).phase, 'Reconnecting')
+        assert.match((await state()).deliveryIssue, /connection/)
         assert.doesNotMatch(JSON.stringify(await state()), /DO_NOT_LOG|rtmps:/)
-      } else await call('stop', { id })
+        assert.equal(requests('POST liveBroadcasts/transition').length, 0)
+      }
+      await call('stop', { id })
       assert.equal((await state()).watchUrl, '')
       assert.equal((await state()).phase, '')
       const after = (await replayList()).items
@@ -379,6 +392,95 @@ test('a confirmed live session publishes one optional opening poll, handles clos
       assert.equal(requests('POST liveBroadcasts/transition').length, 1)
       await call('disconnect', { accountRevision: start.accountRevision })
       assert.notEqual((await state()).accountRevision, start.accountRevision)
+    })
+  }
+})
+
+test('an interrupted encoder can resume only the same open event and current stream key', async (t) => {
+  for (const scenario of [
+    'retry and resume',
+    'event ended',
+    'key changed',
+    'binding changed',
+    'key shared',
+    'window expired',
+    'deliberate end while reconnecting',
+  ]) {
+    await t.test(scenario, async () => {
+      calls = []
+      mode = 'normal'
+      life = 'ready'
+      recoveryFixture = { binding: 's_1', key: 'fixture', status: 'inactive' }
+      bridge.useFixture(fixture)
+      const revision = (await state()).accountRevision
+      const { id, generation } = await call('start', { ...start, accountRevision: revision })
+      assert.equal(generation, 0)
+      const createdStreams = requests('POST liveStreams').length
+      const chunk = (suffix = '') => bridge.youtube('chunk/' + id + suffix, Buffer.from('fragment'))
+      await chunk()
+      life = 'live'
+      bridge.encoderProgress(10, 1024)
+      await step()
+      assert.equal((await state()).phase, 'Live')
+      await step()
+      assert.equal(requests('POST liveChat/messages').length, 1)
+      bridge.videoGap()
+      await step()
+      const interrupted = await state()
+      assert.equal(interrupted.phase, 'Reconnecting')
+      assert.equal(interrupted.watchUrl, 'https://www.youtube.com/watch?v=liveVid-123')
+      assert.equal(requests('POST liveBroadcasts/transition').length, 0)
+      assert.equal(bridge.isBroadcasting(), true)
+      await assert.rejects(chunk())
+      assert.equal((await call('resume', { id: 'foreign', generation: 0 })).status, 'ended')
+      await assert.rejects(call('resume', { id, generation: 2 }))
+      if (scenario === 'retry and resume') {
+        recoveryFixture.networkError = true
+        assert.deepEqual(await call('resume', { id, generation: 0 }), { status: 'wait' })
+        recoveryFixture.networkError = false
+        recoveryFixture.status = 'active'
+        bridge.allowResumeCheck()
+        assert.deepEqual(await call('resume', { id, generation: 0 }), { status: 'wait' })
+        recoveryFixture.status = 'inactive'
+        bridge.allowResumeCheck()
+        const resumed = await call('resume', { id, generation: 0 })
+        assert.deepEqual(resumed, { status: 'ready', generation: 1, vertical: false })
+        // A lost response must not restart an already prepared encoder.
+        assert.deepEqual(await call('resume', { id, generation: 0 }), resumed)
+        await assert.rejects(chunk())
+        await chunk('/1')
+        await step()
+        assert.equal((await state()).phase, 'Reconnecting')
+        bridge.encoderProgress(10, 2048)
+        await step()
+        assert.equal((await state()).phase, 'Live')
+        assert.equal((await state()).watchUrl, interrupted.watchUrl)
+        assert.equal(requests('POST liveBroadcasts/transition').length, 0)
+        assert.equal(requests('POST liveChat/messages').length, 1)
+        await call('stop', { id })
+        assert.equal(requests('POST liveBroadcasts/transition').length, 1)
+      } else if (scenario === 'deliberate end while reconnecting') {
+        await call('stop', { id })
+        assert.equal((await call('resume', { id, generation: 0 })).status, 'ended')
+        assert.equal(requests('POST liveBroadcasts/transition').length, 1)
+      } else {
+        if (scenario === 'event ended') life = 'complete'
+        if (scenario === 'key changed') recoveryFixture.key = 'DO_NOT_LOG'
+        if (scenario === 'binding changed') recoveryFixture.binding = 'different'
+        if (scenario === 'key shared') recoveryFixture.shared = true
+        if (scenario === 'window expired') bridge.expireRecovery()
+        const result = await call('resume', { id, generation: 0 })
+        assert.equal(result.status, 'ended')
+        assert.match(result.message, /ended|assignment|timed out/)
+        assert.doesNotMatch(JSON.stringify(result), /DO_NOT_LOG|rtmps:/)
+        assert.equal(requests('POST liveBroadcasts/transition').length, 0)
+        assert.equal(bridge.isBroadcasting(), false)
+      }
+      assert.equal(requests('POST liveBroadcasts').length, 1)
+      assert.equal(requests('POST liveBroadcasts/bind').length, 1)
+      assert.equal(requests('POST liveStreams').length, createdStreams)
+      assert.equal(requests('DELETE liveBroadcasts').length, 0)
+      recoveryFixture = undefined
     })
   }
 })

@@ -5,7 +5,7 @@
 //   - the signed-in channel (channels.list mine);
 //   - one reusable stream (liveStreams.insert, kept for next time): its RTMPS address and key;
 //   - a broadcast per go-live (liveBroadcasts.insert) with the chosen delay (ultraLow, low or
-//     normal), starting and ending itself when the picture starts and stops (autoStart, autoStop),
+//     normal), starting when the picture arrives and optionally ending itself when it stops,
 //     viewer rewind (DVR) requested at creation and checked in the response, no preview stage,
 //     bound to the stream (bind), its state (list) and an explicit end
 //     (transition complete);
@@ -213,11 +213,23 @@ export function ingestUrlOf(raw: any): string | null {
   return `${addr}/${key}`
 }
 
+export function hasBlockingStreamIssue(reports: unknown): boolean {
+  return reports != null && (!Array.isArray(reports) ||
+    reports.some((r) => r?.severity !== 'info' && r?.severity !== 'warning'))
+}
+
 function streamOf(raw: any): YtStream | null {
-  const id = s(raw?.id, 128)
+  const id = raw?.id
   const url = ingestUrlOf(raw)
-  if (!ID.test(id) || !url) return null
-  return { id, ingestUrl: url, health: s(raw?.status?.healthStatus?.status, 40) || null, issues: healthIssuesOf(raw?.status?.healthStatus?.configurationIssues), status: s(raw?.status?.streamStatus, 40) || null }
+  if (typeof id !== 'string' || !ID.test(id) || !url) return null
+  const reports = raw?.status?.healthStatus?.configurationIssues
+  const issues = healthIssuesOf(reports)
+  // The display parser limits and deduplicates messages. Key assignment also
+  // needs to reject a later blocking error, or an unrecognizable severity.
+  if (hasBlockingStreamIssue(reports) && !issues.some((issue) => issue.severity === 'error')) {
+    issues.push({ type: 'configurationIssue', severity: 'error', words: 'Check the encoder settings in YouTube Studio.' })
+  }
+  return { id, ingestUrl: url, health: s(raw?.status?.healthStatus?.status, 40) || null, issues, status: s(raw?.status?.streamStatus, 40) || null }
 }
 
 // A stream that can be used again for every broadcast: its key stays the same.
@@ -233,9 +245,23 @@ export async function createStream(c: YtClient, title = 'Evani.Live Stream'): Pr
 }
 
 export async function getStream(c: YtClient, id: string): Promise<YtStream | null> {
-  const r = await call(c, 'GET', `${YT_API}/liveStreams?${q({ part: 'cdn,status', id: checkId(id, 'stream') })}`)
-  const item = Array.isArray(r?.items) ? r.items[0] : null
-  return item ? streamOf(item) : null
+  return (await getStreamsById(c, [id])).get(id) ?? null
+}
+
+// Check the two ingests together without doubling the normal API polling
+// budget. liveStreams.list may reorder or omit IDs. Never match by position.
+export async function getStreamsById(c: YtClient, ids: readonly string[]): Promise<Map<string, YtStream>> {
+  const wanted = new Set(ids.map((id) => checkId(id, 'stream')))
+  if (!wanted.size || wanted.size > 50) throw new YtError('Check the stream IDs.', 0, 'badId')
+  const r = await call(c, 'GET', `${YT_API}/liveStreams?${q({ part: 'cdn,status', id: [...wanted].join(',') })}`)
+  const result = new Map<string, YtStream>()
+  for (const raw of Array.isArray(r?.items) ? r.items : []) {
+    const stream = streamOf(raw)
+    if (!stream || !wanted.has(stream.id)) continue
+    if (result.has(stream.id)) throw new YtError('YouTube returned duplicate stream IDs.', 0, 'badStream')
+    result.set(stream.id, stream)
+  }
+  return result
 }
 
 // ---- The broadcast (what viewers see) ----
@@ -246,13 +272,14 @@ export interface BroadcastPlan {
   privacy: YtPrivacy
   latency: YtLatency
   dvr?: boolean // request viewer rewind by default
+  enableAutoStop?: boolean // keep the event open after an encoder disconnect when false
   madeForKids?: boolean // YouTube's audience setting (Project Setup › Audience): not made for kids unless true
   record?: boolean // keep the replay on YouTube: on unless false (Project Setup › Playback)
   startAt?: Date
 }
 
-// The broadcast's settings: it starts when the picture arrives and ends when it stops, viewer rewind
-// (DVR) on unless the owner turned it off, recorded from the start, no preview stage, captions off.
+// The broadcast starts when the picture arrives. Auto-stop and DVR default to on.
+// Recording starts with the broadcast, with no preview stage or closed captions.
 // Read the effective viewer rewind and latency settings back from YouTube.
 export function broadcastBody(p: BroadcastPlan): any {
   return {
@@ -260,7 +287,7 @@ export function broadcastBody(p: BroadcastPlan): any {
     status: { privacyStatus: p.privacy, selfDeclaredMadeForKids: p.madeForKids === true },
     contentDetails: {
       enableAutoStart: true,
-      enableAutoStop: true,
+      enableAutoStop: p.enableAutoStop !== false,
       enableDvr: p.dvr !== false,
       recordFromStart: p.record !== false,
       latencyPreference: p.latency,
@@ -283,6 +310,7 @@ export interface YtBroadcast {
   latency?: YtLatency | null
   madeForKids?: boolean | null
   autoStart?: boolean | null
+  autoStop?: boolean | null
   channelId?: string
   scheduledEnd?: string | null
   etag?: string
@@ -327,6 +355,7 @@ function broadcastOf(raw: any): YtBroadcast | null {
     thumbnailUrl: broadcastThumbnail(raw?.snippet?.thumbnails),
     madeForKids: typeof audience === 'boolean' ? audience : null,
     autoStart: typeof raw?.contentDetails?.enableAutoStart === 'boolean' ? raw.contentDetails.enableAutoStart : null,
+    autoStop: typeof raw?.contentDetails?.enableAutoStop === 'boolean' ? raw.contentDetails.enableAutoStop : null,
     boundStreamId: s(raw?.contentDetails?.boundStreamId, 128) || null,
     dvr: typeof raw?.contentDetails?.enableDvr === 'boolean' ? raw.contentDetails.enableDvr : null,
     latency: latency === 'ultraLow' || latency === 'low' || latency === 'normal' ? latency : null

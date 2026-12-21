@@ -8,22 +8,23 @@ const isChunk = (path: string) => path.startsWith('chunk/')
 const encoderTimeout = 10_000
 const maxChunk = 1024 * 1024
 class AccountChanged extends Error {}
-export async function request(path: string, data: unknown = {}) {
+export async function request(path: string, data: unknown = {}, cancel?: AbortSignal) {
+  const deadline = AbortSignal.timeout(
+    isChunk(path)
+      ? encoderTimeout
+      : path === 'state' || path === 'resume'
+        ? 6000
+        : path === 'calendar' || path === 'replays'
+          ? 150000
+          : 45000,
+  )
   let response: Response
   try {
     response = await fetch('/youtube/' + path, {
       method: 'POST',
       headers: studioHeaders,
       body: data instanceof Blob ? data : JSON.stringify(data),
-      signal: AbortSignal.timeout(
-        isChunk(path)
-          ? encoderTimeout
-          : path === 'state'
-            ? 6000
-            : path === 'calendar' || path === 'replays'
-              ? 150000
-              : 45000,
-      ),
+      signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline,
     })
   } catch (e) {
     if (isChunk(path))
@@ -294,80 +295,247 @@ export const Chat = memo(function Chat({ state }: { state?: Channel }) {
   )
 })
 
-// Keep exactly one request in flight. A delayed acknowledgement can leave many
-// small fragments queued. Send those together, in order, without waiting to
-// fill a batch. Dropping or retrying any bytes would corrupt the stream.
-export function publish(
-  r: MediaRecorder,
-  id: string,
-  finish: (problem: string) => void,
-  status: (text: string) => void = () => {},
-  startupMs = 0,
+// A recorder's container header belongs to exactly one encoder attempt. Drop
+// buffered bytes on failure and create a fresh recorder after the bridge replies.
+function uploadAttempt(
+  recorder: MediaRecorder,
+  path: string,
+  startupMs: number,
+  finish: (problem: string, deliberate: boolean) => void,
+  status: (text: string) => void,
 ) {
-  // Build a small one-time reserve before feeding FFmpeg. Use the same
-  // ordered, bounded queue during startup. No additional delay per batch.
+  const controller = new AbortController()
+  const pending: { data: Blob; at: number }[] = []
   const firstSend = performance.now() + startupMs
-  const queue: { data: Blob; at: number }[] = []
-  let bytes = 0,
-    problem = '',
-    sending: Promise<void> | undefined
-  const abort = (message: string) => {
-    problem ||= message
-    if (r.state !== 'inactive') r.stop()
+  let lastData = performance.now()
+  let bytes = 0
+  let closed = false
+  let ending = false
+  let sending: Promise<void> | undefined
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+
+  function discard() {
+    if (closed) return
+    closed = true
+    clearTimeout(watchdog)
+    controller.abort()
+    pending.length = 0
+    recorder.ondataavailable = recorder.onstop = recorder.onerror = null
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop()
+      } catch {
+        // A recorder that failed may already have stopped.
+      }
+    }
   }
-  const backlog = () => {
-    // The recorder's timeslice is a hint. Measure the age of the oldest
-    // unacknowledged bytes, including the request currently in flight.
-    const age = queue.length ? performance.now() - queue[0].at : 0
-    if (age >= encoderTimeout) return abort('Video waited 10 seconds for the encoder. Check the YouTube connection.')
-    status(age >= 2000 ? 'Waiting for encoder · ' + (age / 1000).toFixed(1) + ' s' : '')
+
+  function finishAttempt(problem: string) {
+    if (closed) return
+    discard()
+    finish(problem, ending)
   }
+
+  function checkDeadline() {
+    if (closed) return
+    // Include the in-flight write in the backlog. A stopped producer has
+    // no more events to wake the uploader, so also monitor the last data.
+    const queued = pending.length > 0
+    const age = performance.now() - (pending[0]?.at ?? lastData)
+    if (age >= encoderTimeout) {
+      finishAttempt(
+        queued ? 'Video waited 10 seconds for the encoder.' : 'The browser supplied no video for 10 seconds.',
+      )
+      return
+    }
+    status(queued && age >= 2000 ? 'Waiting for encoder · ' + (age / 1000).toFixed(1) + ' s' : '')
+    clearTimeout(watchdog)
+    watchdog = setTimeout(checkDeadline, encoderTimeout - age)
+  }
+
   async function drain() {
     try {
       const remaining = firstSend - performance.now()
       if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
-      while (queue.length && !problem) {
+      while (pending.length && !closed) {
         let count = 1,
-          size = queue[0].data.size
-        while (count < queue.length && size + queue[count].data.size <= maxChunk) {
-          size += queue[count].data.size
-          count++
+          size = pending[0].data.size
+        while (count < pending.length && size + pending[count].data.size <= maxChunk) {
+          size += pending[count++].data.size
         }
-        const body = count === 1 ? queue[0].data : new Blob(queue.slice(0, count).map((part) => part.data))
-        await request('chunk/' + id, body)
-        queue.splice(0, count)
+        const body = count === 1 ? pending[0].data : new Blob(pending.slice(0, count).map((part) => part.data))
+        await request(path, body, controller.signal)
+        if (closed) return
+        checkDeadline()
+        if (closed) return
+        pending.splice(0, count)
         bytes -= size
-        backlog()
+        checkDeadline()
       }
     } catch (error) {
-      abort(error instanceof Error ? error.message : 'The local encoder stopped.')
+      finishAttempt(error instanceof Error ? error.message : 'The local encoder stopped.')
     } finally {
       sending = undefined
     }
   }
-  r.onerror = () => abort('The browser stopped supplying video. Check the selected source.')
-  r.ondataavailable = ({ data }) => {
-    if (problem || !data.size) return
-    if (bytes + data.size > 8 * maxChunk || queue.length >= 256)
-      return abort('The encoder input buffer filled. Check the YouTube connection or try 720p.')
-    const at = performance.now()
-    for (let off = 0; off < data.size; off += maxChunk) queue.push({ data: data.slice(off, off + maxChunk), at })
+
+  recorder.onerror = () => finishAttempt('The browser stopped supplying video.')
+  recorder.ondataavailable = ({ data }) => {
+    if (closed || !data.size) return
+    checkDeadline()
+    if (closed) return
+    if (bytes + data.size > 8 * maxChunk || pending.length + Math.ceil(data.size / maxChunk) > 256)
+      return finishAttempt('The encoder input buffer filled.')
+    lastData = performance.now()
+    for (let off = 0; off < data.size; off += maxChunk)
+      pending.push({ data: data.slice(off, off + maxChunk), at: lastData })
     bytes += data.size
-    backlog()
-    if (!problem && !sending) sending = drain()
+    checkDeadline()
+    if (!closed && !sending) sending = drain()
   }
-  r.onstop = async () => {
+  recorder.onstop = async () => {
+    if (!ending) return finishAttempt('The recorder stopped unexpectedly.')
     await sending
-    queue.length = 0
+    finishAttempt('')
+  }
+
+  return {
+    start() {
+      checkDeadline()
+      try {
+        if (!closed) recorder.start(250)
+      } catch {
+        finishAttempt('The browser could not start the recorder.')
+      }
+    },
+    discard,
+    end() {
+      if (closed || ending) return
+      ending = true
+      try {
+        if (recorder.state === 'inactive') finishAttempt('')
+        else recorder.stop()
+      } catch {
+        finishAttempt('The recorder could not finish normally.')
+      }
+    },
+  }
+}
+
+type Publication = {
+  recorder: MediaRecorder
+  renew: () => MediaRecorder
+  id: string
+  generation: number
+  vertical: boolean
+  startVertical?: (generation: number) => (() => void) | undefined
+  finish: (problem: string) => void
+  status: (text: string) => void
+  startupMs: number
+}
+
+export function publish(options: Publication) {
+  const { id, renew, startVertical, status, finish, startupMs } = options
+  const recovery = new AbortController()
+  let generation = options.generation
+  let attempt: ReturnType<typeof uploadAttempt> | undefined
+  let closeVertical: (() => void) | undefined
+  let ending = false
+  let finished = false
+  let reconnectUntil = 0
+  let attemptStartedAt = 0
+
+  function dispose() {
+    finished = true
+    recovery.abort()
+    attempt?.discard()
+    closeVertical?.()
+  }
+
+  function finishShow(problem: string) {
+    if (finished) return
+    dispose()
     status('')
+    finish(problem)
+  }
+
+  async function endShow(problem: string) {
     try {
       await request('stop', { id })
     } catch {
       const current = await request('state').catch(() => undefined)
-      if (!current || (current.phase && current.phase !== 'Ending')) problem += ' Check the event in YouTube Studio.'
-      else if (current.error) problem = current.error
+      if (!current || (current.phase && current.phase !== 'Ending')) {
+        problem = [problem, 'Check the event in YouTube Studio.'].filter(Boolean).join(' ')
+      } else if (current.error) problem = current.error
     }
-    finish(problem.trim())
+    finishShow(problem)
   }
-  r.start(250)
+
+  async function reconnect() {
+    // The bridge has the authoritative 90-second limit. This also bounds
+    // retrying when the loopback bridge itself is unreachable.
+    reconnectUntil ||= Date.now() + 100_000
+    while (!ending && !finished && Date.now() < reconnectUntil) {
+      try {
+        const response = await request('resume', { id, generation }, recovery.signal)
+        if (ending || finished) return
+        if (response.status === 'ended') return finishShow(response.message || 'This YouTube event has ended.')
+        if (
+          response.status === 'ready' &&
+          Number.isSafeInteger(response.generation) &&
+          response.generation > generation
+        ) {
+          const fresh = renew()
+          generation = response.generation
+          startAttempt(fresh, response.vertical === true)
+          return
+        }
+      } catch {
+        // Resume is idempotent for a generation. Repeating the request
+        // after a lost reply must never create a new YouTube event.
+      }
+      if (!ending && !finished) await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+    if (!ending && !finished) finishShow('Could not reconnect. Check this event in YouTube Studio.')
+  }
+
+  function startAttempt(recorder: MediaRecorder, vertical: boolean) {
+    attemptStartedAt = Date.now()
+    const path = 'chunk/' + id + (generation ? '/' + generation : '')
+    attempt = uploadAttempt(
+      recorder,
+      path,
+      startupMs,
+      (problem, deliberate) => {
+        attempt = undefined
+        closeVertical?.()
+        closeVertical = undefined
+        if (deliberate || ending) {
+          void endShow(problem)
+        } else {
+          status('Reconnecting to the same YouTube stream…')
+          void reconnect()
+        }
+      },
+      status,
+    )
+    if (vertical) closeVertical = startVertical?.(generation)
+    attempt.start()
+  }
+
+  startAttempt(options.recorder, options.vertical)
+  return {
+    stop() {
+      if (ending || finished) return
+      ending = true
+      recovery.abort()
+      if (attempt) attempt.end()
+      else void endShow('')
+    },
+    dispose,
+    recovered(advancedAt: number) {
+      // An earlier attempt's last progress can still be in a status response.
+      if (attempt && advancedAt >= attemptStartedAt) reconnectUntil = 0
+    },
+  }
 }

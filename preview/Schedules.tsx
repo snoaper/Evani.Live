@@ -1,3 +1,6 @@
+import { VoicePlanner } from '../src/renderer/src/components/VoicePlanner'
+import { TOPIC_LIMIT, TOPIC_LENGTH } from '../src/shared/liveProducer'
+import { agendaText, moveAgenda, planVoice, storeAgenda } from './planVoice'
 import { memo, useEffect, useRef, useState } from 'react'
 import { PRIVACY_NAME, LIVE_PRIVACIES, type LivePrivacy } from '../src/shared/liveStream'
 import { listingProblem } from '../src/shared/liveSeo'
@@ -148,13 +151,14 @@ type Props = {
   back: (known?: CalendarEvent[]) => void
   review: (event: CalendarEvent) => void
 }
-type Form = Omit<CalendarFields, 'start'> & { day: string; time: string; extras: boolean; item?: Item }
+type Form = Omit<CalendarFields, 'start'> & { day: string; time: string; extras: boolean; item?: Item; agenda?: string }
 function initial(day: string, item?: Item): Form {
   const d = item ? new Date(item.start) : suggestedStart(day)
   return {
     day: dateKey(d),
     time: timeKey(d),
     title: item?.title ?? '',
+    agenda: item && !online(item) ? agendaText(item.id) : undefined,
     description: item?.description ?? '',
     privacy: item?.privacy ?? 'public',
     madeForKids: item?.madeForKids ?? null,
@@ -309,6 +313,9 @@ export const Schedules = memo(function Schedules({
   function check(publish: boolean) {
     if (!form || !start || form.day.length !== 10 || +form.day.slice(0, 4) < 1000)
       return 'Choose a valid date and local time.'
+    const topics = form.agenda?.split(/\r?\n/).map(x => x.trim()).filter(Boolean) || []
+    if (topics.length > TOPIC_LIMIT || topics.some(t => t.length > TOPIC_LENGTH))
+      return 'Use up to ' + TOPIC_LIMIT + ' private topics of up to ' + TOPIC_LENGTH + ' characters each.'
     if (publish && Date.parse(start) <= Date.now()) return 'Choose a start time in the future.'
     if (publish && !scheduled && form.madeForKids === null) return 'Choose who the stream is made for.'
     if (publish && !allowRemote) return 'Refresh the calendar and check the connected channel.'
@@ -368,6 +375,17 @@ export const Schedules = memo(function Schedules({
       setError(result.error)
       return
     }
+    let agendaNote = ''
+    if (original && !scheduled) {
+      try {
+        if (form.agenda !== undefined && !('removed' in result)) {
+          storeAgenda(original.id, form.agenda.split(/\r?\n/).map(x => x.trim()).filter(Boolean))
+        }
+        if ('removed' in result || 'event' in result) moveAgenda(original.id, 'event' in result ? result.event.id : undefined)
+      } catch {
+        agendaNote = ' Could not update your private agenda. Check Agenda in the studio.'
+      }
+    }
     const saved = 'draft' in result ? result.draft : 'event' in result ? result.event : null
     setDirty(false)
     setForm(undefined)
@@ -384,10 +402,10 @@ export const Schedules = memo(function Schedules({
     setHighlight(saved?.id ?? '')
     setStatus(
       'event' in result
-        ? (scheduled ? 'Updated on YouTube.' : 'Scheduled on YouTube.') + ' ' + (result.warning ?? '')
+        ? (scheduled ? 'Updated on YouTube.' : 'Scheduled on YouTube.') + ' ' + (result.warning ?? '') + agendaNote
         : 'draft' in result
-          ? 'Draft saved on this Mac.'
-          : 'Local draft removed.',
+          ? 'Draft saved on this Mac.' + agendaNote
+          : 'Local draft removed.' + agendaNote,
     )
     side.current?.scrollTo(0, 0)
   }
@@ -468,6 +486,33 @@ export const Schedules = memo(function Schedules({
         >
           <CalendarIcon name="refresh" />
         </button>
+        <VoicePlanner
+          request={planVoice}
+          day={day}
+          available={!busy && !!snapshot}
+          save={async ({ title, topics }, at) => {
+            if (writing.current) throw Error('Wait for the current change to finish.')
+            writing.current = true
+            ++reads.current
+            setReading(false)
+            const saved = await send({
+              action: 'save',
+              fields: { title, description: '', start: new Date(at).toISOString(), privacy: 'private', madeForKids: null },
+            })
+            writing.current = false
+            if (!('draft' in saved)) throw Error('error' in saved ? saved.error : 'Check the calendar before trying again.')
+            setSnapshot(s => s && { ...s, drafts: [...s.drafts, saved.draft] })
+            if (!form) {
+              select(onDay(saved.draft))
+              setHighlight(saved.draft.id)
+            }
+            try {
+              storeAgenda(saved.draft.id, topics)
+            } catch {
+              return 'The stream was saved locally but storage for the private agenda was unavailable.'
+            }
+          }}
+        />
         <button disabled={buttonsDisabled} className="sc-primary" onClick={plan}>
           <CalendarIcon name="plus" /> Plan stream
         </button>
@@ -691,6 +736,17 @@ export const Schedules = memo(function Schedules({
                         onChange={(e) => patch({ description: e.target.value })}
                       />
                     </label>
+                    {form.agenda !== undefined && (
+                      <label>
+                        Private agenda · stays on this Mac
+                        <textarea
+                          rows={3}
+                          value={form.agenda}
+                          placeholder="One topic per line"
+                          onChange={(e) => patch({ agenda: e.target.value })}
+                        />
+                      </label>
+                    )}
                     <label>
                       Visibility
                       <select value={form.privacy} onChange={(e) => patch({ privacy: e.target.value as LivePrivacy })}>

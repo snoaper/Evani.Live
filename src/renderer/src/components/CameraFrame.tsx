@@ -1,5 +1,5 @@
 import { LAYOUT_PRESETS, PRESET_LABEL, type LayoutPreset } from '../../../shared/liveLayout'
-import { useRef, type PointerEvent, type KeyboardEvent } from 'react'
+import { useRef, type PointerEvent, type KeyboardEvent, type ReactNode } from 'react'
 import {
   defaultFrame,
   dragCamera,
@@ -191,6 +191,7 @@ export function CameraLayoutPanel(
     toggleCamera: () => void
     busy: boolean
     live: boolean
+    background?: ReactNode
     arrange: (id: LayoutPreset) => void
   },
 ) {
@@ -224,6 +225,7 @@ export function CameraLayoutPanel(
         </select>
       </label>
       <CropControls frame={p.frame} change={p.change} />
+      {p.background}
       <div className="ev-position">
         <button aria-pressed={!p.pan} onClick={() => p.setPan(false)}>
           Move frame

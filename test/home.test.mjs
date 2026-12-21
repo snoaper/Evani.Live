@@ -125,3 +125,16 @@ test('real live_control handlers and manual dock share the same state and live:u
   assert.deepEqual(snapshot().show.extras.tags, extras.tags)
   await assert.rejects(control.call({ steps: [{ tool: 'live_go_live', args: {} }] }))
 })
+
+test('live_inspect reports the camera effect without sending the local background image', async () => {
+  const p = studio.selectProject(dir)
+  const backgroundImage = 'data:image/jpeg;base64,/9j/AAAA'
+  await studio.setOptions(p, { cam: { background: 'replace', backgroundImage } })
+  const inspect = studio.studioTools(p).find((t) => t.name === 'live_inspect')
+  const result = await inspect.call({ section: 'settings' })
+  assert.ok(!result.isError, result.content[0].text)
+  const { cam } = JSON.parse(result.content[0].text).settings
+  assert.equal(cam.background, 'replace')
+  assert.ok(!('backgroundImage' in cam))
+  assert.ok(!result.content[0].text.includes(backgroundImage))
+})
