@@ -10,7 +10,9 @@ export type VerticalEncoder = {
   camera?: { w: number; h: number }
   full?: boolean
   host?: boolean
+  pair?: boolean // false arms live switching, omitted skips the two-camera branch
 }
+export const portraitPairCommand = (on: boolean): string => `coverlay@portraitPair -1 enable ${on ? 1 : 0}\n`
 const even = (n: number) => Math.round(n / 2) * 2
 const pixels = (n: number) => Math.max(2, even(n))
 
@@ -53,10 +55,28 @@ export function portraitGraph(
   // A directed camera is the main video relay, not the camera spot. Keep
   // that path separate from screen framing, banner and cached PiP pixels.
   const face = Math.min(sourceW, pixels((sourceH * width) / height))
+  const pair = plan.pair !== undefined
   const parts: string[] = [
-    '[portraitBase]split=2[portraitRoot][directorHost]',
+    pair
+      ? '[portraitBase]split=4[portraitRoot][directorHost][pairLeft][pairRight]'
+      : '[portraitBase]split=2[portraitRoot][directorHost]',
     `[directorHost]crop=${face}:${sourceH},scale=${width}:${height},setsar=1[hostCanvas]`,
   ]
+  if (pair) {
+    // Both cameras arrive side by side in the primary relay. Center-crop
+    // each half to fill its tile, then scale the stack once. Stay inside
+    // each camera even with odd half-widths such as 854 / 2.
+    const half = Math.floor(sourceW / 4) * 2
+    const aspect = width / (height / 2)
+    const w = Math.min(half, pixels(sourceH * aspect))
+    const h = Math.min(sourceH, pixels(half / aspect))
+    const x = even((half - w) / 2)
+    parts.push(
+      `[pairLeft]crop=${w}:${h}:${x}[pairTop]`,
+      `[pairRight]crop=${w}:${h}:${sourceW - w - x}[pairBottom]`,
+      `[pairTop][pairBottom]vstack,scale=${width}:${height},setsar=1[pairCanvas]`,
+    )
+  }
   let current = '[portraitRoot]'
   for (const id of ['screen', 'banner'] as const) {
     const layer = st?.[id]
@@ -105,11 +125,14 @@ export function portraitGraph(
     current = '[portraitNormal]'
   }
   parts.push(
-    `${current}[portraitCover]overlay@portraitCover=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.full ? 1 : 0}[portraitScene];` +
-      `[portraitScene][hostCanvas]overlay@directorHost=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.host ? 1 : 0},` +
-      ['format=nv12', ...text].join(',') +
-      '[portrait]',
+    `${current}[portraitCover]overlay@portraitCover=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.full ? 1 : 0}[portraitScene]`,
   )
+  let scene = `[portraitScene][hostCanvas]overlay@directorHost=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.host ? 1 : 0}`
+  if (pair) {
+    parts.push(scene + '[portraitSingle]')
+    scene = `[portraitSingle][pairCanvas]overlay@portraitPair=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.pair ? 1 : 0}`
+  }
+  parts.push([scene, 'format=nv12', ...text].join(',') + '[portrait]')
   return parts.join(';')
 }
 

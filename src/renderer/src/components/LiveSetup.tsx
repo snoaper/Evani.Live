@@ -17,6 +17,7 @@ import { LATENCY_LABEL, LIVE_LATENCIES, PRIVACY_HELP, PRIVACY_NAME, TITLE_MAX } 
 import { LIVE_HEIGHTS, ULTRA_LOW_MAX_HEIGHT, presetOf } from '../../../shared/liveQuality'
 import { kbpsWords, recommendedKbps, effectiveKbps } from '../../../shared/liveBitrate'
 import { liveApplyWords } from '../../../shared/liveCameraFollow'
+import { PAIR_SCENE_ID } from '../../../shared/liveLayout'
 import { MIC_DEFAULT_ACTION, MIC_MUTE_ACTION, TEST_ACTION, comboOfKey, actionForCombo, cameraNoteOf, cameraSettingsFor, type CameraView } from '../../../shared/phoneCam'
 import { MAC_CAMERA_WORDS } from '../../../shared/macCamera'
 import { api } from '../util'
@@ -356,7 +357,7 @@ function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet
               <option value="">The starting scene</option>
               {scenes.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name}
+                  {s.name}{s.id === PAIR_SCENE_ID && ' · Select in Scenes before review'}
                 </option>
               ))}
             </select>
@@ -370,7 +371,7 @@ function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet
               </option>
               {scenes.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name}
+                  {s.name}{s.id === PAIR_SCENE_ID && ' · Select in Scenes before review'}
                 </option>
               ))}
             </select>

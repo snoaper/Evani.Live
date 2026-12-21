@@ -262,7 +262,7 @@ export function cleanSaved(raw: unknown): LiveSaved {
   // looks the same (the camera fills it), and picking a screen now keeps the camera.
   if (sourceId && isCameraSourceId(sourceId)) {
     const sc = scenes.find((s) => s.id === sceneId) ?? scenes[0]
-    sc.layout = cleanLayout({ camera: { on: true, sourceId } }, sc.layout)
+    if (sc.layout.camera.secondId === undefined) sc.layout = cleanLayout({ camera: { on: true, sourceId } }, sc.layout)
     sourceId = null
   }
   return {

@@ -1,0 +1,63 @@
+.ls-camera-pair {
+  margin: 8px 0;
+  min-width: 0;
+}
+.ls-camera-pair summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.ls-camera-pair small {
+  display: block;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ls-camera-pair > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ls-camera-pair select {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.ev-sheet .ls-camera-pair {
+  border-top: 1px solid #393f48;
+  padding-top: 8px;
+}
+.ev-sheet .ls-camera-pair :is(select,button) {
+  font: inherit;
+  border: 1px solid #444d58;
+  border-radius: 8px;
+  padding: 8px;
+  background: #11171e;
+  color: #fff;
+}
+.ev-sheet .ls-camera-pair button {
+  cursor: pointer;
+  color: #08251c;
+  background: var(--mint);
+}
+.ev-sheet .ls-camera-pair button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.ls-review-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  height: 100%;
+  width: 100%;
+}
+.ls-review-pair span {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  background: #203d42;
+  color: #fff;
+}
+.ls-review-pair span + span {
+  background: #2c3748;
+}

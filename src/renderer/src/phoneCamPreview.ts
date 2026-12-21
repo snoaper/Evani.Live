@@ -68,7 +68,7 @@ const errText = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` 
 
 // opts.maxFps: draw at most this often (the Layout panel's preview: 60, or 30 while live; 0 pauses
 // drawing). Leave it out to draw every picture.
-export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s: PreviewStats) => void, onProblem: (words: string) => void, opts: { noPictureMs?: number; maxFps?: () => number; settings?: CamSettings; effectNote?: (text: string) => void } = {}): PreviewHandle {
+export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s: PreviewStats) => void, onProblem: (words: string) => void, opts: { noPictureMs?: number; maxFps?: () => number; settings?: CamSettings; effectNote?: (text: string) => void; pair?: boolean; secondary?: boolean } = {}): PreviewHandle {
   const painter = cameraPreviewPaint(canvas, opts.settings, opts.effectNote ?? (() => {}))
   const noPictureMs = opts.noPictureMs ?? NO_PICTURE_MS
   const gate = opts.maxFps ? frameGate(opts.maxFps) : null
@@ -236,9 +236,11 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
     decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: bytes }))
   }
 
-  const onJpeg = (data: Uint8Array, processed: boolean) => {
+  const onJpeg = (data: Uint8Array, processed: boolean, pair = false) => {
     const blob = new Blob([data as BlobPart], { type: 'image/jpeg' })
-    createImageBitmap(blob).then(
+    // The pair mixer's 640×360 preview is already oriented and masked.
+    const bitmap = pair ? createImageBitmap(blob, opts.secondary ? 320 : 0, 0, 320, 360) : createImageBitmap(blob)
+    bitmap.then(
       (bmp) => {
         if (closed) return bmp.close()
         try {
@@ -262,6 +264,14 @@ export function openPreview(url: string, canvas: HTMLCanvasElement, onStats: (s:
       if (!(ev.data instanceof ArrayBuffer)) return
       const b = new Uint8Array(ev.data)
       const type = b[0]
+      if (type === 8 && opts.pair) {
+        const enabled = !!opts.settings?.background && opts.settings.background !== 'off'
+        return onJpeg(b.subarray(1), enabled, true)
+      }
+      if (opts.secondary) {
+        if (type === 7) onJpeg(b.subarray(1), false)
+        return
+      }
       if (type === 1) {
         try {
           const h = JSON.parse(new TextDecoder().decode(b.subarray(1))) as Header

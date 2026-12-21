@@ -10,6 +10,15 @@ Run a YouTube Live studio from a Codex conversation on Windows. Set up scenes, m
 
 The main preview uses the existing studio renderer. Click **Screen** to choose a source, **Scenes** to switch, **Layout** to arrange layers, or **Guests** to open Group Studio. Check the thumbnail, description, visibility, output quality and mic input beside the picture. Use voice or text in your Codex chat to control the studio. [Controls and examples](plugins/evani-live/README.md#controls-and-voice).
 
+### Show two cameras
+
+Use this scene when you want two angles on air together, such as your face and a desk camera. The two pictures fill the frame side by side. Evani’s custom 9:16 output stacks them vertically. YouTube’s automatic vertical formats still use the widescreen picture.
+
+- **Mac** — Choose **Scenes → Two cameras**, check the camera names and click **Show both cameras**. If prompted, use **Find cameras** to give the studio camera access. During a stream the button says **Show both on stream**. Choose **Scenes → Camera only** to keep the first camera and release the second.
+- **Windows** — Choose your main webcam in **Computer Setup**. Under **Scenes → Set up two cameras**, select a different local webcam and choose **Use both cameras**. Switch to another scene to leave the split. The saved **Two cameras** scene lets you return.
+
+The desktop picture stays hidden. Your microphone and desktop sound keep their current settings, so mute desktop sound separately if needed. Each camera keeps its own background. Check both crops and backgrounds in the preview before going live.
+
 ### Set up Producer on this computer
 
 While off air, open **Computer settings → OpenAI API key → Add key**. Paste a key for a project with GPT-Live 1.2 access and click **Save key**. Mac uses a separate Keychain item. Windows stores an encrypted copy under your Windows account. **Configured** means a key is available. You can **Change key** or **Remove** it without displaying the saved value.

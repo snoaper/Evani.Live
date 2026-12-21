@@ -134,20 +134,16 @@ export function useCameraBackgrounds(cameras: HTMLVideoElement[]) {
     },
     [watch],
   )
-  return (raw?: HTMLVideoElement) => {
+  return (raw?: HTMLVideoElement, label = 'Camera background') => {
     const session = raw && inputs.get(raw)
     return {
       video: raw && session?.video(raw),
-      panel: session ? <BackgroundPanel key={session.id} session={session} /> : null,
+      panel: session ? <BackgroundPanel key={session.id} session={session} label={label} /> : null,
     }
   }
 }
 
-export function useCameraBackground(video?: HTMLVideoElement) {
-  return useCameraBackgrounds(video ? [video] : [])(video)
-}
-
-function BackgroundPanel({ session }: { session: Session }) {
+function BackgroundPanel({ session, label }: { session: Session; label: string }) {
   const { profile, problem, busy, temporary } = session.state
   const { active, presets } = profile
   const picker = useRef<HTMLInputElement>(null)
@@ -166,11 +162,11 @@ function BackgroundPanel({ session }: { session: Session }) {
     }
   }
   return (
-    <section aria-label="Camera background" style={{ display: 'grid', gap: 6, minWidth: 0 }}>
-      <strong>Camera background</strong>
+    <section aria-label={label} style={{ display: 'grid', gap: 6, minWidth: 0 }}>
+      <strong>{label}</strong>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <select
-          aria-label="Camera background preset"
+          aria-label={label + ' preset'}
           disabled={busy}
           style={{ minWidth: 0, flex: '1 1 100px' }}
           value={active}

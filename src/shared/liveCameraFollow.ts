@@ -21,6 +21,9 @@ export function scenesWithCamera(scenes: readonly LiveScene[], cameraId: string 
   if (!cameraId) return { scenes: scenes as LiveScene[], changed: false }
   let changed = false
   const out = scenes.map((sc) => {
+    // Both members of a pair were picked explicitly. Never silently swap a live camera or
+    // assign the same webcam twice when the computer's default changes.
+    if (sc.layout.camera.secondId !== undefined) return sc
     if (sc.layout.camera.sourceId === cameraId) return sc
     changed = true
     return { ...sc, layout: { ...sc.layout, camera: { ...sc.layout.camera, sourceId: cameraId } } }

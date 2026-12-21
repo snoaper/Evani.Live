@@ -54,6 +54,8 @@ Open **Planner → Producer** before streaming. **Talk to Producer** starts a GP
 
 Use **Layout → Camera background** for local blur or a replacement image. Rehearse with the selected effect. The app saves a resized copy on this PC. Choose **Off** for the original picture.
 
+To use two local webcams on Windows, set the first one in **Computer Setup**, then open **Scenes → Set up two cameras**. Choose the second webcam and click **Use both cameras**. Both pictures appear side by side, or stacked in Evani’s custom portrait output. The desktop picture stays hidden. The audio mix stays the same. Switch scenes to return to a single camera or a screen share.
+
 ## Broadcast
 
 Verify the title, visibility, source, sound and camera before you click **Go live**. The initial setting is Unlisted, which means anyone with the link can watch. Pick Private for a private broadcast. The final confirmation is in the studio window. Use **End stream** there to stop. Closing a Codex conversation does not end a broadcast.

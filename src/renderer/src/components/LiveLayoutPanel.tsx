@@ -29,6 +29,7 @@ import { SET_KEY_HELP } from '../../../shared/liveDevices'
 import { stageMarks } from '../../../shared/liveGoLive'
 import { CameraHandles, CropControls } from './CameraFrame'
 import { CameraBackground } from './CameraBackground'
+import { CameraPairSetup, isCameraPair, pairNames } from './CameraPair'
 import { cameraGeometry, defaultCrop, frameRadius, type CameraFrame } from '../../../shared/cameraFrame'
 
 type Act = (key: string, fn: () => Promise<LiveResult | { ok: boolean }>, ok?: string) => void
@@ -214,7 +215,8 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
   // The camera the stream shows: the camera spot's. With nothing shared it is the whole picture (it
   // fills the frame, the screen layer is hidden). Its live picture is the camera's own preview.
   const camId = layout.camera.on && layout.camera.sourceId && isCameraSourceId(layout.camera.sourceId) ? layout.camera.sourceId : null
-  const mainCam = !view.sourceId && !!camId
+  const paired = isCameraPair(sc)
+  const mainCam = paired || (!view.sourceId && !!camId)
   const session = view.camera?.session ?? null
   const camUrl = camId && session && session.sourceId === camId ? session.previewUrl : null
   const camTitle = sc.cameras.find((c) => c.id === layout.camera.sourceId)?.title ?? 'Camera'
@@ -229,9 +231,11 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
     W,
     H,
     startDrag,
-    feedUrl: running ? feedUrl : null,
+    feedUrl: running && !paired ? feedUrl : null,
     camUrl: running ? camUrl : null,
     camSettings: cameraSettingsFor(view.settings.cam, camId),
+    secondSettings: paired ? cameraSettingsFor(view.settings.cam, layout.camera.secondId) : undefined,
+    pairLive: paired && isStreamingPhase(view.phase),
     mainCam,
     camTitle,
     camWords,
@@ -244,6 +248,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
   const bigView = big
     ? createPortal(
         <BigView
+          paired={paired}
           onClose={() => {
             setBig(false)
             bigButton.current?.focus({ preventScroll: true })
@@ -284,15 +289,17 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
       <div className="live-section-head">
         <h3>Layout</h3>
         {/* the camera on or off, right by the picture it shows in (no separate camera viewer) */}
-        <label className="row small live-layout-camtoggle" title={layout.camera.on ? 'The camera is on the stream. Untick to turn it off.' : 'Turn the camera on: it shows in its spot on the stream.'}>
+        {paired ? <span className="small">Two cameras · Screen hidden</span> : <label className="row small live-layout-camtoggle" title={layout.camera.on ? 'The camera is on the stream. Untick to turn it off.' : 'Turn the camera on: it shows in its spot on the stream.'}>
           <input type="checkbox" checked={layout.camera.on} onChange={(e) => set('layout:cameraOn', { camera: { on: e.target.checked } })} data-test="live-camera-on" />
           Camera on
-        </label>
+        </label>}
         <button ref={bigButton} className="text-button small" onClick={() => setBig(true)} aria-haspopup="dialog" title="See the whole stream picture bigger (Esc closes it)" data-test="live-stage-open-big">
           Open bigger
         </button>
       </div>
       <SceneBar sc={sc} pid={pid} busy={busy} scene={scene} onRename={() => setNaming(sc.scenes.find((s) => s.id === sc.sceneId)?.name ?? '')} setError={setError} setSaid={setSaid} />
+      <CameraPairSetup key={sc.sceneId} view={view} disabled={busy.scene || view.onBreak}
+        choose={id => scene('scene', { op: 'pair', id })} />
       {naming !== null && (
         <form
           className="row live-layout-rename"
@@ -323,7 +330,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
       {said && !error && <p className="info-line live-msg">{said}</p>}
       {sc.liveNote && <p className="muted small">{sc.liveNote}</p>}
 
-      <div className="live-layout-controls">
+      {paired ? <CameraBackground view={view} pid={pid} act={act} busy={busy} /> : <div className="live-layout-controls">
         <LayerList
           order={order}
           on={{ camera: layout.camera.on, screen: true, banner: layout.banner.on }}
@@ -482,7 +489,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
             )}
           </>
         )}
-      </div>
+      </div>}
     </section>
   )
 }
@@ -544,7 +551,7 @@ function SceneBar({ sc, pid, busy, scene, onRename, setError, setSaid }: { sc: L
             <ShortcutTools combo={cur.hotkey} waiting={keying} what={`“${cur.name}”`} stays="scene" test="live-scene" onToggle={() => (setError(''), setKeying(!keying))} onClear={() => scene('scene', { op: 'key', id: sc.sceneId, key: null })} />
           </span>
         )}
-        <button className="small" disabled={busy.scene || full} onClick={() => scene('scene', { op: 'add' })} title={full ? 'Nine scenes at most: delete one first' : 'A new scene with this setup and the next free key'} data-test="live-scene-new">
+        <button className="small" disabled={busy.scene || full || isCameraPair(sc)} onClick={() => scene('scene', { op: 'add' })} title={isCameraPair(sc) ? 'Choose another scene before making a copy' : full ? 'Nine scenes at most: delete one first' : 'A new scene with this setup and the next free key'} data-test="live-scene-new">
           New
         </button>
         <button className="small" onClick={onRename} title={`Rename “${cur?.name ?? ''}”`}>
@@ -592,6 +599,8 @@ interface StageProps {
   feedUrl: string | null // the screen's live feed
   camUrl: string | null // the camera's live picture
   camSettings: LiveView['settings']['cam']
+  secondSettings?: LiveView['settings']['cam']
+  pairLive: boolean
   mainCam: boolean // a camera is the main picture: it fills the frame, the screen layer is hidden
   camTitle: string
   camWords: string // what the camera spot says before its picture arrives
@@ -600,16 +609,69 @@ interface StageProps {
   marks: { liveTag: boolean; brb: boolean; greyed: boolean }
 }
 
+// Decode only the existing studio preview. The secondary channel is video
+// only, with the background and rotation saved for that webcam.
+function StageCamera({ url, id, settings, fps, title, words, style, crop, main, pair = false, secondary = false, pairLive = false }: {
+  url: string | null
+  id: string | null | undefined
+  settings: StageProps['camSettings']
+  fps: StageProps['fps']
+  title: string
+  words: string
+  style: CSSProperties
+  crop?: CSSProperties
+  main: boolean
+  pair?: boolean
+  secondary?: boolean
+  pairLive?: boolean
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [live, setLive] = useState(false)
+  const [effectNote, setEffectNote] = useState('')
+  const { background, backgroundImage, backgroundVideo, turn } = settings
+  const effect = !!background && background !== 'off'
+  useLayoutEffect(() => {
+    const c = canvas.current
+    setLive(false)
+    setEffectNote('')
+    if (!url || !c) return
+    // Erase the previous scene before a new background starts loading.
+    c.width = 0
+    let decoded = 0, missed = 0
+    const h = openPreview(url, c, (s: PreviewStats) => {
+      // Stats arrive once per second. A stalled pair should show the device
+      // name instead of indefinitely displaying the last good frame.
+      missed = s.decoded === decoded ? missed + 1 : 0
+      decoded = s.decoded
+      setLive(decoded > 0 && (!pair || missed < 2))
+    }, () => undefined, {
+      maxFps: () => effect ? Math.min(20, fps.current) : fps.current,
+      settings,
+      pair,
+      secondary,
+      effectNote: setEffectNote
+    })
+    return () => h.close()
+  }, [url, id, pair, pairLive, secondary, background, backgroundImage, backgroundVideo, turn])
+
+  const waiting = !url || !live || !!effectNote
+  return (
+    <div className={`live-stage-camera${waiting ? ' waiting' : ''}${main ? ' main' : ''}`} style={style}
+      aria-hidden="true" data-test={secondary ? 'live-stage-second-picture' : 'live-stage-camera-picture'} title={title}>
+      <canvas ref={canvas} style={crop} className={turn && !effect && !pairLive ? 'turned' : ''}
+        data-test={secondary ? 'live-stage-second-video' : 'live-stage-camera-video'} />
+      {waiting && <span className="live-stage-wait small">{effectNote || words}</span>}
+    </div>
+  )
+}
+
 function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | null }) {
   const { sc, layout, px, order, W, H } = p
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const screenCanvas = useRef<HTMLCanvasElement>(null)
-  const camCanvas = useRef<HTMLCanvasElement>(null)
   const [screenLive, setScreenLive] = useState(false)
   const [feedNote, setFeedNote] = useState<string | null>(null) // why there is no picture (main's plain line)
-  const [camLive, setCamLive] = useState(false)
-  const [effectNote, setEffectNote] = useState('')
 
   useEffect(() => {
     const el = ref.current
@@ -644,24 +706,8 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
     }
   }, [feed])
 
-  // The camera's own decoded video, fitted with black bars as the stream fits it.
   const cam = p.live ? p.camUrl : null
-  const { background, backgroundImage, backgroundVideo, turn } = p.camSettings
-  const effect = !!background && background !== 'off'
-  useLayoutEffect(() => {
-    const c = camCanvas.current
-    setCamLive(false)
-    setEffectNote('')
-    if (!cam || !c) return
-    // Erase the previous scene before a new background starts loading.
-    c.width = 0
-    const h = openPreview(cam, c, (s: PreviewStats) => setCamLive(s.decoded > 0), () => undefined, {
-      maxFps: () => effect ? Math.min(20, p.fps.current) : p.fps.current,
-      settings: p.camSettings,
-      effectNote: setEffectNote
-    })
-    return () => h.close()
-  }, [cam, sc.layout.camera.sourceId, background, backgroundImage, backgroundVideo, turn])
+  const names = p.secondSettings ? pairNames(sc) : null
 
   const scale = size.w / W
   const scaleY = size.h / H // the stage has a border, so its inside is a hair off the stream's shape: each way scaled by its own size
@@ -681,7 +727,6 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
   const handle = (part: Part) => <span className="live-stage-size" onPointerDown={(e) => p.startDrag(part, 'size', e)} title="Drag to size" aria-hidden="true" />
   // where the camera's picture goes: the whole frame (the main picture) or the camera spot
   const camPlace = p.mainCam ? { left: 0, top: 0, width: '100%', height: '100%', zIndex: 1 } : px.camera ? { ...fr(px.camera), zIndex: zOf('camera') } : null
-  const camWaiting = !p.camUrl || !camLive || !!effectNote
   const b = p.cameraFrame.box
   const media = cameraGeometry(p.cameraFrame, sc.cameraAspect)
   const cropStyle: CSSProperties | undefined = !p.mainCam && layout.camera.crop ? {
@@ -697,6 +742,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
       data-test={p.big ? 'live-stage-big' : 'live-stage'}
       data-live={p.live && (!!feed || !!cam) ? 'on' : 'off'}
     >
+      {!names && <>
       <div className={`live-stage-box live-stage-screen${layout.screen.box ? ' placed' : ''}`} style={{ ...fr(seen), zIndex: hitZ('screen') }} onPointerDown={(e) => p.startDrag('screen', 'move', e)} title="The shared screen: drag to move, drag the corner to size" data-test="live-stage-screen">
         {handle('screen')}
       </div>
@@ -704,6 +750,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
         {sc.screenThumb ? <img src={sc.screenThumb} alt="" draggable={false} {...thumbCrop(sc.screenCrop)} /> : <span className="muted small">{p.sourceWords}</span>}
         <canvas ref={screenCanvas} className={`live-stage-feed${screenLive ? ' on' : ''}`} data-test="live-stage-feed" />
       </div>
+      </>}
       {p.marks.brb && (
         // the card viewers see instead of the shared picture: its words appear here, once
         <div className="live-stage-brb" style={{ ...(p.mainCam ? { left: 0, top: 0, width: '100%', height: '100%' } : fr(seen)), zIndex: (p.mainCam ? 1 : zOf('screen')) + 1 }} data-test="live-stage-brb">
@@ -731,11 +778,16 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
           <span>{feedNote}</span>
         </div>
       )}
-      {camPlace && (
-        <div className={`live-stage-camera${camWaiting ? ' waiting' : ''}${p.mainCam ? ' main' : ''}`} style={{ ...camPlace, borderRadius: cropStyle ? frameRadius(p.cameraFrame) : undefined }} aria-hidden="true" data-test="live-stage-camera-picture" title={p.camTitle}>
-          <canvas ref={camCanvas} style={cropStyle} className={turn && !effect ? 'turned' : ''} data-test="live-stage-camera-video" />
-          {camWaiting && <span className="live-stage-wait ellipsis small">{p.mainCam || px.camera ? effectNote || p.camWords : ''}</span>}
-        </div>
+      {names && p.secondSettings ? (
+        [p.camSettings, p.secondSettings].map((settings, i) => <StageCamera key={i}
+          id={i ? layout.camera.secondId : layout.camera.sourceId} pair pairLive={p.pairLive} secondary={i === 1}
+          settings={settings} url={cam} fps={p.fps} title={names[i]} words={names[i]} main
+          style={{ left: i ? '50%' : 0, top: 0, width: '50%', height: '100%', zIndex: 1 }}
+          crop={{ objectFit: 'cover' }} />)
+      ) : camPlace && (
+        <StageCamera id={layout.camera.sourceId} settings={p.camSettings} url={cam} fps={p.fps}
+          title={p.camTitle} words={p.camWords} main={p.mainCam} crop={cropStyle}
+          style={{ ...camPlace, borderRadius: cropStyle ? frameRadius(p.cameraFrame) : undefined }} />
       )}
       {!p.mainCam && (px.camera || (p.editor.edit && p.editor.open)) && (
         <CameraHandles frame={p.cameraFrame} active={!!px.camera} edit={p.editor.edit} pan={p.editor.pan}
@@ -760,7 +812,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
 
 // "Open bigger": the same stage over the whole window, the stream's shape kept (bars around it, never
 // cut off). Esc, Close or a click beside the picture closes it.
-function BigView({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+function BigView({ onClose, children, paired }: { onClose: () => void; children: ReactNode; paired: boolean }) {
   const close = useRef<HTMLButtonElement>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -779,9 +831,9 @@ function BigView({ onClose, children }: { onClose: () => void; children: ReactNo
     <div className="live-big" role="dialog" aria-modal="true" aria-label="The stream picture, bigger" data-test="live-stage-big-view" onPointerDown={(e) => e.target === e.currentTarget && onCloseRef.current()}>
       <div className="live-big-head">
         <b>Stream preview</b>
-        <span className="small live-big-hint ellipsis" title="What goes out: the shared screen, the camera and the banner. Drag the boxes to move them. Esc closes.">
+        {paired ? <span className="small live-big-hint">Two cameras · Screen hidden · Esc closes</span> : <span className="small live-big-hint ellipsis" title="What goes out: the shared screen, the camera and the banner. Drag the boxes to move them. Esc closes.">
           What goes out: the shared screen, the camera and the banner. Drag the boxes to move them. Esc closes.
-        </span>
+        </span>}
         <button ref={close} className="small" onClick={() => onCloseRef.current()} data-test="live-stage-close-big">
           Close
         </button>

@@ -89,6 +89,19 @@ test('custom framing follows the same fit, fill and drag coordinates as the port
   }
 })
 
+test('only an armed portrait pair splits the clean main relay and overrides single-camera overlays', () => {
+  assert.doesNotMatch(graphOf(api.buildStreamArgs({ ...plan, vertical: custom })), /portraitPair|vstack/)
+  for (const pair of [false, true]) {
+    const graph = api.portraitGraph({ ...custom, pair }, 854, 480, ['null'])
+    assert.match(graph, /\[portraitBase\]split=4\[portraitRoot\]\[directorHost\]\[pairLeft\]\[pairRight\]/)
+    assert.match(graph, /\[pairLeft\]crop=426:378:0\[pairTop\]/)
+    assert.match(graph, /\[pairRight\]crop=426:378:428\[pairBottom\]/)
+    assert.match(graph, /\[pairTop\]\[pairBottom\]vstack,scale=480:854/)
+    assert.match(graph, new RegExp(`overlay@directorHost=.*overlay@portraitPair=.*enable=${+pair},format=nv12`))
+    assert.equal(api.portraitPairCommand(pair), `coverlay@portraitPair -1 enable ${+pair}\n`)
+  }
+})
+
 test('live commands mirror visibility and intro controls while keeping portrait camera placement independent', () => {
   const layers = ['camera', 'screen', 'banner']
   const visible = { camera: true, screen: true, banner: true }
@@ -203,7 +216,7 @@ function sandbox(t) {
   return (name) => join(dir, name)
 }
 
-test('two actual FLVs show one camera at different positions over the same screen', { skip: !ffmpeg }, (t) => {
+function relayFixture(t) {
   const file = sandbox(t)
   const width = 320,
     height = 180,
@@ -213,6 +226,11 @@ test('two actual FLVs show one camera at different positions over the same scree
     writeFileSync(path, Buffer.concat(Array(12).fill(buffer)))
     return { path, width, height, fps: plan.fps, x, y }
   }
+  return { file, width, height, pixels, relay }
+}
+
+test('two actual FLVs show one camera at different positions over the same screen', { skip: !ffmpeg }, (t) => {
+  const { file, width, pixels, relay } = relayFixture(t)
   const video = { kind: 'pipe', ...relay('base', Buffer.alloc(pixels * 1.5, 128)) }
   const red = Buffer.alloc(pixels * 4)
   for (let y = 0; y < 60; y++) red.fill(Buffer.from([255, 0, 0, 255]), y * width * 4, (y * width + 80) * 4)
@@ -269,6 +287,49 @@ test('camera-only cannot expose the underlying desktop if the camera relay is mi
     [170, 300],
   ])
     assert.ok(masked(x, y).every((channel) => channel < 60))
+})
+
+test('left and right cameras fill top and bottom on the phone and switch back live', { skip: !ffmpeg }, (t) => {
+  const { file, width, height, pixels, relay } = relayFixture(t)
+  // NV12 with a bright left camera and dark right camera. Gray strips at
+  // the top and bottom of the landscape frame must crop out on the phone.
+  const base = Buffer.alloc(pixels * 1.5, 128)
+  for (let y = 16; y < height - 16; y++) {
+    base.fill(215, y * width, y * width + width / 2)
+    base.fill(40, y * width + width / 2, (y + 1) * width)
+  }
+  const video = { kind: 'pipe', ...relay('base', base) }
+  const output = file(plan.output)
+  const vertical = { ...custom, output: file(custom.output), pair: true }
+  const checkPair = (phone) => {
+    for (const x of [6, 90, 174]) {
+      for (const y of [6, 80, 153]) {
+        assert.ok(phone(x, y).every((v) => v > 200))
+        assert.ok(phone(x, y + 160).every((v) => v < 50))
+      }
+    }
+  }
+  encode({ ...plan, output, video, vertical })
+  const wide = firstFrame(output, 320, 180)
+  assert.ok(wide(80, 90).every((v) => v > 200))
+  assert.ok(wide(240, 90).every((v) => v < 50))
+  checkPair(firstFrame(vertical.output, 180, 320))
+
+  // Simulate the cached studio layers remaining visible while switching.
+  const stack = {
+    order: ['screen', 'camera'],
+    screen: relay('screen', Buffer.alloc(pixels * 4, Buffer.from([0, 0, 255, 255]))),
+    camera: { ...relay('camera', Buffer.alloc(pixels * 4, Buffer.from([255, 0, 0, 255]))), format: 'rgba' },
+  }
+  for (const pair of [true, false]) {
+    encode(
+      { ...plan, video, output, stack, vertical: { ...vertical, pair, full: true } },
+      api.portraitPairCommand(!pair),
+    )
+    checkPair(firstFrame(vertical.output, 180, 320, pair ? 0 : 0.8))
+    const single = firstFrame(vertical.output, 180, 320, pair ? 0.8 : 0)
+    assert.ok(single(90, 160)[0] > 220)
+  }
 })
 
 test('a failed portrait destination keeps the primary stream running with audio', { skip: !ffmpeg }, (t) => {

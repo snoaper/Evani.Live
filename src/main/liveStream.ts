@@ -88,6 +88,9 @@ import {
   templateArgs,
   type EncoderName
 } from './liveStreamCore'
+import { portraitPairCommand } from './liveVerticalCore'
+import { cameraPairCapture } from './phoneCam'
+import { cameraPairProblem, pairLayout, PAIR_SCENE_ID, defaultScenes } from '../shared/liveLayout'
 import {
   SEED_AFTER_MS,
   audioStartOf,
@@ -489,7 +492,18 @@ function studioOf(projectId: string): Studio {
   // A fresh start opens in the owner's default setup, when one is saved ("Save as default"); the side
   // panel's camera ticks stay as they were last set (liveStudioCore.ts withDefaults).
   const d = saved.defaults
+  const pair = saved.scenes.find(sc => sc.id === PAIR_SCENE_ID)
   if (d) saved = withDefaults(saved, d, { keepTicks: true })
+  // Keep the host's pairing even if defaults predate it. Opening the studio is not permission to
+  // start both webcams. A single explicit scene pick reactivates the saved pair for this session.
+  if (pair && saved.scenes.length < SCENES_MAX && !saved.scenes.some(sc => sc.id === PAIR_SCENE_ID)) {
+    saved.scenes.push({ ...pair, hotkey: null })
+  }
+  if (saved.sceneId === PAIR_SCENE_ID) {
+    const solo = saved.scenes.find(sc => sc.id === 'camera-only') ?? saved.scenes.find(sc => sc.id !== PAIR_SCENE_ID)
+    if (!solo) saved.scenes.push({ ...defaultScenes()[0], hotkey: null })
+    saved.sceneId = solo?.id ?? DEFAULT_SCENE_ID
+  }
   // Computer Setup's settings are one for the whole computer: laid over the project's own. The first
   // project opened after the redesign gives the computer its starting values (nothing the owner set is lost).
   const c = computerSettings()
@@ -1528,6 +1542,9 @@ function directorInputs(l: Live): DirectorInputs | null {
   for (const item of s.director.sources) {
     if (!item.ready || !item.slot) continue
     const { id, kind, slot } = item
+    // The pair is one composite. A private approval for one webcam never grants access to both.
+    const pair = l.layout?.camera.secondId
+    if (pair !== undefined && (id === l.sourceId || id === pair)) continue
     const f: DirectorSourceInput = { id, kind, slot }
     if (id === l.sourceId) {
       f.relay = kind === 'camera' ? running(l.capture) && !l.camStale ? { pout: l.video.out, masks: [] } : null
@@ -1626,7 +1643,7 @@ async function restoreDirectorShot(l: Live, saved: ManualShot): Promise<boolean>
   if (!p) return false
   const cam = saved.layout.camera
   await l.directorFeeds?.idle()
-  for (const id of new Set([saved.id, cam.on && cam.sourceId].filter((id): id is string => !!id)))
+  for (const id of new Set([saved.id, cam.on && cam.sourceId, cam.secondId].filter((id): id is string => !!id)))
     await l.directorFeeds?.release(id)
   if (l.ended || l !== live) return false
   directorGraphics(l)
@@ -2168,6 +2185,9 @@ async function resetDefaults(project: Project): Promise<{ ok: true; words: strin
   if (!d) return { ok: false, error: 'Save a default setup first.' }
   const l = liveFor(project)
   const next = withDefaults(s.saved, d)
+  if (next.sceneId === PAIR_SCENE_ID && s.saved.sceneId !== PAIR_SCENE_ID) {
+    return { ok: false, error: 'Select Two cameras in Scenes before restoring this two-camera default.' }
+  }
   const words: string[] = []
   // the scenes first (their layouts, cameras and banners), so the settings below meet the right camera
   s.saved.scenes = next.scenes
@@ -2728,6 +2748,8 @@ function protectOff(l: Live): void {
 }
 
 async function startCapture(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
+  // A stale async desktop restart must never write to the pair's relay.
+  if (l.layout?.camera.secondId !== undefined && sourceId !== l.layout.camera.sourceId) return
   const cap0 = captureOf(sourceId)
   // the panels' strip kept on this screen: only the 16:9 part left of it is captured
   const crop = screenCropOf(sourceId, l, null)
@@ -2741,6 +2763,7 @@ async function startCapture(l: Live, sourceId: string, transition?: DirectedSwit
     emit(l.projectId)
   }
   if (cap.kind === 'camera') {
+    l.layer = null
     l.baseBg = null
     if (l.screen) showScreenLayer(l, false) // a camera as the main picture fills the frame
     return startCameraCapture(l, sourceId)
@@ -2757,9 +2780,10 @@ async function startCapture(l: Live, sourceId: string, transition?: DirectedSwit
   const layer = l.layer
   // With layers: the picture's relay holds the background colour, the screen goes to its own relay.
   const target = l.screen && layer?.stacked ? l.screen.relay : video
+  const stale = () => l.ended || l.sourceId !== sourceId || l.layout?.camera.secondId !== undefined || l.video !== video
   if (l.screen && layer?.stacked) {
     await fillBackground(l, l.layout?.background ?? '#0d1017')
-    if (l.ended || (transition && !transition.valid())) return
+    if (stale() || (transition && !transition.valid())) return
     showScreenLayer(l, true)
   }
   if (cap.kind === 'link') return startLinkStreamCapture(l, sourceId, target, layer)
@@ -2771,7 +2795,7 @@ async function startCapture(l: Live, sourceId: string, transition?: DirectedSwit
   } catch {
     // Seeding just won't happen.
   }
-  if (l.ended || (transition && (transition.since === undefined || !transition.valid()))) return
+  if (stale() || (transition && (transition.since === undefined || !transition.valid()))) return
   // The drawing card (Details › Graphics cards): its D3D11 device for the capture, unless it failed once.
   const s = studioOf(l.projectId)
   const drawCard = cap.kind === 'test' || l.drawFallback ? null : drawCardOf(s.saved.settings.gpu.draw, liveCards, shareCardOf(liveCards, sharedMonitorOf(sourceId)))
@@ -2800,7 +2824,7 @@ async function startCapture(l: Live, sourceId: string, transition?: DirectedSwit
   if (cap.kind !== 'test')
     l.timers.push(
       setTimeout(() => {
-        if (l.capture !== proc || l.ended) return
+        if (l.capture !== proc || stale()) return
         const place = layer ? { rx: layer.rect.x, ry: layer.rect.y, rw: layer.rect.w, rh: layer.rect.h, bg: parseInt(layer.background.slice(1), 16) || 0 } : {}
         const cropRight = cap.kind === 'monitor' ? cap.cropRight ?? 0 : 0
         l.helper?.rpc.ask('videoSeed', { pout: target.out, source: sourceId, since, cropRight, ...place }, 5000).catch(() => undefined)
@@ -2871,24 +2895,32 @@ function startCameraCapture(l: Live, sourceId: string): void {
   const s = studioOf(l.projectId)
   const video = l.video as VideoRelayInfo
   let effectFailed = false
-  const c = cameraCapture(sourceId, { width: video.width, height: video.height, settings: s.saved.settings.cam, output: video.in, onEffectFailure: () => { effectFailed = true } })
+  const options = { width: video.width, height: video.height, settings: s.saved.settings.cam, output: video.in, onEffectFailure: () => { effectFailed = true } }
+  const second = l.layout?.camera.secondId
+  const c = second === undefined ? cameraCapture(sourceId, options)
+    : !l.layout || sourceId !== l.layout.camera.sourceId || pairUnavailable(l.layout, s.saved.settings)
+      ? null : cameraPairCapture(sourceId, second, options)
   if (!c) {
+    if (second !== undefined) return sourceLost(l, 'camera', 'Two cameras needs both webcams.')
     note(s, 'That camera isn’t available right now. The last picture stays on the stream; pick something else to share.')
     return
   }
+  if (second !== undefined && l.vertical?.graph && running(l.stream)) l.stream.stdin?.write(portraitPairCommand(true))
   raise(l, c.proc.pid)
   l.capture = c.proc
   l.camStop = c.stop
   let err = ''
   c.proc.stderr?.on('data', (d) => (err = (err + d).slice(-4000)))
-  c.proc.on('exit', (code) => {
+  const ended = (code: number | null) => {
     l.priorities.delete(c.proc.pid ?? 0)
     log(`camera capture ended (code ${code ?? '-'}): ${err.slice(-2000) || 'no words from ffmpeg'}`)
     if (l.capture !== c.proc || l.ended) return
     l.capture = null
     l.camStop = null
     sourceLost(l, 'camera', effectFailed ? 'Camera background unavailable.' : code ? ffmpegProblem(err) : null)
-  })
+  }
+  c.proc.once('exit', ended)
+  c.proc.once('error', () => ended(1))
 }
 
 // ---- When what is shared goes away (docs/concepts/evani-live-stream-experience.md, theme 1 step 7) ----
@@ -2921,6 +2953,7 @@ function sourceLost(l: Live, what: LiveLostView['what'], why: string | null): vo
 async function writeHold(l: Live, kind: 'card' | 'last'): Promise<boolean> {
   const video = l.video
   if (!video || !ffmpegPath || l.ended) return false
+  if (l.layout?.camera.secondId !== undefined && l.vertical?.graph && running(l.stream)) l.stream.stdin?.write(portraitPairCommand(false))
   const camMain = !!l.sourceId && isCameraSourceId(l.sourceId)
   const layer = camMain ? null : l.layer
   const stacked = !!(l.screen && layer?.stacked)
@@ -3148,6 +3181,7 @@ function gpuViewFor(projectId: string, s: Studio | null): import('../shared/live
 }
 
 async function switchSource(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
+  const layout = l.layout
   const old = l.capture
   l.capture = null
   const camStop = l.camStop
@@ -3157,6 +3191,10 @@ async function switchSource(l: Live, sourceId: string, transition?: DirectedSwit
     kill(old)
     await exitOf(old, 2000)
   }
+  if (l.ended || l.layout !== layout) return
+  if (layout?.camera.secondId !== undefined && !l.screen && !isCameraSourceId(l.sourceId)) {
+    await fillBackground(l, '#101821')
+  }
   if (transition && isCameraSourceId(sourceId)) {
     if (!transition.valid()) return
     if (!l.screen && !isCameraSourceId(l.sourceId)) await fillBackground(l, '#101821')
@@ -3164,7 +3202,7 @@ async function switchSource(l: Live, sourceId: string, transition?: DirectedSwit
     if (count === null) return
     transition.since = count
   }
-  if (!l.ended && (!transition || transition.valid())) await startCapture(l, sourceId, transition)
+  if (!l.ended && l.layout === layout && (!transition || transition.valid())) await startCapture(l, sourceId, transition)
 }
 
 function goLiveProblem(project: Project, sourceId: string | null): string | null {
@@ -3194,7 +3232,7 @@ function goLiveProblem(project: Project, sourceId: string | null): string | null
 async function askGoLive(project: Project, useIntro = introArmed): Promise<LiveResult> {
   if (!sources.length) await refreshSources().catch(() => undefined)
   const s = studioOf(project.id)
-  const problem = goLiveProblem(project, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout))
+  const problem = pairUnavailable(sceneOf(s.saved).layout, s.saved.settings) ?? goLiveProblem(project, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout))
   if (problem) {
     log(`Go live pressed, refused: ${problem}`)
     return { ok: false, error: problem }
@@ -3228,7 +3266,9 @@ async function askGoLive(project: Project, useIntro = introArmed): Promise<LiveR
     const reviewedExtras = picked ? {
       ...extras, useBroadcast: picked.event, categoryId: null, tags: [], planId: null
     } : extras
-    const q = goLivePlanQuestion({ id: randomUUID(), plan: reviewedPlan, source: shareTitle(plan.sourceId), channel, bannerName: banner?.ok ? banner.loaded.template.name : null })
+    const second = plan.layout.camera.secondId
+    const source = second ? `${shareTitle(plan.sourceId)} + ${shareTitle(second)}` : shareTitle(plan.sourceId)
+    const q = goLivePlanQuestion({ id: randomUUID(), plan: reviewedPlan, source, channel, bannerName: banner?.ok ? banner.loaded.template.name : null })
     q.opening = { scene: sceneOf(s.saved).name, intro: opening ? path.basename(opening.file) : undefined }
     q.listing = { title: reviewedPlan.meta.title, description: reviewedPlan.meta.description, tags: [...reviewedExtras.tags] }
     if (picture && !picked) q.image = previewOf(s) ?? undefined
@@ -3292,7 +3332,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan, withPoll: boolean, 
     note(s, 'The intro changed. Check Intro video and review the stream again.')
     return
   }
-  const problem = goLiveProblem(project, plan.sourceId)
+  const problem = pairUnavailable(plan.layout, s.saved.settings) ?? goLiveProblem(project, plan.sourceId)
   if (problem) {
     log(`go live refused: ${problem}`)
     note(s, problem)
@@ -4295,7 +4335,7 @@ async function zoomTick(l: Live): Promise<void> {
   try {
     const place = zoomPlaceOf(l)
     const r = zoomPollOf(await l.helper.rpc.ask('zoomPoll', { source: place?.source ?? '', cropRight: place?.cropRight ?? 0 }, 1000))
-    if (l.zoom !== z || !running(l.stream)) return
+    if (l.zoom !== z || !running(l.stream) || l.layout?.camera.secondId !== undefined) return
     let flips = 0
     for (const e of parseZoomEvents(r.ev)) if (z.keys.feed(e)) flips++
     const level = studioOf(l.projectId).saved.settings.mixer.zoom.level
@@ -4358,7 +4398,7 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
   const intro = introFor(run)
   const vertical = l.vertical?.start(l.pip?.rect, !!l.portraitCover || coverDesktop(l.layout, l.sourceId))
   const args = buildStreamArgs({
-    ...(vertical && { vertical: { ...vertical, host: l.directorHostReady } }),
+    ...(vertical && { vertical: { ...vertical, host: l.directorHostReady, pair: !!l.layout?.camera.secondId && !l.lost && !breaks.has(l.projectId) } }),
     video: { kind: 'pipe', path: video.out, width: video.width, height: video.height },
     srcWidth: video.width,
     srcHeight: video.height,
@@ -5013,6 +5053,7 @@ async function setSource(project: Project, raw: unknown): Promise<LiveResult> {
     if (!sources.some((x) => x.id === raw)) return { ok: false, error: 'That screen or window isn’t there any more.' }
   }
   const s = studioOf(project.id)
+  if (sceneOf(s.saved).id === PAIR_SCENE_ID) return { ok: false, error: 'Switch to a screen scene before sharing a screen or window.' }
   s.saved.sourceId = raw
   sceneOf(s.saved).share = raw
   s.saved.windows = knowWindow(s.saved.windows, sources.find((x) => x.id === raw))
@@ -5075,6 +5116,12 @@ function camPickOf(s: Studio): string | null {
   return cam.on && cam.sourceId && isCameraSourceId(cam.sourceId) ? cam.sourceId : null
 }
 
+function pairUnavailable(layout: LiveLayout, settings: Readonly<LiveSettings>): string | null {
+  if (layout.camera.secondId === undefined) return null
+  const choices = visibleCameras(cameraView(null, settings.cam).choices, settings.hiddenCameras)
+  return cameraPairProblem(layout, id => cameraAvailable(id) && choices.some(c => c.id === id))
+}
+
 // What is shared, in words: a screen or window from the picker, or a camera.
 const shareTitle = (id: string | null): string => (id && isCameraSourceId(id) ? (cameraTitle(id) ?? 'the picked camera') : sourceTitle(sources, id))
 
@@ -5089,13 +5136,16 @@ function syncCamPreview(projectId: string): void {
     return
   }
   const s = studioOf(projectId)
-  const id = stageCameraOf(projectId)
+  const layout = sceneOf(s.saved).layout
+  const id = pairUnavailable(layout, s.saved.settings) ? null : stageCameraOf(projectId)
+  const second = id && stageOn.has(projectId) && visible.has(projectId) ? layout.camera.secondId : null
+  const onAir = live?.projectId === projectId && !live.ended
   const want = !!id
   // (plugged back in counts as a change: its preview starts again by itself)
-  const key = `${id ?? ''}|${id ? cameraAvailable(id) : ''}|${s.saved.settings.cam.fps}|${s.saved.settings.cam.quality}`
+  const key = `${id ?? ''}|${second ?? ''}|${onAir}|${id ? cameraAvailable(id) : ''}|${s.saved.settings.cam.fps}|${s.saved.settings.cam.quality}`
   if (camWish.get(projectId) === key) return
   camWish.set(projectId, key)
-  previewCamera(want ? id : null, s.saved.settings.cam, want)
+  previewCamera(want ? id : null, s.saved.settings.cam, want, second, onAir)
 }
 const camWish = new Map<string, string>()
 
@@ -5140,6 +5190,7 @@ function syncLock(): void {
   lockKey = key
   log(h ? `cameras held by ${h.projectId} (${h.why}); other projects' Live tabs are switched off` : 'cameras free: every project’s Live tab may use them')
   // the tabs that were switched off ask for their camera again
+  if (h?.why === 'live') syncCamPreview(h.projectId)
   if (!h) for (const id of new Set([...camOn, ...stageOn.keys()])) syncCamPreview(id)
   void syncStage().catch((e) => log(`stage preview: ${errText(e)}`))
   emitAll()
@@ -5154,10 +5205,11 @@ function lockViewOf(projectId: string): LiveLockView | null {
 
 function stageFeedWant(): StageFeedWant | null {
   const id = [...stageOn.keys()].find((p) => visible.has(p) && !lockOf(p))
-  const linkPick = id && ffmpegPath && toolView.state === 'ready' ? captureOf(studioOf(id).saved.sourceId) : null
+  const saved = id ? studioOf(id).saved : null
+  const sourceId = saved && sceneOf(saved).id !== PAIR_SCENE_ID ? saved.sourceId : null
+  const linkPick = id && ffmpegPath && toolView.state === 'ready' ? captureOf(sourceId) : null
   if (linkPick?.kind !== 'link') linkStageWant(null, { width: 0, height: 0 }, 0) // an Evani.Link preview's watch stops
   if (!id || !ffmpegPath || toolView.state !== 'ready') return null
-  const sourceId = studioOf(id).saved.sourceId
   const cap = captureOf(sourceId)
   if (cap?.kind === 'room') return null
   if (cap?.kind === 'link') return linkStageWant(cap.id, stageFeedSize(16 / 9, stageOn.get(id)?.big === true), live && !live.ended ? STAGE_FPS_LIVE : STAGE_FPS_IDLE, linkSharpOn())
@@ -5480,8 +5532,17 @@ function setOptions(project: Project, raw: unknown): string {
   let stays = ''
   if (JSON.stringify(next.hiddenCameras ?? []) !== JSON.stringify(before.hiddenCameras ?? [])) {
     const inUse = camPickOf(s)
-    const all = inUse ? cameraView(inUse, next.cam).choices : []
-    if (inUse && hiddenCameraIds(all, next.hiddenCameras).has(inUse) && !hiddenCameraIds(all, before.hiddenCameras).has(inUse)) {
+    const all = cameraView(inUse, next.cam).choices
+    const after = hiddenCameraIds(all, next.hiddenCameras)
+    const prior = hiddenCameraIds(all, before.hiddenCameras)
+    const hidden = (id?: string | null) => !!id && after.has(id) && !prior.has(id)
+    const active = [sceneOf(s.saved).layout.camera, live?.layout?.camera]
+    if (active.some(cam => cam?.secondId && (hidden(cam.sourceId) || hidden(cam.secondId)))) {
+      const error = 'Switch away from Two cameras before hiding either webcam.'
+      note(s, error)
+      return error
+    }
+    if (inUse && hidden(inUse)) {
       const to = nextVisibleCamera(all, next.hiddenCameras, inUse)
       if (to) switchTo = { id: to.id, title: to.title }
       else {
@@ -5549,8 +5610,8 @@ function applySettingsLive(project: Project, s: Studio, before: Readonly<LiveSet
   if (l) {
     // Computer Setup's microphone wins over one picked earlier for this stream only (Live Studio's Mic arrow)
     if (next.micId !== before.micId && showOf(project.id).extras.mic) saveShow(project.id, { ...showOf(project.id), extras: { ...showOf(project.id).extras, mic: null } })
-    const cameraId = cameraLayerOf(l)?.sourceId
-    if (cameraId && cameraEffectChanged(cameraSettingsFor(before.cam, cameraId), cameraSettingsFor(next.cam, cameraId))) {
+    const cameras = [cameraLayerOf(l)?.sourceId, l.layout?.camera.secondId]
+    if (cameras.some(id => id && cameraEffectChanged(cameraSettingsFor(before.cam, id), cameraSettingsFor(next.cam, id)))) {
       void restartCameraEffect(l).catch(() => note(s, 'The camera background could not be changed. Check the camera preview.'))
     }
     if (next.clock !== before.clock && running(l.stream) && !l.directorShot) l.stream.stdin?.write(clockCommand(next.clock, l.vertical?.graph))
@@ -5959,7 +6020,7 @@ function centreIn(box: Rect, size: Rect, px: { width: number; height: number }):
 
 function startPipCapture(l: Live): void {
   const p = l.pip
-  if (!p || !p.on || p.proc || l.ended) return
+  if (!p || !p.on || p.proc || l.ended || l.layout?.camera.secondId !== undefined) return
   const s = studioOf(l.projectId)
   let effectFailed = false
   const c = cameraCapture(p.sourceId, { width: p.rect.w, height: p.rect.h, settings: s.saved.settings.cam, output: p.relay.in, canvas: { width: p.relay.width, height: p.relay.height, crop: l.layout?.camera.crop }, onEffectFailure: () => { effectFailed = true } })
@@ -6074,11 +6135,13 @@ async function applyLiveSound(l: Live, s: Studio, next: Readonly<LiveSettings>):
 }
 
 async function checkCameraLayer(l: Live): Promise<void> {
+  const layout = l.layout
   const layer = cameraLayerOf(l)
   const pipe = layer?.relay.out.split('\\').pop()
   const state = pipe ? videoStatesOf(await (l.helper as Helper).rpc.ask('audioState', {}, 3000)).find((v) => v.pipe === pipe) : undefined
   if (layer && !state) return
-  if (l.ended) return
+  // Neither a late stall check nor a holding card should reopen a stopped camera pair.
+  if (l.ended || l.layout !== layout || (layout?.camera.secondId !== undefined && (l.lost || breaks.has(l.projectId)))) return
   const ev = l.camGuard.see(state?.framesIn ?? 0, Date.now(), !!layer)
   if (!ev || !layer) {
     if (!layer && l.camStale) {
@@ -6211,14 +6274,43 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
     if (cmd && running(l.stream)) l.stream.stdin?.write(cmd)
   }
   const before = l.layout
-  const pic = main ?? mainPictureOf(s.saved.sourceId, next) ?? l.sourceId
+  const paired = next.camera.secondId !== undefined
+  const pairChanged = before?.camera.secondId !== next.camera.secondId
+  // Keep the break card untouched. Resume into the latest selected scene.
+  if (breaks.has(l.projectId) && (paired || pairChanged || l.restoreSceneAfterBreak)) {
+    l.restoreSceneAfterBreak = true
+    return []
+  }
+  const pic = paired ? mainPictureOf(null, next) : main ?? mainPictureOf(s.saved.sourceId, next) ?? l.sourceId
+  if (paired && !pic) return ['two distinct webcams']
   const wasCovered = l.portraitCover ?? coverDesktop(before, l.sourceId)
   if (wasCovered || coverDesktop(next, pic)) {
     l.portraitCover = true
     if (!wasCovered && l.vertical?.graph) send(portraitCoverCommand(true))
   }
-  l.layout = structuredClone(next)
-  if (pic && (pic !== l.sourceId || (!running(l.capture) && !breaks.has(l.projectId)))) {
+  const applied = structuredClone(next)
+  l.layout = applied
+  if (pairChanged && !paired && l.vertical?.graph) send(portraitPairCommand(false))
+  if (paired) {
+    if (l.zoom?.state.on) {
+      const out = zoomOutCommands(l.zoom.state.level)
+      l.zoom.state = out.state
+      send(out.commands)
+    }
+    if (l.screen) l.screen.on = false
+    if (l.pip) l.pip.on = false
+    if (l.banner) l.banner.on = false
+    l.banner?.ctl?.setOn(false)
+    sendStack(l)
+    l.lastThumb = null
+    const old = l.pip?.proc
+    if (old) {
+      stopPip(l)
+      await exitOf(old, 2000)
+      if (l.ended || l.layout !== applied) return later
+    }
+  }
+  if (pic && (pairChanged || pic !== l.sourceId || (!running(l.capture) && !breaks.has(l.projectId)))) {
     // a new picture (startCapture works out its place and tilt from the new layout)
     if (l.pip?.proc && isCameraSourceId(pic) && pic === l.pip.sourceId) stopPip(l) // the spot's camera becomes the picture
     await switchSource(l, pic, transition)
@@ -6231,7 +6323,7 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
       await switchSource(l, l.sourceId, transition)
     }
   }
-  if (l.ended || (transition && !transition.valid())) return later
+  if (l.ended || l.layout !== applied || (transition && !transition.valid())) return later
   const px = livePixels(l, next)
   // the camera spot
   const p = l.pip
@@ -6253,11 +6345,11 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
         if (old) await exitOf(old, 2000) // the camera is free again before it is opened at the new size
         p.sourceId = id
       }
-      if (l.ended) return later
+      if (l.ended || l.layout !== applied) return later
       p.on = true
       startPipCapture(l)
     }
-  } else if (next.camera.on && !before?.camera.on) later.push('the camera spot (turn it on before going live)')
+  } else if (!paired && next.camera.on && !before?.camera.on) later.push('the camera spot (turn it on before going live)')
   // the banner
   const b = l.banner
   if (b) {
@@ -6317,6 +6409,7 @@ async function applySceneNow(project: Project, s: Studio): Promise<string> {
 async function setLayout(project: Project, raw: unknown): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
   const s = studioOf(project.id)
   const sc = sceneOf(s.saved)
+  if (sc.id === PAIR_SCENE_ID) return { ok: false, error: 'Choose another scene to edit the layout or change the main camera.' }
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   let next = cleanLayout(r.layout ?? r, sc.layout)
   if (typeof r.preset === 'string' && (LAYOUT_PRESETS as readonly string[]).includes(r.preset)) next = applyPreset(next, r.preset as LayoutPreset)
@@ -6355,10 +6448,30 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
   const s = studioOf(project.id)
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const op = r.op
-  if (op === 'pick') {
-    const to = s.saved.scenes.find((x) => x.id === r.id)
+  if (op === 'pick' || op === 'pair') {
+    let to = s.saved.scenes.find(x => x.id === (op === 'pair' ? PAIR_SCENE_ID : r.id))
+    if (op === 'pair') {
+      if (!to && s.saved.scenes.length >= SCENES_MAX) return { ok: false, error: `At most ${SCENES_MAX} scenes.` }
+      const primary = sceneOf(s.saved).layout.camera.sourceId ?? followedCameraOf(project.id, s)
+      const layout = pairLayout(primary, r.id)
+      const error = pairUnavailable(layout, s.saved.settings)
+      if (error) return { ok: false, error }
+      if (!to) {
+        to = { id: PAIR_SCENE_ID, name: 'Two cameras', layout, share: null, hotkey: null }
+        s.saved.scenes.push(to)
+      } else to.layout = layout
+    }
     if (!to) return { ok: false, error: 'There’s no such scene.' }
-    if (to.id === s.saved.sceneId && r.again !== true && !liveFor(project)?.director?.active && !liveFor(project)?.guided?.directing && !liveFor(project)?.guided?.moving) return { ok: true, words: '' } // a hotkey pressed twice
+    if (op === 'pick' && to.id === PAIR_SCENE_ID && s.saved.sceneId !== PAIR_SCENE_ID) {
+      const primary = sceneOf(s.saved).layout.camera.sourceId ?? followedCameraOf(project.id, s)
+      if (primary !== to.layout.camera.sourceId) return { ok: false, error: 'Your main camera changed. Choose the second webcam again in Scenes.' }
+    }
+    if (liveFor(project) && s.saved.sceneId === PAIR_SCENE_ID && !mainPictureOf(to.share ?? s.saved.sourceId, to.layout)) {
+      return { ok: false, error: 'That scene has no picture. Switch to Camera only before picking a screen.' }
+    }
+    const error = pairUnavailable(to.layout, s.saved.settings)
+    if (error) return { ok: false, error }
+    if (op === 'pick' && to.id === s.saved.sceneId && r.again !== true && !liveFor(project)?.director?.active && !liveFor(project)?.guided?.directing && !liveFor(project)?.guided?.moving) return { ok: true, words: '' } // a hotkey pressed twice
     s.saved.sceneId = to.id
     // the screen or window this scene shares, if it is still there (screens and windows get new
     // numbers after a restart: then what is shared stays, and the note says so)
@@ -6373,6 +6486,7 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     syncCamPreview(project.id)
     return { ok: true, words: `${words}${shareNote}`.trim() }
   } else if (op === 'add') {
+    if (s.saved.sceneId === PAIR_SCENE_ID) return { ok: false, error: 'Choose another scene before making a copy.' }
     if (s.saved.scenes.length >= SCENES_MAX) return { ok: false, error: `At most ${SCENES_MAX} scenes.` }
     const id = newSceneId(s.saved.scenes)
     const name = cleanSceneName(r.name) || `Scene ${s.saved.scenes.length + 1}`
@@ -6421,8 +6535,14 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     sc.name = name
   } else if (op === 'remove') {
     if (s.saved.scenes.length <= 1) return { ok: false, error: 'A studio keeps at least one scene.' }
-    s.saved.scenes = s.saved.scenes.filter((x) => x.id !== r.id)
-    if (!s.saved.scenes.some((x) => x.id === s.saved.sceneId)) s.saved.sceneId = s.saved.scenes[0]?.id ?? DEFAULT_SCENE_ID
+    const remaining = s.saved.scenes.filter(x => x.id !== r.id)
+    const fallback = remaining.find(x => x.id !== PAIR_SCENE_ID)
+    if (!fallback) return { ok: false, error: 'Keep one scene that works without the second camera.' }
+    if (r.id === PAIR_SCENE_ID && s.saved.sceneId === r.id && liveFor(project)) {
+      return { ok: false, error: 'Switch to another scene before removing Two cameras.' }
+    }
+    s.saved.scenes = remaining
+    if (r.id === s.saved.sceneId) s.saved.sceneId = fallback.id
   } else return { ok: false, error: 'Unknown scene step.' }
   return { ok: true, words: await applySceneNow(project, s) }
 }
@@ -6593,7 +6713,8 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
   const sc = sceneOf(s.saved)
   const layout = sc.layout
   const canvas = canvasSize(s.saved.settings.height)
-  const crop = previewCropOf(s) // the part of the screen the stream shows (or will, once live)
+  const source = sc.id === PAIR_SCENE_ID ? null : s.saved.sourceId
+  const crop = source ? previewCropOf(s) : null // the part of the screen the stream shows (or will, once live)
   let cached = templateLists.get(project.id)
   if (!cached || Date.now() - cached.at > 3000) {
     const list = bannerStore().list(project.path)
@@ -6635,11 +6756,11 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
     keysOn: !headless && keysProject() === project.id,
     layout,
     canvas,
-    screenAspect: sourceAspect(s.saved.sourceId, crop),
-    screenCrop: cropShare(s.saved.sourceId, crop),
+    screenAspect: sourceAspect(source, crop),
+    screenCrop: cropShare(source, crop),
     cameraAspect: cameraAspect(),
-    screenThumb: (s.saved.sourceId && thumbs[s.saved.sourceId]) || null,
-    cameras: visibleCameras(cameraView(null, s.saved.settings.cam).choices, s.saved.settings.hiddenCameras, camPickOf(s)).map((c) => ({ id: c.id, title: `${c.title} (${c.group})` })),
+    screenThumb: (source && thumbs[source]) || null,
+    cameras: visibleCameras(cameraView(null, s.saved.settings.cam).choices, s.saved.settings.hiddenCameras, sc.id === PAIR_SCENE_ID ? null : camPickOf(s)).map((c) => ({ id: c.id, title: `${c.title} (${c.group})` })),
     templates: cached.list.map((e) => ({ id: e.id, name: e.name, description: e.description, source: e.source, ok: e.ok, problems: e.problems, canvas: e.canvas, versions: cached.versions[e.id] ?? 0, ...(e.interactive ? { interactive: e.interactive } : {}), ...(e.chatHint ? { chatHint: true } : {}) })),
     bannerPreview: preview,
     bannerName: t?.name ?? null,
@@ -7417,6 +7538,7 @@ async function applyBranding(project: Project, raw: unknown): Promise<{ ok: true
   const t = brandingTemplate(b, { logoAsset })
   const size = (t.canvas.height / t.canvas.width) * (16 / 9)
   for (const sc of s.saved.scenes) {
+    if (sc.id === PAIR_SCENE_ID) continue
     if (b.on) sc.layout = cleanLayout({ banner: { on: true, templateId: BRANDING_TEMPLATE_ID, dock: b.banner.dock, size } }, sc.layout)
     else if (sc.layout.banner.templateId === BRANDING_TEMPLATE_ID) sc.layout = cleanLayout({ banner: { on: false } }, sc.layout)
   }
@@ -8141,7 +8263,7 @@ export function liveView(rawProjectId: unknown): LiveView {
     tool: toolView,
     youtube: { hasClient: y.hasClient, signedIn: y.signedIn, expired: y.signedIn && ytExpired, channel, busy: ytBusy, connectionState: youtubeConnectionState, note: ytNote, apiKey: y.apiKey, keyBusy, keyStatus: apiKeyStatusWords(!!y.apiKey, y.signedIn) },
     sources: sources.map((x) => (thumbs[x.id] ? { ...x, thumb: thumbs[x.id] } : x)),
-    sourceId: l && isRoomSource(l.sourceId) ? l.sourceId : s?.saved.sourceId ?? null,
+    sourceId: l && isRoomSource(l.sourceId) ? l.sourceId : s && s.saved.sceneId !== PAIR_SCENE_ID ? s.saved.sourceId : null,
     mics: [...mics, ...phoneMicChoices()],
     settings,
     meta: l ? { ...meta, title: l.broadcast?.title || l.listing.title, description: l.broadcast?.description ?? l.listing.description } : meta,
@@ -8609,7 +8731,7 @@ export function productionState(p: Project) {
     stage: stageOn.get(p.id) ?? null,
     intro: { name, volume, armed, playing, startedAt },
     playback: musicPlays.get(p.id) ?? { playing: false, track: null },
-    readiness: goLiveProblem(p, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout)),
+    readiness: pairUnavailable(sceneOf(s.saved).layout, s.saved.settings) ?? goLiveProblem(p, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout)),
   }
 }
 
@@ -8625,6 +8747,7 @@ async function requestOpening(p: Project): Promise<LiveResult> {
   // Put the approved destination underneath the overlay. FFmpeg reveals that
   // picture at EOF even if the viewer navigates away from the studio.
   if (scene && scene !== s.saved.sceneId) {
+    if (scene === PAIR_SCENE_ID) return { ok: false, error: 'Select Two cameras in Scenes before reviewing this opening.' }
     const r = await sceneOp(p, { op: 'pick', id: scene })
     if (!r.ok) return r
   }

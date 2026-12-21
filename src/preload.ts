@@ -114,7 +114,7 @@ export const bridge = {
   liveTyping: (on: boolean): Promise<{ ok: true }> => invoke('live:typing', on),
   // The Layout panel (src/main/liveStream.ts): the scene's layout, the scenes, the banner.
   liveSetLayout: (projectId: string, patch: { layout?: unknown; preset?: 'full' | 'cameraLeft' | 'cameraRight' } | Record<string, unknown>): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:layout', projectId, patch),
-  liveScene: (projectId: string, op: { op: 'pick' | 'add' | 'rename' | 'remove' | 'key' | 'hold' | 'standard'; id?: string; name?: string; key?: string | null; on?: boolean }): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:scene', projectId, op),
+  liveScene: (projectId: string, op: { op: 'pick' | 'pair' | 'add' | 'rename' | 'remove' | 'key' | 'hold' | 'standard'; id?: string; name?: string; key?: string | null; on?: boolean }): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:scene', projectId, op),
   liveBanner: (
     projectId: string,
     patch: {

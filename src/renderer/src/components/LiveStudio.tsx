@@ -12,7 +12,7 @@ import type { LiveResult, LiveView, LivePrivacy, LiveSource } from '../../../sha
 import { PRIVACY_HELP, PRIVACY_NAME, TITLE_MAX } from '../../../shared/liveStream'
 import { openingOf } from '../../../shared/liveOpening'
 import { readyChecks, wholeScreenId, type ReadyCheck } from '../../../shared/liveGoLive'
-import { STANDARD_SCENES, isStandardScene } from '../../../shared/liveLayout'
+import { PAIR_SCENE_ID, STANDARD_SCENES, isStandardScene } from '../../../shared/liveLayout'
 import { bitrateSource, kbpsWords } from '../../../shared/liveBitrate'
 import { watchLinkText } from '../../../shared/liveWatchLink'
 import { api } from '../util'
@@ -27,6 +27,7 @@ import {StudioHome, type Destination} from './StudioHome'
 import LiveLayoutPanel, { cameraFrameFor } from './LiveLayoutPanel'
 import { CameraLayoutPanel } from './CameraFrame'
 import { CameraBackground } from './CameraBackground'
+import { CameraPairSetup, isCameraPair, pairNames } from './CameraPair'
 import type { CameraFrame } from '../../../shared/cameraFrame'
 import { LiveSoundMixer } from './LiveSoundMixer'
 import { introCall, useIntro } from './LiveIntroVideo'
@@ -235,6 +236,7 @@ export default function LiveStudio(p: StudioProps) {
   const intro = useIntro()
   const sc = view.scene
   const layout = sc?.layout
+  const paired = isCameraPair(sc)
   const [framing, setFraming] = useState(false)
   const [pan, setPan] = useState(false)
   const [frameDraft, setFrameDraft] = useState<CameraFrame>()
@@ -276,7 +278,7 @@ export default function LiveStudio(p: StudioProps) {
     const playing = !!intro?.playing
     if (wasPlaying.current && !playing && live) {
       const to = view.settings.introThen ?? view.settings.startScene
-      if (to && to !== 'intro' && sc?.scenes.some((x) => x.id === to) && to !== sc.sceneId) act('scene', () => api.liveScene(pid, { op: 'pick', id: to }))
+      if (to && to !== 'intro' && to !== PAIR_SCENE_ID && sc?.scenes.some((x) => x.id === to) && to !== sc.sceneId) act('scene', () => api.liveScene(pid, { op: 'pick', id: to }))
     }
     wasPlaying.current = playing
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -309,6 +311,14 @@ export default function LiveStudio(p: StudioProps) {
       return
     }
     act('scene', async () => {
+      // Set the destination under the break card before resuming so neither the old desktop nor a
+      // stopped camera pair flashes back on air.
+      if (onBreak && (paired || it.id === PAIR_SCENE_ID)) {
+        const selected = await api.liveScene(pid, { op: 'pick', id: it.id })
+        if (!selected.ok) return selected
+        p.setPreviewBreak(false)
+        return api.liveBreak(pid, false)
+      }
       if (onBreak) await api.liveBreak(pid, false)
       p.setPreviewBreak(false)
       if (introOn) await introCall({ kind: 'stop' })
@@ -333,7 +343,7 @@ export default function LiveStudio(p: StudioProps) {
           <small>{onBreak ? 'Viewers see this card. The stream is still on.' : 'Preview of the Break scene.'}</small>
         </div>
       )}
-      {closed && !live && (
+      {closed && !paired && !live && (
         <div className="ls-closed" role="status" data-test="ls-window-closed">
           <span>Window closed</span>
           <span aria-hidden="true">·</span>
@@ -346,6 +356,14 @@ export default function LiveStudio(p: StudioProps) {
   )
 
   const items = stripItems(view)
+  const sceneTools = (close?: () => void) => (
+    <CameraPairSetup key={sc?.sceneId} view={view} disabled={busy.scene || busy.break || busy.intro || onBreak || !!intro?.playing}
+      choose={id => {
+        close?.()
+        p.setPreviewBreak(false)
+        act('scene', () => api.liveScene(pid, { op: 'pair', id }))
+      }} />
+  )
   const preview = sc ? (
     <LiveLayoutPanel
       view={view}
@@ -354,7 +372,7 @@ export default function LiveStudio(p: StudioProps) {
       busy={busy}
       act={act}
       mode="studio"
-      frameEditor={p.home && view.sourceId ? {
+      frameEditor={p.home && view.sourceId && !paired ? {
         draft: frameDraft, change: changeFrame, edit: framing, pan, open: () => setFraming(true)
       } : undefined}
       bigOpen={full}
@@ -385,8 +403,8 @@ export default function LiveStudio(p: StudioProps) {
     return (
       <StudioHome
         cameraBackground={cameraBackground}
-        chooseLayout={sc && view.sourceId ? () => framing ? closeFrame() : setFraming(true) : undefined}
-        sidePanel={sc && view.sourceId && framing && (
+        chooseLayout={sc && view.sourceId && !paired ? () => framing ? closeFrame() : setFraming(true) : undefined}
+        sidePanel={sc && view.sourceId && !paired && framing && (
           <CameraLayoutPanel frame={frameDraft ?? cameraFrameFor(sc)} active={controls.camera}
             background={cameraBackground}
             change={changeFrame} live={streaming} busy={!!busy['layout:cameraOn']} pan={pan} setPan={setPan}
@@ -454,7 +472,7 @@ export default function LiveStudio(p: StudioProps) {
           toggleDesktop:()=>patchAudio({desktopAudio:!desktopAudio||mixer.desktop.muted,mixer:{desktop:{muted:false}}}),
           desktopMeter:<small>{!desktopAudio?'Off':mixer.desktop.muted?'Muted':'System audio'}</small>,
           duck:mixer.duck.on,toggleDuck:()=>patchAudio({mixer:{duck:{on:!mixer.duck.on}}}),
-          sources:<>
+          sources:paired ? <small>Choose a screen scene to share your desktop.</small> : <>
           {linked.length===0&&<small>Evani Link · No shared screens</small>}
           {linked.map(s=><button key={s.id} disabled={busy.source} aria-pressed={s.id===view.sourceId} onClick={()=>select(s.id)}>Evani Link · {s.name}</button>)}
           {view.sources.map(s=><button key={s.id} disabled={busy.source} aria-pressed={s.id===view.sourceId} onClick={()=>select(s.id)}>{s.title}</button>)}
@@ -470,7 +488,9 @@ export default function LiveStudio(p: StudioProps) {
         ready={!!sc}
         scene={current}
         scenes={items}
-        source={[name, source || (view.sourceId ? 'Selected source' : 'Choose a screen')].filter(Boolean).join(' · ')}
+        cameraPair={paired}
+        sceneTools={sceneTools}
+        source={paired && sc ? [name, ...pairNames(sc)].join(' · ') : [name, source || (view.sourceId ? 'Selected source' : 'Choose a screen')].filter(Boolean).join(' · ')}
         navigate={p.home.navigate}
         pick={(id) => {
           const item = items.find((it) => it.id === id)
@@ -496,12 +516,12 @@ export default function LiveStudio(p: StudioProps) {
 
         <div className="ls-controls" role="toolbar" aria-label="Stream controls" data-test="ls-controls">
           <span className="ls-ctl-wrap">
-            <button type="button" className="ls-ctl" data-pop-anchor aria-expanded={pop === 'share'} onClick={() => setPop(pop === 'share' ? null : 'share')} data-test="ls-share" data-tour="live-share" title={src ? `Sharing ${src.title}` : 'Pick what to share'}>
+            <button type="button" className="ls-ctl" data-pop-anchor disabled={paired} aria-expanded={pop === 'share'} onClick={() => setPop(pop === 'share' ? null : 'share')} data-test="ls-share" data-tour="live-share" title={paired ? 'Choose a screen scene to share your desktop' : src ? `Sharing ${src.title}` : 'Pick what to share'}>
               <span className="ls-ico" aria-hidden="true">▭</span>
               <span className="ellipsis">Share source</span>
               <span className="ls-caret" aria-hidden="true">▾</span>
             </button>
-            <Pop open={pop === 'share'} onClose={() => setPop(null)} label="Share source" wide test="ls-share-pop">
+            <Pop open={!paired && pop === 'share'} onClose={() => setPop(null)} label="Share source" wide test="ls-share-pop">
               <SharePicker view={view} pid={pid} busy={busy} act={act} onDone={() => setPop(null)} />
             </Pop>
           </span>
@@ -528,11 +548,11 @@ export default function LiveStudio(p: StudioProps) {
           <DeviceToggle
             kind="camera"
             on={!!layout?.camera.on}
-            label={layout?.camera.on ? 'Camera on' : 'Camera off'}
+            label={paired ? 'Two cameras' : layout?.camera.on ? 'Camera on' : 'Camera off'}
             overridden={dev.camera.overridden ? dev.camera.name : null}
-            disabled={!sc}
+            disabled={!sc || paired}
             onToggle={controls.toggleCamera}
-            menuOpen={pop === 'camera'}
+            menuOpen={!paired && pop === 'camera'}
             onMenu={() => setPop(pop === 'camera' ? null : 'camera')}
             onClose={() => setPop(null)}
             menu={
@@ -551,7 +571,7 @@ export default function LiveStudio(p: StudioProps) {
             <input
               type="checkbox"
               checked={!!layout?.banner.on}
-              disabled={!sc}
+              disabled={!sc || paired}
               onChange={(e) => {
                 const on = e.currentTarget.checked
                 act('layout:bannerOn', () => api.liveSetLayout(pid, { layout: { banner: { on } } }))
@@ -591,6 +611,7 @@ export default function LiveStudio(p: StudioProps) {
             })}
           </div>
         </div>
+        {sceneTools()}
         <div className="ls-under" data-test="ls-under">
           <LiveMusicPlayer view={view} pid={pid} act={act} tiles={tiles} />
           <div className="ls-format small muted" data-test="ls-format">
@@ -950,7 +971,7 @@ interface ReadyLine {
   fix?: { label: string; run: () => void }
 }
 
-export function readinessOf(view: LiveView, pid: string, act: Act, go: { share: () => void; mic: () => void; youtube: () => void }): ReadyLine[] {
+export function readinessOf(view: LiveView, pid: string, act: Act, go: { share: () => void; mic: () => void; youtube: () => void; studio?: () => void }): ReadyLine[] {
   const checks = readyChecks(view)
   const by = (id: ReadyCheck['id']) => checks.find((c) => c.id === id)
   const out: ReadyLine[] = []
@@ -963,7 +984,12 @@ export function readinessOf(view: LiveView, pid: string, act: Act, go: { share: 
   if (cam && !cam.on) out.push({ id: 'camera', name: 'Camera', state: 'off', words: 'Off' })
   else {
     const c = by('camera')
-    if (c) out.push({ id: 'camera', name: 'Camera', state: c.state === 'info' ? 'ok' : c.state, words: c.words, fix: c.state === 'bad' ? { label: 'Choose another camera', run: go.share } : undefined })
+    if (c) {
+      const fix = isCameraPair(view.scene)
+        ? go.studio && { label: 'Back to Studio', run: go.studio }
+        : { label: 'Choose another camera', run: go.share }
+      out.push({ id: 'camera', name: c.name, state: c.state === 'info' ? 'ok' : c.state, words: c.words, fix: c.state === 'bad' ? fix : undefined })
+    }
   }
   const mic = by('mic')
   if (!view.settings.mic) out.push({ id: 'mic', name: 'Mic', state: 'off', words: 'Off' })
@@ -1224,6 +1250,7 @@ export function ReviewModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirm?.id])
   const lines = readinessOf(view, pid, act, {
+    studio: close,
     share: () => (close(), onFix('share')),
     mic: () => (close(), onFix('mic')),
     youtube: () => (close(), onFix('youtube'))
@@ -1235,8 +1262,10 @@ export function ReviewModal({
   const firstScene = confirm?.opening?.scene ?? sc?.scenes.find((x) => x.id === (pending.scene ?? sc.sceneId))?.name ?? 'Current scene'
   const clip = confirm?.opening ? confirm.opening.intro : pending.intro ? (intro?.name ?? 'Intro') : null
   const opening = confirm?.group ? 'Group studio' : clip ? 'Intro → ' + firstScene : firstScene
+  const paired = !confirm?.group && (isCameraPair(sc) || (!confirm && pending.scene === PAIR_SCENE_ID))
   const src = confirm?.group
     ? `${confirm.groupPresenter}’s screen and group cameras`
+    : paired ? 'Two cameras · Screen hidden'
     : view.sourceId
       ? (view.sources.find((s) => s.id === view.sourceId)?.title ?? view.link?.sources.find((s) => s.id === view.sourceId)?.name ?? 'Picked')
       : 'Nothing picked'
@@ -1257,7 +1286,11 @@ export function ReviewModal({
         {!editing && (
           <div className="ls-review-body">
             <div className="ls-review-pic" data-test="ls-review-preview">
-              {thumb ? (
+              {paired ? (
+                <div className="ls-review-pair">
+                  {(sc && isCameraPair(sc) ? pairNames(sc) : ['Camera 1', 'Camera 2']).map((name, i) => <span key={i}>{name}</span>)}
+                </div>
+              ) : thumb ? (
                 <img src={thumb} alt="The opening picture" draggable={false} />
               ) : (
                 <span className="small muted">The opening picture shows here</span>

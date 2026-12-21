@@ -9,7 +9,7 @@ import { build } from 'esbuild'
 
 // Only synthetic devices. Exercise the real live capture handoff, stack,
 // graphic filters and USB/webcam relay isolation with in-memory children.
-test('a Windows director host shot uses the approved video relay, preserves the microphone and restores the cropped desktop', async (t) => {
+async function windowsStudio(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evani-win-director-'))
   process.env.VIBEDECK_HEADLESS = '1'
   process.env.EVANI_LIVE_TEST_DIR = dir
@@ -39,8 +39,9 @@ test('a Windows director host shot uses the approved video relay, preserves the 
             contents:
               fs
                 .readFileSync(a.path, 'utf8')
-                .replace(/(export function cameraCapture\(sourceId:.*\{\n)/, '$1 return fakeCamera(sourceId,o)\n') +
-              "\nwebcams = ['Test camera']\n",
+                .replace(/(export function cameraCapture\(sourceId:.*\{\n)/, '$1 return fakeCamera(sourceId,o)\n')
+                .replace(/(export function cameraPairCapture\(primary:.*\{\n)/, '$1 return fakeCamera(primary,o,secondary)\n') +
+              "\nwebcams = ['Test camera', 'Second camera', 'Spare']\n",
           }))
           b.onLoad({ filter: /[\\/]main[\\/]liveStream\.ts$/ }, (a) => ({
             loader: 'ts',
@@ -56,7 +57,8 @@ test('a Windows director host shot uses the approved video relay, preserves the 
             connectDirector(l)
           },
           done() { live=null; clearTimeout(emitTimer); stripRun=null },
-          studioOf, directorInputs
+          studioOf, directorInputs, sceneOp, setOptions, setSource, takeBreak, setLayout, startCapture,
+          reopen(id) { studios.delete(id); return studioOf(id).saved }
         }
         `,
           }))
@@ -77,9 +79,10 @@ test('a Windows director host shot uses the approved video relay, preserves the 
   const camera = [],
     screens = [],
     commands = []
-  const fakeCamera = (id, opts) => {
-    camera.push({ id, opts })
-    return { proc: spawn(), stop() {} }
+  const fakeCamera = (id, opts, second) => {
+    const c = { id, opts, second, proc: spawn(), stopped: false }
+    camera.push(c)
+    return { proc: c.proc, stop() { c.stopped = true } }
   }
   const fake = {
     spawn(file, args) {
@@ -104,7 +107,8 @@ test('a Windows director host shot uses the approved video relay, preserves the 
     fakeCamera,
   )
   const { fixture, selectProject, cleanLayout, webcamSourceId } = m.exports
-  const { id: projectId } = selectProject(dir)
+  const project = selectProject(dir)
+  const { id: projectId } = project
   const studio = fixture.studioOf(projectId)
   const cameraId = webcamSourceId('Test camera')
   const s = studio.saved.settings
@@ -158,6 +162,11 @@ test('a Windows director host shot uses the approved video relay, preserves the 
     session.timers.forEach(clearTimeout)
     fixture.done()
   })
+  return { fixture, studio, project, session, camera, cameraId, screens, commands, audio, choices, manual, cleanLayout, webcamSourceId }
+}
+
+test('a Windows director host shot uses the approved video relay, preserves the microphone and restores the cropped desktop', async (t) => {
+  const { fixture, studio, session, camera, cameraId, screens, commands, audio, choices, manual } = await windowsStudio(t)
   const d = session.director
   d.act({ type: 'directorSource', id: cameraId, on: true })
   d.act({ type: 'directorSource', id: 'screen:123', on: true })
@@ -188,4 +197,106 @@ test('a Windows director host shot uses the approved video relay, preserves the 
   assert.deepEqual(studio.saved, choices)
   assert.match(commands.join(''), /overlay@directorHost -1 enable 0/)
   assert.match(commands.join(''), /drawtext@clock -1 enable 1/)
+})
+
+test('Windows Two cameras owns one relay, switches with the same primary, and never opens a desktop or another mic', async (t) => {
+  const { fixture, studio, project, session, camera, cameraId, screens, commands, audio, cleanLayout, webcamSourceId } = await windowsStudio(t)
+  const second = webcamSourceId('Second camera')
+  const spare = webcamSourceId('Spare')
+  const pair = { op: 'pair', id: second }
+  const act = op => fixture.sceneOp(project, op)
+  const choose = id => act({ op: 'pick', id })
+  const saved = studio.saved
+  saved.sourceId = 'screen:123'
+  saved.scenes[0].layout = cleanLayout({ camera: { sourceId: cameraId } })
+  saved.scenes.push({
+    id: 'camera-only', name: 'Camera only', share: null, hotkey: null,
+    layout: cleanLayout({ camera: { sourceId: cameraId, on: true } }),
+  })
+  const hide = { hiddenCameras: [{ title: 'Second camera', group: 'This PC' }] }
+  for (const id of [cameraId, 'screen:123', 'phone:abc:0', webcamSourceId('Unplugged')]) {
+    assert.equal((await act({ op: 'pair', id })).ok, false)
+  }
+  saved.settings.hiddenCameras = hide.hiddenCameras
+  assert.equal((await act(pair)).ok, false)
+  delete saved.settings.hiddenCameras
+  assert.equal(saved.scenes.length, 2)
+  assert.equal(camera.length, 0)
+  assert.equal((await act(pair)).ok, true)
+  assert.equal(saved.sceneId, 'two-cameras')
+  assert.equal(saved.sourceId, 'screen:123')
+  assert.equal(session.screen.on, false)
+  assert.equal(session.sourceId, cameraId)
+  assert.equal(camera[0].second, second)
+  assert.equal(camera[0].opts.output, 'vin')
+  assert.equal('audio' in camera[0].opts, false)
+  assert.match(commands.join(''), /overlay@portraitPair -1 enable 1/)
+  assert.equal((await fixture.setLayout(project, { camera: { on: false } })).ok, false)
+  assert.equal((await fixture.setSource(project, 'test:bars')).ok, false)
+  assert.match(fixture.setOptions(project, hide), /Switch away from Two cameras/)
+  const d = session.director
+  d.act({ type: 'directorSource', id: cameraId, on: true })
+  d.act({ type: 'directorSource', id: second, on: true })
+  d.act({ type: 'director', mode: 'voice' })
+  assert.equal(d.active, true)
+  assert.deepEqual(fixture.directorInputs(session).sources, [])
+  assert.equal((await act({ op: 'pair', id: spare })).ok, true)
+  assert.equal(camera[0].stopped, true)
+  assert.equal(camera[1].second, spare)
+  assert.equal(saved.scenes.length, 3)
+  saved.sourceId = null
+  assert.equal((await choose('camera-only')).ok, true)
+  assert.equal(camera[1].stopped, true)
+  assert.equal(camera[2].id, cameraId)
+  assert.equal(camera[2].second, undefined)
+  assert.match(commands.join(''), /overlay@portraitPair -1 enable 0/)
+  assert.equal((await choose('two-cameras')).ok, true)
+  assert.equal(camera[2].stopped, true)
+  assert.equal(camera[3].second, spare)
+  assert.equal(screens.length, 0)
+  camera[3].proc.kill()
+  assert.equal(session.lost.what, 'camera')
+  assert.equal(session.lost.shows, 'card')
+  assert.equal(session.lost.canLast, false)
+  assert.equal(session.screen.on, false)
+  assert.deepEqual(session.sound, audio)
+  assert.equal(screens.every(args => args.includes('-frames:v')), true)
+  const reopened = fixture.reopen(project.id)
+  assert.equal(reopened.sceneId, 'camera-only')
+  assert.equal(reopened.scenes.find(sc => sc.id === 'two-cameras').layout.camera.secondId, spare)
+})
+
+test('a late desktop restart cannot interrupt a camera pair, and a break releases both inputs', async (t) => {
+  const { fixture, studio, project, session, camera, cameraId, screens, commands, audio, cleanLayout, webcamSourceId } = await windowsStudio(t)
+  studio.saved.sourceId = 'screen:123'
+  studio.saved.scenes[0].layout = cleanLayout({ camera: { sourceId: cameraId } })
+  const original = session.helper.rpc.ask
+  let release
+  const waiting = new Promise(resolve => { release = resolve })
+  session.helper.rpc.ask = async op => op === 'audioState' ? waiting : original(op)
+  session.baseBg = session.layout.background
+  session.producer.sync = () => {}
+  const late = fixture.startCapture(session, 'screen:123')
+  const pair = { op: 'pair', id: webcamSourceId('Second camera') }
+  assert.equal((await fixture.sceneOp(project, pair)).ok, true)
+  release([])
+  await late
+  session.helper.rpc.ask = original
+  assert.equal(session.screen.on, false)
+  assert.equal(session.capture, camera[0].proc)
+  assert.equal(screens.length, 0)
+  await fixture.takeBreak(project, true)
+  assert.equal(camera[0].stopped, true)
+  assert.equal(session.capture, null)
+  assert.match(commands.join(''), /overlay@portraitPair -1 enable 0/)
+  assert.equal((await fixture.sceneOp(project, { op: 'pair', id: webcamSourceId('Spare') })).ok, true)
+  assert.equal(camera.length, 1)
+  await fixture.takeBreak(project, false)
+  assert.equal(camera[1].second, webcamSourceId('Spare'))
+  assert.equal(session.screen.on, false)
+  assert.equal((await fixture.sceneOp(project, { op: 'pick', id: 'main' })).ok, true)
+  assert.equal(camera[1].stopped, true)
+  assert.equal(session.sourceId, 'screen:123')
+  assert.equal(session.screen.on, true)
+  assert.deepEqual(session.sound, audio)
 })

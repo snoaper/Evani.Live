@@ -10,6 +10,7 @@
 // always was (one picture, fitted to the whole frame).
 
 import { cleanCrop, type CameraCrop } from './cameraFrame'
+import { isWebcamSourceId } from './phoneCam'
 
 export interface LayoutBox {
   x: number
@@ -39,6 +40,7 @@ export interface LiveLayout {
   camera: {
     on: boolean
     sourceId: string | null // a camera (src/shared/phoneCam.ts) shown over the screen
+    secondId?: string // only the explicit Two cameras scene owns a second capture
     box: LayoutBox
     crop?: CameraCrop // unset on saved layouts that fit the whole camera
   }
@@ -167,12 +169,14 @@ export function isClassicLayout(l: LiveLayout): boolean {
 // independent: with something shared the camera sits in its spot with it; with nothing shared, the
 // camera spot's camera fills the picture on its own.
 export function mainPictureOf(shareId: string | null, l: LiveLayout): string | null {
+  if (l.camera.secondId !== undefined) return cameraPairProblem(l, () => true) ? null : l.camera.sourceId
   if (shareId) return shareId
   return l.camera.on && l.camera.sourceId ? l.camera.sourceId : null
 }
 
 // The camera spot's camera while something else is the picture (one camera is never shown twice).
 export function spotCameraOf(l: LiveLayout, main: string | null, isCamera: (id: string) => boolean, available: (id: string) => boolean = () => true): string | null {
+  if (l.camera.secondId !== undefined) return null
   const id = l.camera.sourceId
   if (!l.camera.on || !id || !isCamera(id) || !available(id)) return null
   if (main && isCamera(main)) return null
@@ -228,6 +232,26 @@ export interface LiveScene {
 export const SCENES_MAX = 9
 export const SCENE_NAME_MAX = 40
 export const DEFAULT_SCENE_ID = 'main'
+export const PAIR_SCENE_ID = 'two-cameras'
+
+// Only this scene can restore a second camera. Ordinary layout patches (including presets) cannot
+// open another device. A broken saved pair stays in camera mode and is blocked at validation.
+export function pairLayout(primary: unknown, secondary: unknown): LiveLayout {
+  const l = cleanLayout({ order: ['screen', 'camera', 'banner'], camera: { on: true, box: FULL_BOX } })
+  l.camera.sourceId = isWebcamSourceId(primary) ? primary : null
+  l.camera.secondId = isWebcamSourceId(secondary) ? secondary : ''
+  return l
+}
+
+export function cameraPairProblem(layout: LiveLayout, visible: (id: string) => boolean): string | null {
+  const { on, sourceId, secondId } = layout.camera
+  if (secondId === undefined) return null
+  if (!on || !isWebcamSourceId(sourceId) || !isWebcamSourceId(secondId) || sourceId === secondId) {
+    return 'Choose two different webcams for Two cameras.'
+  }
+  if (!visible(sourceId) || !visible(secondId)) return 'Both webcams must be connected and visible for Two cameras.'
+  return null
+}
 export const defaultScenes = (): LiveScene[] => [{ id: DEFAULT_SCENE_ID, name: 'Main', layout: cleanLayout({}), share: null, hotkey: sceneKeyDefault(1) }]
 
 // The default keys: Ctrl+Alt+1…9. Not plain Ctrl+1…9, which browsers and many apps use to switch
@@ -280,8 +304,10 @@ export function cleanScenes(raw: unknown, taken: Iterable<string> = []): LiveSce
     if (!s || typeof s !== 'object' || !SCENE_ID.test(s.id) || out.some((x) => x.id === s.id)) continue
     let hotkey = s.hotkey === undefined ? null : cleanSceneKey(s.hotkey)
     if (hotkey && (others.has(hotkey) || out.some((x) => x.hotkey === hotkey))) hotkey = null
-    if (s.hotkey === undefined) pending.push(out.length)
-    out.push({ id: s.id, name: cleanSceneName(s.name) || 'Scene', layout: cleanLayout(s.layout), share: isShareId(s.share) ? s.share : null, hotkey })
+    const pair = s.id === PAIR_SCENE_ID
+    if (s.hotkey === undefined && !pair) pending.push(out.length)
+    const layout = pair ? pairLayout(s.layout?.camera?.sourceId, s.layout?.camera?.secondId) : cleanLayout(s.layout)
+    out.push({ id: s.id, name: cleanSceneName(s.name) || 'Scene', layout, share: !pair && isShareId(s.share) ? s.share : null, hotkey })
   }
   for (const i of pending) out[i].hotkey = freeSceneKey(out, others)
   if (!out.length) {
@@ -601,6 +627,7 @@ export function quadMatrix3d(w: number, h: number, quad: readonly (readonly [num
 // ---- Plain words for the tab and the Go live question ----
 
 export function layoutWords(l: LiveLayout, templateName: string | null): string {
+  if (l.camera.secondId !== undefined) return 'Two cameras side by side, stacked in portrait. No screen share.'
   if (isClassicLayout(l)) return 'The shared picture fills the stream'
   const parts = [l.screen.tilt.on ? `screen tilted ${Math.abs(l.screen.tilt.deg)}°` : 'screen']
   if (l.camera.on) parts.push('camera')

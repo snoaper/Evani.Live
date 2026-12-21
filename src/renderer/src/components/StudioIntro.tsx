@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { introSetting } from '../../../shared/liveOpening'
+import { PAIR_SCENE_ID } from '../../../shared/liveLayout'
 import type { LiveView } from '../../../shared/liveStream'
 import { api } from '../util'
 import { introCall, type IntroView, WindowsIntroTemplates } from './LiveIntroVideo'
@@ -100,7 +101,7 @@ export function StudioIntro({ view, pid, intro, act, busy, locked }: Props) {
                 <option value="">Current scene</option>
                 {view.scene?.scenes.map((scene) => (
                   <option key={scene.id} value={scene.id}>
-                    {scene.name}
+                    {scene.name}{scene.id === PAIR_SCENE_ID && ' · Select in Scenes before review'}
                   </option>
                 ))}
               </select>

@@ -83,6 +83,7 @@ import {
 import { claimAllows, reopenDelayMs, type CamWant } from './camFeedCore'
 import { connectCameraEffect } from './cameraEffect'
 import { cameraEffectPlan, createJpegReader } from './cameraEffectCore'
+import { composeCameraPair } from './windowsCameraPair'
 
 // A test copy of Evani.App (as src/main/health.ts decides) never touches adb or a camera.
 const headless = process.env.VIBEDECK_HEADLESS === '1' || process.argv.includes('--smoke-test')
@@ -453,7 +454,8 @@ export function recheckPhone(serial: unknown): { ok: true } | { ok: false; error
 // ws://127.0.0.1:<port>/<token>, on this computer only. Binary messages: 1 + JSON (a stream header:
 // codec, size, fps), 2 + flags(1) + pts(8) + data (a packet; flags 1 config, 2 key frame),
 // 3 + JPEG (a webcam's preview picture), 4 + bytes (a test clip's part), 5 (the clip's end),
-// 6 + JPEG (live webcam after the selected background effect, before the layout crop).
+// 6 + JPEG (live webcam after its background effect), 7 + JPEG (second webcam preview),
+// 8 + JPEG (both cameras from the on-air mixer, after both background effects).
 
 let previewServer: { server: http.Server; wss: WebSocketServer; port: number; token: string } | null = null
 const viewers = new Set<WebSocket>()
@@ -784,10 +786,12 @@ function startWebcamSession(sourceId: string, name: string, settings: CamSetting
   return s
 }
 
-let webcamPreview: ChildProcess | null = null
-function sendWebcamPicture(s: Session, jpeg: Buffer, tag: 3 | 6): void {
+let secondPreviewId: string | null = null
+let pairOnAir = false
+const webcamPreviews = new Map<3 | 7, { name: string; proc: ChildProcess }>()
+function sendWebcamPicture(s: Session, jpeg: Buffer, tag: 3 | 6 | 7 | 8): void {
   if (s !== session || s.ended || s.kind !== 'webcam') return
-  s.stats.frames++
+  if (tag !== 7) s.stats.frames++
   if (!viewers.size || !s.uses.has('preview')) return
   const msg = Buffer.concat([Buffer.from([tag]), jpeg])
   for (const ws of viewers) if (ws.readyState === ws.OPEN && ws.bufferedAmount < 2 << 20) ws.send(msg)
@@ -795,28 +799,35 @@ function sendWebcamPicture(s: Session, jpeg: Buffer, tag: 3 | 6): void {
 
 function syncWebcamPreview(): void {
   const s = session
-  const want = !!s && s.kind === 'webcam' && s.uses.has('preview') && !s.uses.has('live') && !claims.size && !(test.state === 'recording')
-  if (!want) {
-    kill(webcamPreview)
-    webcamPreview = null
-    return
-  }
-  if (running(webcamPreview)) return
+  // During a pair broadcast the only preview comes from the live mixer.
+  // In particular, never reopen a second device after capture failure.
+  const want = !pairOnAir && !!s && s.kind === 'webcam' && s.uses.has('preview') && !s.uses.has('live') && !claims.size && !(test.state === 'recording')
+  const first = want ? webcamNameOf(s.sourceId) : null
+  const second = first && webcamNameOf(secondPreviewId)
+  syncPreviewFeed(s, first, 3)
+  syncPreviewFeed(s, second && second !== first && webcams.includes(second) ? second : null, 7)
+}
+
+function syncPreviewFeed(s: Session | null, name: string | null, tag: 3 | 7): void {
+  const current = webcamPreviews.get(tag)
+  if (current?.name === name && running(current.proc)) return
+  webcamPreviews.delete(tag)
+  kill(current?.proc)
+  if (!s || !name) return
   const ff = hooks.ffmpeg()
-  const name = webcamNameOf(s.sourceId)
-  if (!ff || !name) return
-  const p = track(spawn(ff, webcamPreviewArgs(name), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }))
-  webcamPreview = p
+  if (!ff) return
+  const p = track(spawnCapture(ff, webcamPreviewArgs(name), false, true))
+  webcamPreviews.set(tag, { name, proc: p })
   p.stdout?.on('data', createJpegReader((jpeg) => {
-    if (webcamPreview === p) sendWebcamPicture(s, jpeg, 3)
+    if (webcamPreviews.get(tag)?.proc === p) sendWebcamPicture(s, jpeg, tag)
   }))
   let err = ''
   p.stderr?.on('data', (d) => (err = (err + d).slice(-2000)))
   p.on('exit', (code) => {
     // Stopped here on purpose (another camera, the live stream took over, the panel closed): not a failure.
-    const ours = webcamPreview !== p
-    if (webcamPreview === p) webcamPreview = null
-    if (code && !ours && s === session && !s.ended) {
+    if (webcamPreviews.get(tag)?.proc !== p) return
+    webcamPreviews.delete(tag)
+    if (code && s === session && !s.ended) {
       // ffmpeg says "I/O error" or "Could not run graph" for a busy webcam, often a few lines before the end.
       const raw = err.trim().replace(/\s*\r?\n\s*/g, ' ') || `ffmpeg exited with ${code}`
       log(`webcam preview stopped: ${raw.slice(-600)}`)
@@ -982,9 +993,11 @@ function use(s: Session, u: Use, on: boolean): void {
 
 // The Camera panel is showing the picked camera (or not).
 let previewRevision = 0
-export function previewCamera(sourceId: string | null, settings: CamSettings, on: boolean): void {
+export function previewCamera(sourceId: string | null, settings: CamSettings, on: boolean, secondId?: string | null, onAir = false): void {
   const revision = ++previewRevision
   if (headless) return
+  secondPreviewId = on && sourceId ? secondId ?? null : null
+  pairOnAir = onAir && !!secondPreviewId
   if (!on || !sourceId) {
     if (session) use(session, 'preview', false)
     return
@@ -1024,23 +1037,46 @@ export function controlCamera(sourceId: string | null, patch: Record<string, unk
 export interface CameraCapture {
   proc: ChildProcess
   stop: () => void
+  frames?: ChildProcess['stdout'] // pair tiles only, after any background effect
+}
+
+type CaptureOptions = { width: number; height: number; settings: CamSettings; output: string; onEffectFailure?: () => void }
+
+export function cameraPairCapture(primary: string, secondary: string, o: CaptureOptions): CameraCapture | null {
+  const ff = hooks.ffmpeg()
+  const left = webcamNameOf(primary), right = webcamNameOf(secondary)
+  if (!ff || headless || !left || !right || left === right || !cameraAvailable(primary) || !cameraAvailable(secondary)) return null
+  pairOnAir = true
+  const pair = composeCameraPair(o,
+    (tile, width) => cameraCapture(tile === 'left' ? primary : secondary, { ...o, width, output: 'pipe:1', tile }),
+    (args) => track(spawnCapture(ff, args, true, true)), kill)
+  pair?.proc.stdout?.on('data', createJpegReader((jpeg) => {
+    if (!pair.proc.killed && session?.sourceId === primary && secondPreviewId === secondary) sendWebcamPicture(session, jpeg, 8)
+  }))
+  return pair
 }
 
 // canvas: the camera spot's see-through layer (phoneCamCore.ts fitFilter); none: the picture itself.
-export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: import('./phoneCamCore').CamCanvas | null; onEffectFailure?: () => void }): CameraCapture | null {
+export function cameraCapture(sourceId: string, o: CaptureOptions & { canvas?: import('./phoneCamCore').CamCanvas | null; tile?: 'left' | 'right' }): CameraCapture | null {
   const ff = hooks.ffmpeg()
   if (!ff || headless) return null
   o = { ...o, settings: cameraSettingsFor(o.settings, sourceId) }
   const webcam = webcamNameOf(sourceId)
+  let frames: ChildProcess['stdout'] = null
   const capture = (args: string[], stdin: boolean) => {
     const plan = cameraEffectPlan(args, o.settings)
-    if (!plan) return track(spawnCapture(ff, args, stdin))
-    const proc = track(spawnCapture(ff, plan.capture, stdin, true))
-    const writer = track(spawnCapture(ff, plan.relay, true))
+    const proc = track(spawnCapture(ff, plan?.capture ?? args, stdin, !!plan || !!o.tile))
+    if (!plan) {
+      if (o.tile) frames = proc.stdout
+      return proc
+    }
+    let writer: ChildProcess | undefined
     let previewAt = 0
     try {
+      writer = track(spawnCapture(ff, plan.relay, true, !!o.tile))
+      if (o.tile) frames = writer.stdout
       connectCameraEffect(proc, writer, o.settings, (jpeg) => {
-        if (!webcam || !session || session.sourceId !== sourceId || Date.now() < previewAt) return
+        if (o.tile || !webcam || !session || session.sourceId !== sourceId || Date.now() < previewAt) return
         previewAt = Date.now() + 100
         sendWebcamPicture(session, jpeg, 6)
       }, () => o.onEffectFailure?.())
@@ -1065,11 +1101,17 @@ export function cameraCapture(sourceId: string, o: { width: number; height: numb
   if (webcam) {
     // A webcam's capture opens the camera itself; the connection is only its bookkeeping (no preview
     // of it meanwhile). A phone camera the stream also uses keeps its connection.
-    const s = phoneClaim() ? null : sessionFor(sourceId, o.settings, 'live')
+    const s = phoneClaim() || o.tile === 'right' ? null : sessionFor(sourceId, o.settings, 'live')
     claims.add(claim)
     if (s) use(s, 'live', true)
     syncWebcamPreview()
-    const proc = capture(webcamCaptureArgs({ name: webcam, width: o.width, height: o.height, fps: 30, turn: o.settings.turn, output: o.output, canvas: o.canvas }), false)
+    let proc: ChildProcess
+    try {
+      proc = capture(webcamCaptureArgs({ name: webcam, width: o.width, height: o.height, fps: 30, turn: o.settings.turn, output: o.output, canvas: o.canvas, cover: !!o.tile }), false)
+    } catch {
+      unclaim()
+      return null
+    }
     webcamsOpen.set(proc, webcam)
     proc.on('exit', () => {
       webcamsOpen.delete(proc)
@@ -1077,6 +1119,7 @@ export function cameraCapture(sourceId: string, o: { width: number; height: numb
     })
     return {
       proc,
+      frames,
       stop: () => {
         kill(proc)
         webcamsOpen.delete(proc)
@@ -1567,7 +1610,10 @@ export function stopPhoneCam(): void {
   reopenAttempt = 0
   letGoOf.clear()
   if (session) endSession('')
-  kill(webcamPreview)
+  secondPreviewId = null
+  pairOnAir = false
+  for (const { proc } of webcamPreviews.values()) kill(proc)
+  webcamPreviews.clear()
   for (const p of [...kids]) kill(p)
   for (const ws of viewers) ws.terminate()
   viewers.clear()

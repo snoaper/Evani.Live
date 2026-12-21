@@ -56,10 +56,15 @@ function Demo() {
   )
   const stage = (
     <div className="demo-stage">
-      {scene !== 'cameraOnly' && (
+      {scene !== 'cameraOnly' && scene !== 'twoCameras' && (
         <div className={'demo-screen ' + (source === 'Twilight' ? 'twilight' : '')} style={box(layout.screen.box)} />
       )}
-      {layout.camera.on && (
+      {scene === 'twoCameras' ? (
+        <>
+          <div className="demo-camera" style={box({ x: 0, y: 0, w: 0.5, h: 1 })}>Camera 1</div>
+          <div className="demo-camera" style={box({ x: 0.5, y: 0, w: 0.5, h: 1 })}>Camera 2</div>
+        </>
+      ) : layout.camera.on && (
         <div className="demo-camera" style={box(scene === 'cameraOnly' ? null : layout.camera.box)}>
           Sample camera
         </div>
@@ -88,7 +93,7 @@ function Demo() {
         status="Offline"
         onAir={false}
         stopping={false}
-        source={scene === 'cameraOnly' ? 'Camera only' : source}
+        source={scene === 'twoCameras' ? 'Two cameras' : scene === 'cameraOnly' ? 'Camera only' : source}
         scene={scene}
         scenes={[...scenes]}
         busy={{}}
@@ -96,7 +101,7 @@ function Demo() {
         navigate={(to) => setMessage(to === 'details' ? 'details' : to === 'fullPreview' ? 'full' : notes[to])}
         pick={(id) => {
           setScene(id)
-          if (id === 'cameraOnly') setLayout(cleanLayout({ camera: { on: true } }, layout))
+          if (id === 'cameraOnly' || id === 'twoCameras') setLayout(cleanLayout({ camera: { on: true } }, layout))
           if (id === 'full' || id === 'cameraCorner') setLayout(applyPreset(layout, id))
         }}
         screen={(close) => (

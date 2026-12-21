@@ -521,9 +521,13 @@ export function phoneCaptureArgs(o: { codec: 'h264' | 'h265'; width: number; hei
   return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-hwaccel', 'auto', '-fflags', 'nobuffer', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-use_wallclock_as_timestamps', '1', '-f', o.codec === 'h265' ? 'hevc' : 'h264', '-i', 'pipe:0', '-vf', fitFilter(o.width, o.height, o.turn, o.canvas), '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
 }
 
-export function webcamCaptureArgs(o: { name: string; width: number; height: number; fps: number; turn: boolean; output: string; canvas?: CamCanvas | null }): string[] {
+export function webcamCaptureArgs(o: { name: string; width: number; height: number; fps: number; turn: boolean; output: string; canvas?: CamCanvas | null; cover?: boolean }): string[] {
   if (/["\u0000-\u001f]/.test(o.name)) throw new Error('bad camera name')
-  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '64M', '-framerate', String(Math.round(o.fps)), '-i', `video=${o.name}`, '-vf', fitFilter(o.width, o.height, o.turn, o.canvas), '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
+  const { width: w, height: h } = o
+  const fit = o.cover
+    ? `${o.turn ? 'hflip,vflip,' : ''}crop='min(iw,ih*${w}/${h})':'min(ih,iw*${h}/${w})',scale=${w}:${h}:flags=bicubic,setsar=1,format=nv12`
+    : fitFilter(w, h, o.turn, o.canvas)
+  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '64M', '-framerate', String(Math.round(o.fps)), '-i', `video=${o.name}`, '-vf', fit, '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
 }
 
 // A webcam's small live preview: 8 JPEG pictures a second, each with its length (multipart).

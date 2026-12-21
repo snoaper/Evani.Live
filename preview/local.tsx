@@ -18,7 +18,9 @@ import { StudioWindow } from './StudioWindow'
 import { senderName } from './windowId'
 import { OutputSettings } from './OutputSettings'
 import { useBanners } from './Banners'
-import { useCameraBackground } from './CameraBackground'
+import { useCameraBackgrounds } from './CameraBackground'
+import { TwoCameras } from './TwoCameras'
+import { cameraId, validCamera, type CameraSource } from './cameraPair'
 import { ProducerKeySettings } from '../src/renderer/src/components/ProducerKeySettings'
 import { studioKey } from './studioKey'
 import { SpeakingSettings } from '../src/renderer/src/components/SpeakingSettings'
@@ -51,6 +53,7 @@ import './demo.css'
 
 type Input = 'mic' | 'camera'
 type Source = { stream: MediaStream; video?: HTMLVideoElement }
+type Inputs = { mic?: Source; camera?: CameraSource; second?: CameraSource }
 const stop = (s?: Source) => s?.stream.getTracks().forEach((t) => t.stop())
 function Studio() {
   const account = useChannel()
@@ -138,8 +141,8 @@ function Studio() {
     }
     reviewedAccount.current = yt.accountRevision
   }, [panel, yt?.accountRevision])
-  const [sources, setSources] = useState<Partial<Record<Input, Source>>>({})
-  const inputs = useRef<Partial<Record<Input, Source>>>({})
+  const [sources, setSources] = useState<Inputs>({})
+  const inputs = useRef<Inputs>({})
   const [layout, setLayout] = useState(cleanLayout({ camera: { on: false } }))
   const [dragFrame, setDragFrame] = useState<CameraFrame>()
   const [pan, setPan] = useState(false)
@@ -160,6 +163,7 @@ function Studio() {
   }, [panel])
   const [mode, setMode] = useState<ProgramMode>('normal')
   const cameraOnly = mode === 'cameraOnly'
+  const twoCameras = mode === 'twoCameras'
   const [picture, setPicture] = useState<HTMLImageElement>()
   const [level, setLevel] = useState<number | null>(null)
   const [bypass, setBypass] = useState(false)
@@ -311,7 +315,11 @@ function Studio() {
   }, [starting, mac.screens])
   const mic = !!sources.mic
   const camera = !!sources.camera
-  const background = useCameraBackground(sources.camera?.video)
+  const forCamera = useCameraBackgrounds(
+    [sources.camera, sources.second].flatMap((source) => source ? [source.video] : []),
+  )
+  const background = forCamera(sources.camera?.video, twoCameras ? 'Camera 1 background' : undefined)
+  const secondBackground = forCamera(sources.second?.video, 'Camera 2 background')
   const banners = useBanners(yt?.channel || '', locked || recording, format === 'center')
   const producer = useProducer({
     booking:{
@@ -344,7 +352,7 @@ function Studio() {
   const quality = info.height + 'p · 30 fps'
   const kbps = outputKbps(info.height, info.rate)
   const scene = mode !== 'normal' ? mode : camera ? 'cameraCorner' : 'full'
-  const programName = cameraOnly ? 'Camera only' : mode === 'break' ? 'Break' : source
+  const programName = twoCameras ? 'Two cameras' : cameraOnly ? 'Camera only' : mode === 'break' ? 'Break' : source
   useEffect(() => {
     try {
       saveDraft(info)
@@ -437,15 +445,61 @@ function Studio() {
     if (mac.muted && (linked || mac.selected)) audio()
     mac.setMuted(!mac.muted)
   }
-  function release(kind: Input) {
+  function release(kind: keyof Inputs) {
     stop(inputs.current[kind])
     delete inputs.current[kind]
     setSources({ ...inputs.current })
     if (kind === 'camera') {
       setLayout((l) => applyPreset(l, 'full'))
-      setMode((old) => (old === 'cameraOnly' ? 'break' : old))
+      setMode((old) => (old === 'cameraOnly' || old === 'twoCameras' ? 'break' : old))
+    } else if (kind === 'second') {
+      setMode((old) => (old === 'twoCameras' ? 'cameraOnly' : old))
     }
   }
+  // Camera 2 belongs only to the split scene. Never persist its device or
+  // implicitly authorize it as another source for Director.
+  useLayoutEffect(() => {
+    if (!twoCameras && inputs.current.second) release('second')
+  }, [twoCameras])
+  function showPair(first: CameraSource, second: CameraSource) {
+    producer.manual()
+    inputs.current.camera = first
+    inputs.current.second = second
+    setSources({ ...inputs.current })
+    setLayout((old) => cleanLayout({ camera: { on: true } }, old))
+    setNotice('')
+    setMode('twoCameras')
+    setPanel('')
+  }
+  useLayoutEffect(() => {
+    if (!sources.camera) return
+    const first = sources.camera
+    const other = twoCameras ? sources.second : undefined
+    const firstId = cameraId(first.stream) ?? ''
+    const otherId = cameraId(other?.stream) ?? ''
+    function check() {
+      if (inputs.current.camera !== first) return
+      if (!other) {
+        release('camera')
+        return
+      }
+      if (inputs.current.second !== other) return
+      if (!validCamera(first, firstId)) {
+        release('camera')
+        setNotice('Camera 1 disconnected. Switched to Break.')
+      } else if (!validCamera(other, otherId)) {
+        release('second')
+        setNotice('Camera 2 disconnected. Showing camera 1 only.')
+      }
+    }
+    const tracks = [...first.stream.getVideoTracks(), ...(other?.stream.getVideoTracks() ?? [])]
+    for (const track of tracks) track.addEventListener('ended', check)
+    const timer = other ? setInterval(check, 500) : undefined
+    return () => {
+      for (const track of tracks) track.removeEventListener('ended', check)
+      clearInterval(timer)
+    }
+  }, [twoCameras, sources.camera, sources.second])
   async function enable(kind: Input, micId = device) {
     if (pending[kind]) return false
     setNotice('')
@@ -482,7 +536,8 @@ function Studio() {
       }
       if (!stream.active) throw Error('The device stopped.')
       stop(inputs.current[kind])
-      inputs.current[kind] = input
+      if (input.video) inputs.current.camera = { stream, video: input.video }
+      else inputs.current.mic = input
       setSources({ ...inputs.current })
       if (kind === 'mic') {
         setDevice(micId)
@@ -492,9 +547,9 @@ function Studio() {
             setDevices(list.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default')),
           )
           .catch(() => {})
-      }
-      mainTrack.onended = () => {
-        if (inputs.current[kind] === input) release(kind)
+        mainTrack.onended = () => {
+          if (inputs.current.mic === input) release('mic')
+        }
       }
       return true
     } catch (e) {
@@ -506,6 +561,7 @@ function Studio() {
     }
   }
   async function toggleCamera() {
+    if (panel === 'twoCameras') setPanel('')
     producer.manual()
     if (camera) release('camera')
     else if (await enable('camera')) {
@@ -514,6 +570,12 @@ function Studio() {
     }
   }
   async function pickScene(id: string) {
+    if (id === 'twoCameras') {
+      if (twoCameras) producer.manual()
+      setPanel('twoCameras')
+      return
+    }
+    if (panel === 'twoCameras' || (twoCameras && panel === 'layout')) setPanel('')
     producer.manual()
     if (id === 'break') {
       setMode('break')
@@ -598,9 +660,9 @@ function Studio() {
         paintBanner()
         return
       }
-      if (drawClosedScene(ctx, mode, background.video, w, h)) {
-        if (vertical) drawClosedScene(vertical, mode, background.video, h, w)
-        if (mode === 'cameraOnly') paintBanner()
+      if (drawClosedScene(ctx, mode, background.video, w, h, secondBackground.video)) {
+        if (vertical) drawClosedScene(vertical, mode, background.video, h, w, secondBackground.video)
+        if (mode === 'cameraOnly' || mode === 'twoCameras') paintBanner()
         return
       }
       if (active.startsWith('link:')) {
@@ -636,7 +698,7 @@ function Studio() {
     // Hide the last desktop frame before the browser paints the new
     // Camera only or Break label. The encoder still follows its 30 fps clock.
     if ((mode !== 'normal' || producer.shot || producer.poster) && !player.video) composite()
-  }, [producer.shot, producer.poster, background.video, banners.paint, layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
+  }, [producer.shot, producer.poster, background.video, secondBackground.video, banners.paint, layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
   useLayoutEffect(() => {
     clock.start()
     return () => clock.stop()
@@ -927,7 +989,7 @@ function Studio() {
         viewers={yt?.viewers}
         inline={
           panel &&
-          !['review', 'screens', 'layout', 'settings'].includes(panel) && (
+          !['review', 'screens', 'layout', 'settings', 'twoCameras'].includes(panel) && (
             <section className="ev-sheet ev-inline" ref={panelRef}>
               <div>
                 <header>
@@ -1241,6 +1303,17 @@ function Studio() {
                 back={() => setPanel('')}
                 localPicker={() => void pickMac()}
               />
+            ) : panel === 'twoCameras' || (panel === 'layout' && twoCameras) ? (
+              <TwoCameras
+                key={sources.camera?.stream.id ?? 'new'}
+                primary={sources.camera}
+                second={twoCameras ? sources.second : undefined}
+                portrait={custom}
+                live={live}
+                onReady={showPair}
+                onSingle={() => void pickScene('cameraOnly')}
+                onClose={() => setPanel('')}
+              />
             ) : panel === 'layout' ? (
               cameraOnly ? (
                 <aside className="ev-checkout ev-layout" aria-label="Camera layout">
@@ -1328,7 +1401,12 @@ function Studio() {
         rail={{
           intro: (
             <>
-            {camera && background.panel}
+            {twoCameras ? (
+              <div className="ev-pair-backgrounds">
+                {background.panel}
+                {secondBackground.panel}
+              </div>
+            ) : camera && background.panel}
             {banners.panel}
             <IntroVideo
               library={intro}
@@ -1488,6 +1566,7 @@ function Studio() {
                 : source
         }
         scene={scene}
+        cameraPair={twoCameras}
         scenes={scenes}
         busy={{
           scene: !!pending.camera,

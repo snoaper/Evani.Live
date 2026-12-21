@@ -205,7 +205,7 @@ test('Camera only fills 16:9 without stretching, and a lost camera never exposes
   }
   assert.deepEqual(
     studioScenes.map((s) => s.name),
-    ['Screen only', 'Screen + camera', 'Camera only', 'Break'],
+    ['Screen only', 'Screen + camera', 'Camera only', 'Two cameras', 'Break'],
   )
   const paint = (mode) => drawClosedScene(ctx, mode, video, 1280, 720)
   assert.equal(paint('normal'), false)

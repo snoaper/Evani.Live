@@ -5,6 +5,7 @@ import { cameraGeometry, defaultCrop } from '../../../shared/cameraFrame'
 import { cleanOrder, containRect, layoutPixels, screenBounds, type Rect } from '../../../shared/liveLayout'
 import { PRIVACY_NAME, type LiveConfirm, type LiveVerticalChoice, type LiveVerticalEvents, type LiveVerticalOptions, type LiveView } from '../../../shared/liveStream'
 import { api } from '../util'
+import { isCameraPair, pairNames } from './CameraPair'
 import './windowsVertical.css'
 
 type Mode = LiveVerticalChoice['mode']
@@ -14,7 +15,7 @@ const wide = 16 / 9
 // Camera only can be an overlay filling the frame while a desktop remains attached.
 const covered = (view: LiveView) => {
   const c = view.scene?.layout.camera
-  return !!view.sourceId && !!c?.on && c.box.w === 1 && c.box.h === 1
+  return isCameraPair(view.scene) || (!!view.sourceId && !!c?.on && c.box.w === 1 && c.box.h === 1)
 }
 
 export function studioTime(at: number | null | undefined) {
@@ -43,6 +44,48 @@ export function VerticalStatus({ output, open }: { output: NonNullable<LiveView[
 export function drawSceneGuide(ctx: CanvasRenderingContext2D, panel: Element, view: LiveView, custom: boolean) {
   const sc = view.scene
   if (!sc) return
+  // The custom encoder stacks independent center crops. YouTube Fit and
+  // Crop still use the side-by-side wide program. Never sample a desktop.
+  if (isCameraPair(sc)) {
+    const { width, height } = ctx.canvas
+    const stacked = height > width
+    const w = stacked ? width : width / 2
+    const h = stacked ? height / 2 : height
+    ctx.save()
+    ctx.fillStyle = '#101821'
+    ctx.fillRect(0, 0, width, height)
+    pairNames(sc).forEach((name, i) => {
+      const x = stacked ? 0 : i * w
+      const y = stacked ? i * h : 0
+      const slot = i ? 'live-stage-second-video' : 'live-stage-camera-video'
+      const camera = panel.querySelector<HTMLCanvasElement>(`.live-stage-camera:not(.waiting) canvas[data-test="${slot}"]`)
+      if (!camera?.width || !camera.height) {
+        ctx.fillStyle = i ? '#2c3748' : '#203d42'
+        ctx.fillRect(x, y, w, h)
+        ctx.fillStyle = '#fff'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.font = '16px system-ui'
+        ctx.fillText(name, x + w / 2, y + h / 2, w - 12)
+        return
+      }
+      // The encoder stacks crops taken from each half of the 16:9 relay.
+      // Off-air the canvases still contain the entire webcam frame.
+      const tileAspect = sc.canvas.width / (2 * sc.canvas.height)
+      const tileWidth = Math.min(camera.width, camera.height * tileAspect)
+      const scale = Math.max(w / tileWidth, h / (tileWidth / tileAspect))
+      const sw = w / scale, sh = h / scale
+      ctx.save()
+      if (camera.classList.contains('turned')) {
+        ctx.translate(2 * x + w, 2 * y + h)
+        ctx.scale(-1, -1)
+      }
+      ctx.drawImage(camera, (camera.width - sw) / 2, (camera.height - sh) / 2, sw, sh, x, y, w, h)
+      ctx.restore()
+    })
+    ctx.restore()
+    return
+  }
   const { layout, canvas, screenAspect, cameraAspect } = sc
   const { width, height } = canvas
   const px = layoutPixels({ ...canvas, layout, screenAspect, cameraAspect })
@@ -142,6 +185,10 @@ function PortraitGuide({ view, mode, layout, change, disabled }: {
     function paint() {
       if (!ctx || !panel || !portrait || document.hidden || !guide.current?.getClientRects().length) return
       const { view, layout } = current.current
+      if (custom && isCameraPair(view.scene)) {
+        drawSceneGuide(portrait, panel, view, true)
+        return
+      }
       const drawCamera = drawSceneGuide(ctx, panel, view, custom)
       if (!custom) return
       portrait.fillStyle = '#101821'
@@ -310,7 +357,7 @@ export function VerticalReview({ pid, confirm, busy, view, answer, change }: {
           <PortraitGuide mode={mode} view={view} layout={layout} change={edit} disabled={busy} />
           <div className="ls-vertical-setup">
             <p>{custom
-              ? <><b>Two feeds to one event.</b> Allow about twice the upload bandwidth. {covered(view) ? 'Camera only hides the desktop in both formats.' : 'Use Edit 9:16 to drag the screen and resize the camera.'}</>
+              ? <><b>Two feeds to one event.</b> Allow about twice the upload bandwidth. {isCameraPair(view.scene) ? 'The main camera is on top and the second camera is below. Your screen stays hidden.' : covered(view) ? 'Camera only hides the desktop in both formats.' : 'Use Edit 9:16 to drag the screen and resize the camera.'}</>
               : <><b>One feed.</b> Evani sends widescreen. YouTube creates 9:16 using the layout you select in Studio.</>}
             </p>
             <p>In Studio, open <b>{event.title}</b> ({event.id}). Turn on Auto-start, assign the main key to widescreen and check the audience and visibility.</p>

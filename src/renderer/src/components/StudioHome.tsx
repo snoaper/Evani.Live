@@ -104,6 +104,8 @@ interface Props {
   source: string
   scene: string
   scenes: { id: string; name: string }[]
+  sceneTools?: (close: () => void) => ReactNode
+  cameraPair?: boolean
   busy: Record<string, boolean | undefined>
   preset: LayoutPreset | null
   arrange: (preset: LayoutPreset) => void
@@ -406,11 +408,14 @@ export function StudioHome(p: Props) {
                     {p.scene === s.id ? ' ✓' : ''}
                   </button>
                 ))}
+              {sheet === 'Scenes' && p.sceneTools?.(close)}
               {sheet === 'Layout' && (
                 <>
                   {p.cameraBackground}
-                  <p>These presets replace the current placement. Camera layouts turn on the camera layer.</p>
-                  {LAYOUT_PRESETS.map((id) => (
+                  {p.cameraPair
+                    ? <p>Both cameras fill the picture. Choose another scene to change the layout.</p>
+                    : <p>These presets replace the current placement. Camera layouts turn on the camera layer.</p>}
+                  {!p.cameraPair && LAYOUT_PRESETS.map((id) => (
                     <button
                       key={id}
                       disabled={!p.ready || p.busy['layout:cameraOn']}
@@ -451,15 +456,15 @@ export function StudioHome(p: Props) {
             data-test="ls-camera"
             aria-pressed={p.camera}
             disabled={!p.ready || p.busy['layout:cameraOn']}
-            onClick={p.toggleCamera}
+            onClick={p.cameraPair && !p.local ? () => setSheet('Scenes') : p.toggleCamera}
           >
             <Icon name="camera" off={!p.camera} />
-            Camera {p.camera ? 'on' : 'off'}
+            {p.cameraPair ? 'Two cameras' : p.camera ? 'Camera on' : 'Camera off'}
           </button>
           <button
             data-test="ls-share"
             onClick={
-              p.chooseScreen
+              p.cameraPair && !p.local ? () => setSheet('Scenes') : p.chooseScreen
                 ? () => {
                     close()
                     selectTab('Settings')

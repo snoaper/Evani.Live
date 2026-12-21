@@ -16,6 +16,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveView } from '../../../shared/liveStream'
+import { PAIR_SCENE_ID } from '../../../shared/liveLayout'
 import { PLAN_PRIVACIES, PLAN_WEEKS, PRIVACY_WORD, SCHEDULE_LEAD_MS, canReschedule, fieldWords, newShowId, planPrivacy, planThumbWords, planWeeks, sameDay, scheduleReview, startOfWeek, type PlanPrivacy, type PlanYtView, type PlannedStream } from '../../../shared/liveShow'
 import { api } from '../util'
 import { VoicePlanner } from './VoicePlanner'
@@ -435,7 +436,7 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
               <option value="intro">Intro</option>
               {scenes.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name}
+                  {s.name}{s.id === PAIR_SCENE_ID && ' · Select in Scenes before review'}
                 </option>
               ))}
             </select>
