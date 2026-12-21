@@ -12,6 +12,8 @@ export const bridge = {
   onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
   onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),
   planVoice: (request: import('./shared/plannerIPC').PlannerRequest): Promise<import('./shared/plannerIPC').PlannerResponse> => invoke('studio:planVoice', request),
+  makeThumbnails: (title: string): Promise<string[]> => invoke('studio:makeThumbnails', title),
+  chooseThumbnail: (target: import('./shared/producerThumbnails').ThumbnailTarget, image: string): Promise<void> => invoke('studio:chooseThumbnail', target, image),
   onProducerCommand: (fn: (command: import('./shared/windowsProducerIPC').ProducerCommand) => void) => listen('live:producerCommand', fn),
   producerReply: (reply: import('./shared/windowsProducerIPC').ProducerReply): Promise<string | null> => invoke('live:producerReply', reply),
 

@@ -238,11 +238,16 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
             key={pid}
             request={api.planVoice}
             available={(view.phase === 'idle' || view.phase === 'error') && !view.lockedBy && view.camera?.test.state !== 'recording'}
-            save={async ({ title, topics }, at) => {
+            thumbnails={{
+              targets: view.show?.thumbnailTargets ?? [],
+              generate: api.makeThumbnails,
+              apply: api.chooseThumbnail,
+            }}
+            save={async ({ title, topics, thumbnail }, at) => {
               const playlist = topics.join('\n')
               if (playlist.length > 2000) throw Error('Shorten the agenda to 2,000 characters.')
               const value = { ...blankPlan(at, plans.map(p => p.id)), title, playlist, privacy: 'private' as const }
-              const result = await api.liveShow(pid, { op: 'savePlan', value })
+              const result = await api.liveShow(pid, { op: 'savePlan', value, producerThumbnail: thumbnail })
               if (!result.ok) throw Error(result.error || 'Check the planner before trying again.')
               setFrom(startOfWeek(at))
             }}

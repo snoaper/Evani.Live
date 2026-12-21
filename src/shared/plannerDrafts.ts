@@ -3,6 +3,7 @@ import { TOPIC_LENGTH } from './liveProducer'
 export interface PlannerDraft {
   title: string
   topics: string[]
+  thumbnail?: string
 }
 
 export const PLANNER_LIMIT = 1 // USD per conversation
@@ -63,6 +64,16 @@ export function plannerDrafts(transcript: string): PlannerDraft[] {
     plans.set(key, { title, topics })
   }
   return [...plans.values()].slice(-3)
+}
+
+// A retry may be interrupted before Producer finishes a single show. Keep
+// the last complete readback, without adding discarded shows to a revision.
+export function latestReadback(transcript: string, starts: readonly number[]) {
+  for (let i = starts.length; i >= 0; i--) {
+    const plans = plannerDrafts(transcript.slice(starts[i - 1] ?? 0, starts[i]))
+    if (plans.length) return { plans, previous: i < starts.length }
+  }
+  return { plans: [], previous: false }
 }
 
 // Interpret only explicit local times. Leave fuzzy language, timezone

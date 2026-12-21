@@ -64,6 +64,45 @@ test('stream drafts persist under private permissions and contain only calendar 
   assert.equal(fs.readFileSync(socket, 'utf8'), 'unrelated')
 })
 
+test('draft pictures are private, versioned separately, rolled back on failure, and removed with the draft', (t) => {
+  const { root, path, open, store } = fixture(t)
+  const picture = Buffer.from('mock picture')
+  reject(() => store.save(fields, undefined, undefined, Buffer.alloc(2 * 1024 * 1024 + 1)))
+  const first = store.save(fields, undefined, undefined, picture)
+  const sidecar = (d) => join(root, d.id + '-' + d.version + '.jpg')
+  assert.equal(first.hasThumbnail, true)
+  assert.deepEqual(open().get(first.id, first.version), first)
+  assert.deepEqual(open().thumbnail(first.id, first.version), picture)
+  assert.doesNotMatch(fs.readFileSync(path, 'utf8'), /mock picture|hasThumbnail|\.jpg/)
+  if (process.getuid) assert.equal(fs.statSync(sidecar(first)).mode & 0o777, 0o600)
+  const fail = t.mock.method(fs, 'renameSync', () => {
+    throw Error('EACCES')
+  })
+  reject(() => store.save(fields, first.id, first.version, Buffer.from('lost write')))
+  fail.mock.restore()
+  assert.deepEqual(open().thumbnail(first.id, first.version), picture)
+  assert.equal(fs.readdirSync(root).length, 2)
+  const update = store.save(fields, first.id, first.version, Buffer.from('updated picture'))
+  assert.equal(fs.existsSync(sidecar(first)), false)
+  assert.equal(store.thumbnail(update.id, update.version).toString(), 'updated picture')
+  store.remove(update.id, update.version)
+  assert.deepEqual(fs.readdirSync(root), ['drafts.json'])
+})
+
+test('a linked draft picture cannot read from outside the calendar', { skip: process.platform === 'win32' }, (t) => {
+  const { root, store } = fixture(t)
+  const { id, version } = store.save(fields)
+  const source = join(root, '..', 'other.jpg')
+  fs.writeFileSync(source, 'other')
+  const dest = join(root, id + '-' + version + '.jpg')
+  for (const link of [fs.symlinkSync, fs.linkSync]) {
+    link(source, dest)
+    reject(() => store.thumbnail(id, version))
+    reject(() => store.save(fields, id, version))
+    fs.unlinkSync(dest)
+  }
+})
+
 test('two windows cannot apply outdated changes or reuse a deleted draft', (t) => {
   const { open, store: a } = fixture(t)
   const b = open()

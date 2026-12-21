@@ -16,6 +16,16 @@ Open **Schedules → Producer** on Mac or **Planner → Producer** on Windows. C
 
 The call shares microphone audio with GPT-Live 1.2 and plays the replies on your device. It runs only off air. Evani keeps the working transcript in memory and closes the microphone when you end the conversation or leave the planner. At $0.05 per minute, each planning call stops just before 20 minutes, about $1. **Add draft** also works without an API key.
 
+### Choose a thumbnail by voice
+
+During the private conversation, say **“Make three thumbnails”** after Producer reads back a draft. For an upcoming YouTube event, say **“Make thumbnails for my next stream.”** On Windows this looks at scheduled events linked to the Planner. If several shows are listed, say **“Make thumbnails for show two.”** Check the displayed title, channel and time before choosing.
+
+- **“Number two”** keeps the second image on a draft or previews it for a YouTube event. For a new draft, finish the call and save the draft to keep the picture.
+- **“Publish number two”** sends the selected image straight to the displayed upcoming event on YouTube. Nothing else on the event changes. It never schedules a draft or starts a broadcast.
+- **“Cancel thumbnails”** dismisses the options. A Codex job already running can finish in the background.
+
+Evani gives only the show title to a local Codex image job. Sign into a current Codex CLI with ChatGPT on the computer running Evani. On Mac the bundled CLI is also detected. Requests use Codex subscription limits. There is no Images API fallback. The GPT-Live voice call continues to use the API while you talk or wait. The studio runs one image job at a time, up to eight sets per hour.
+
 ### Windows camera backgrounds
 
 In **Layout → Camera background**, choose **Blur** or **Replace** and select a local JPG, PNG or WebP. The app saves a resized copy locally. **Off** restores the original view. Effects run on the Windows PC for webcams and USB phone cameras, up to 720p at 30 fps before placement. Check the edges of your hair and hands before going live. Segmentation can miss details.

@@ -258,6 +258,7 @@ import {
   keepPlanThumb,
   planThumbPath,
   planThumbStep,
+  PLANS_MAX,
   PLAN_THUMB_H,
   PLAN_THUMB_MAX_BYTES,
   PLAN_THUMB_W,
@@ -290,6 +291,9 @@ import { reviewedListing, type StreamListing } from '../shared/liveSeo'
 import { checkPlanEvents, plansToCheck, reschedulePlan, schedulePlan, unschedulePlan, updatePlanEvent, useScheduledBroadcast, type PlanYtDeps, type PlanYtResult } from './livePlanYtCore'
 import { banFromChat, deleteChatMessage, endChatPoll, setVideoDetails, startChatPoll, upcomingBroadcasts, type YtChatPoll } from './youtubeLiveCore'
 import { draftPlanWithAi } from './liveShowAi'
+import { thumbnailBytes } from './producerThumbnails'
+import { publishThumbnail, storeThumbnail, thumbnailTarget } from './windowsPlanThumbnails'
+import type { ThumbnailTarget } from '../shared/producerThumbnails'
 
 type Handle =(channel: string, fn: (...args: any[]) => unknown) => void
 
@@ -7137,6 +7141,50 @@ const ytRemote = new Map<string, { at: number; events: Map<string, RemoteEvent |
 const planYtBusy = new Set<string>() // one YouTube step per project at a time (a double click sends nothing twice)
 const YT_CHECK_MS = 60_000
 
+function thumbnailAccount() {
+  return ytState().signedIn && !ytBusy && !ytExpired && channelId && channel
+    ? { id: channelId, name: channel, revision: channelRevision }
+    : null
+}
+
+// Only the private planner can submit a reviewed option. An existing event
+// gets one thumbnails.set, with no schedule, metadata or broadcast changes.
+export async function applyProducerThumbnail(project: Project, target: ThumbnailTarget, data: Buffer, available: () => boolean) {
+  const account = thumbnailAccount()
+  const plan = showOf(project.id).plans.find((p) => (p.broadcastId || p.id) === target.id)
+  const current = () => {
+    if (!plan || !available()) return false
+    const saved = showOf(project.id).plans.find((p) => p.id === plan.id)
+    const expected = saved && thumbnailTarget(saved, thumbnailAccount())
+    return !!expected && expected.id === target.id && expected.kind === target.kind && expected.version === target.version &&
+      expected.title === target.title && expected.start === target.start && expected.channel === target.channel
+  }
+  if (!plan || !current()) throw Error('The plan or channel changed. Review it in Planner.')
+  if (planYtBusy.has(project.id)) throw Error('Wait for the current YouTube request to finish.')
+  planYtBusy.add(project.id)
+  try {
+    if (plan.broadcastId) {
+      if (!account) throw Error('Reconnect the YouTube channel first.')
+      await publishThumbnail(yt, plan, account, data, current)
+      if (!current()) throw Error('YouTube accepted the image, but the plan changed. Review the local copy.')
+    }
+    let thumbnail: string
+    try {
+      thumbnail = storeThumbnail(project.path, data)
+    } catch {
+      throw Error(plan.broadcastId
+        ? 'YouTube accepted the image. Evani could not save the local copy.'
+        : 'Could not save the thumbnail in this project.')
+    }
+    const show = showOf(project.id)
+    const sent = plan.yt ? { ...plan.yt, thumb: planThumbStamp(project, thumbnail, true) } : null
+    thumbAsked.get(project.id)?.delete(plan.id)
+    saveShow(project.id, { ...show, plans: show.plans.map((p) => p.id === plan.id ? { ...p, thumbnail, yt: sent } : p) })
+  } finally {
+    planYtBusy.delete(project.id)
+  }
+}
+
 // a planned thumbnail's stamp (its path, time and size): a new picture at the same path counts as a change
 // (looked at again after 3 s at most: the view is drawn often while live)
 const stampSeen = new Map<string, { at: number; stamp: string | null }>()
@@ -7395,6 +7443,15 @@ async function showOp(project: Project, raw: unknown): Promise<unknown> {
       if (!p0) return { ok: false, error: 'Give the planned stream a date and time.' }
       // the YouTube link and what was sent are main's own: a save from the tab keeps them as they are
       const prev = show.plans.find((x) => x.id === p0.id)
+      if (r.producerThumbnail !== undefined) {
+        if (headless || !voicePlanningAvailable() || prev || show.plans.length >= PLANS_MAX)
+          return { ok: false, error: 'Check the planner before saving this new draft.' }
+        try {
+          p0.thumbnail = storeThumbnail(project.path, thumbnailBytes(r.producerThumbnail))
+        } catch {
+          return { ok: false, error: 'Could not save the thumbnail. Check the picture and project folder.' }
+        }
+      }
       // and a thumbnail main attached (Make thumbnail, Browse…, a made picture) isn't wiped by a form that never took it up
       const p = { ...keepPlanThumb(p0, prev), broadcastId: prev?.broadcastId ?? null, yt: prev?.yt ?? null }
       saveShow(project.id, { ...show, plans: [...show.plans.filter((x) => x.id !== p.id), p] })
@@ -7524,6 +7581,18 @@ function showViewOf(project: Project): LiveShowView {
     t = { at: Date.now(), thumbs, urls }
     thumbSeen.set(project.id, t)
   }
+  const ytViews = planYtViews(project, show.plans)
+  const account = thumbnailAccount()
+  const thumbnailTargets: ThumbnailTarget[] = []
+  if (!live) {
+    for (const plan of show.plans) {
+      if (plan.at < Date.now()) continue
+      if (plan.broadcastId && !['scheduled', 'unknown'].includes(ytViews[plan.id]?.state)) continue
+      const target = thumbnailTarget(plan, account)
+      if (target) thumbnailTargets.push(target)
+    }
+    thumbnailTargets.sort((a, b) => a.start - b.start)
+  }
   return {
     ...show,
     extras: l ? { ...show.extras, tags: [...l.listing.tags] } : show.extras,
@@ -7534,7 +7603,8 @@ function showViewOf(project: Project): LiveShowView {
     thumbs: t.thumbs,
     thumbUrls: t.urls,
     upcoming: upcomingCache.get(project.id) ?? null,
-    yt: planYtViews(project, show.plans)
+    yt: ytViews,
+    thumbnailTargets
   }
 }
 

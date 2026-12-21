@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -37,7 +37,7 @@ const { outputFiles } = await build({
     resolveDir: resolve('preview'),
     loader: 'ts',
     contents:
-      'export * from "./youtube"; export * from "./calendarDates"; export * from "./calendar"; export * from "./calendarStore"; export {fake} from "node:child_process"',
+      'export * from "./youtube"; export * from "./calendarDates"; export * from "./calendar"; export * from "./calendarThumbnails"; export * from "./calendarStore"; export {fake} from "node:child_process"',
   },
   bundle: true,
   platform: 'node',
@@ -96,6 +96,10 @@ function setup(t) {
       const method = init.method
       const body = typeof init.body === 'string' ? JSON.parse(init.body) : null
       const status = u.searchParams.get('broadcastStatus')
+      if (u.pathname.endsWith('/thumbnails/set') && method === 'POST') {
+        calls.push({ method, path, videoId: u.searchParams.get('videoId'), bytes: Buffer.from(init.body) })
+        return Response.json({})
+      }
       calls.push({ path, method, body, id, status })
       if (path === 'channels' || path === 'videos') return Response.json({ items: [] })
       if (path === 'liveBroadcasts') {
@@ -145,7 +149,8 @@ function setup(t) {
   const ctx = { client, channelId: channel.id, channel: channel.title, accountRevision: 'A', sending: false }
   const calendar = api.createCalendar(() => ctx)
   const dispatch = (path, data) => api.youtube(path, Buffer.from(JSON.stringify(data)))
-  return { items, calls, calendar, ctx, api, dispatch, run: calendar.run, assigned, fake: api.fake }
+  const folder = join(root, 'Library', 'Application Support', 'Evani Live', 'Calendar')
+  return { items, calls, calendar, ctx, api, dispatch, run: calendar.run, assigned, fake: api.fake, folder }
 }
 test('local dates span month, year and daylight saving boundaries', (t) => {
   const old = process.env.TZ
@@ -239,6 +244,234 @@ test('a saved draft becomes one unbound DVR event and reschedules under the same
     ['POST liveBroadcasts', 'PUT liveBroadcasts'],
   )
 })
+const thumbnail =
+  'data:image/jpeg;base64,/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k='
+const jpeg = Buffer.from(thumbnail.split(',')[1], 'base64')
+
+test('Producer artwork persists across local draft edits and travels to review without studio extras', async (t) => {
+  const { api, run, calls } = setup(t)
+  const { draft } = await run({ action: 'save', fields, thumbnail })
+  assert.equal(draft.hasThumbnail, true)
+  const read = ({ id, version }) => run({ action: 'draftThumbnail', id, version })
+  const { snapshot } = await run({ action: 'list' })
+  assert.deepEqual(snapshot.drafts, [draft])
+  assert.equal(JSON.stringify(snapshot).includes('base64'), false)
+  assert.deepEqual(await read(draft), { thumbnail })
+  const target = api.thumbnailTargets(snapshot, false)[0]
+  const replacement = api.thumbnailChange(snapshot, false, target, thumbnail)
+  const { draft: next } = await run(replacement)
+  assert.equal(next.id, draft.id)
+  assert.notEqual(next.version, draft.version)
+  assert.ok((await read(draft)).error)
+  assert.ok((await run(replacement)).error)
+  const { draft: edited } = await run({ action: 'save', fields, id: next.id, version: next.version })
+  assert.deepEqual(await read(edited), { thumbnail })
+  assert.equal(
+    calls.some((c) => c.method !== 'GET'),
+    false,
+  )
+  const studio = { thumbnail: 'other', tags: 'foo', categoryId: '20' }
+  const extras = api.scheduleExtras(studio, false, thumbnail)
+  assert.deepEqual(extras, { thumbnail, tags: '', categoryId: '' })
+  assert.deepEqual(api.scheduleExtras(studio, true, thumbnail), { ...studio, thumbnail })
+  assert.deepEqual(api.scheduleExtras(studio, true), studio)
+  assert.equal(api.scheduleExtras(studio, false), undefined)
+  const { event, warning } = await run({ ...create, id: edited.id, version: edited.version, extras })
+  assert.equal(warning, undefined)
+  assert.deepEqual(
+    calls.filter((c) => c.path === 'set'),
+    [{ method: 'POST', path: 'set', videoId: event.id, bytes: jpeg }],
+  )
+  assert.ok((await read(edited)).error)
+})
+
+test('CLI scheduling uses the selected draft JPEG without returning its bytes over the socket', async (t) => {
+  const { run, calendar, calls, folder } = setup(t)
+  const { draft } = await run({ action: 'save', fields, thumbnail })
+  const ref = { id: draft.id, version: draft.version }
+  assert.ok((await calendar.bridge({ action: 'draftThumbnail', ...ref })).error)
+  const list = await calendar.bridge({ action: 'list' })
+  assert.equal(list.snapshot.drafts[0].hasThumbnail, true)
+  const result = await calendar.bridge({ ...create, ...ref })
+  assert.equal(result.warning, undefined)
+  assert.doesNotMatch(JSON.stringify([list, result]), /base64/)
+  assert.deepEqual(
+    calls.filter((c) => c.path === 'set'),
+    [{ method: 'POST', path: 'set', videoId: result.event.id, bytes: jpeg }],
+  )
+  assert.deepEqual(readdirSync(folder), ['drafts.json'])
+})
+
+test('a different or damaged saved JPEG blocks scheduling before inserting a YouTube event', async (t) => {
+  const { run, calendar, calls, folder } = setup(t)
+  const { draft } = await run({ action: 'save', fields, thumbnail })
+  const ref = { id: draft.id, version: draft.version }
+  const modified = Buffer.from(jpeg)
+  modified[8] = 2
+  const extras = { tags: '', categoryId: '', thumbnail: 'data:image/jpeg;base64,' + modified.toString('base64') }
+  assert.match((await run({ ...create, ...ref, extras })).error, /thumbnail changed/)
+  writeFileSync(join(folder, draft.id + '-' + draft.version + '.jpg'), jpeg.subarray(0, 5))
+  assert.match((await calendar.bridge({ ...create, ...ref })).error, /valid JPEG/)
+  assert.equal(calls.length, 0)
+  assert.deepEqual((await run({ action: 'list' })).snapshot.drafts, [draft])
+})
+
+for (const source of ['studio', 'CLI']) {
+  test(source + ' retains an approved JPEG when an event exists but its thumbnail upload fails', async (t) => {
+    const { run, calendar, items, ctx, folder } = setup(t)
+    const { draft } = await run({ action: 'save', fields, thumbnail })
+    const request = { ...create, id: draft.id, version: draft.version }
+    if (source === 'studio') request.extras = { tags: '', categoryId: '', thumbnail }
+    const submit = source === 'studio' ? run : calendar.bridge
+    const send = ctx.client.fetch
+    let attempts = 0
+    ctx.client.fetch = async (url, init) => {
+      if (new URL(url).pathname.endsWith('/thumbnails/set')) {
+        attempts++
+        throw Error('DO_NOT_DISPLAY')
+      }
+      return send(url, init)
+    }
+    const result = await submit(request)
+    assert.equal(result.event.watchUrl, 'https://www.youtube.com/watch?v=event-1')
+    assert.match(result.warning, /YouTube event already exists/)
+    assert.doesNotMatch(JSON.stringify(result), /DO_NOT_DISPLAY|base64/)
+    const name = readdirSync(folder).find((name) => name.endsWith('.jpg'))
+    assert.ok(name.startsWith('thumbnail-event-1-'))
+    assert.ok(result.warning.includes(name))
+    assert.deepEqual(readFileSync(join(folder, name)), jpeg)
+    if (process.getuid) assert.equal(statSync(join(folder, name)).mode & 0o777, 0o600)
+    assert.deepEqual((await run({ action: 'list' })).snapshot.drafts, [])
+    assert.ok((await submit(request)).error)
+    assert.equal(attempts, 1)
+    assert.equal(items.length, 1)
+  })
+}
+
+test('if recovery storage fails, keep the draft image and warn against rescheduling', async (t) => {
+  const { api, run, ctx, items } = setup(t)
+  const { draft } = await run({ action: 'save', fields, thumbnail })
+  const store = api.createCalendarStore()
+  store.recoverThumbnail = () => {
+    throw Error('no space')
+  }
+  const calendar = api.createCalendar(() => ctx, store)
+  const send = ctx.client.fetch
+  ctx.client.fetch = (url, init) =>
+    new URL(url).pathname.endsWith('/thumbnails/set') ? Promise.reject(Error()) : send(url, init)
+  const ref = { id: draft.id, version: draft.version }
+  const result = await calendar.run({ ...create, ...ref })
+  assert.match(result.warning, /Do not schedule it again/)
+  assert.deepEqual(await run({ action: 'draftThumbnail', ...ref }), { thumbnail })
+  assert.ok((await calendar.run({ ...create, ...ref })).error)
+  assert.equal(items.length, 1)
+})
+
+test('Producer selects drafts and scheduled streams in date order and updates only the reviewed thumbnail', async (t) => {
+  const { api, run, calls, items } = setup(t)
+  const { event } = await run(create)
+  const { draft } = await run({ action: 'save', fields: { ...fields, start: '2040-04-04T20:01:00+02:00' } })
+  const { snapshot } = await run({ action: 'list' })
+  snapshot.shorts = [{ ...event, status: 'scheduled' }]
+  snapshot.instant = [{ ...event, instant: true }]
+  const targets = api.thumbnailTargets(snapshot, true)
+  assert.deepEqual(
+    targets.map((t) => [t.id, t.kind]),
+    [
+      [event.id, 'youtube'],
+      [draft.id, 'draft'],
+    ],
+  )
+  assert.deepEqual(api.thumbnailTargets(snapshot, false), [targets[1]])
+  const [target] = targets
+  assert.throws(() => api.thumbnailChange({ ...snapshot, accountRevision: 'B' }, true, target, thumbnail))
+  const change = api.thumbnailChange(snapshot, true, target, thumbnail)
+  const before = structuredClone(items)
+  calls.length = 0
+  assert.deepEqual(await run(change), { event })
+  assert.deepEqual(
+    calls.map((c) => c.method + ' ' + c.path),
+    ['GET liveBroadcasts', 'POST set'],
+  )
+  assert.equal(calls[1].videoId, event.id)
+  assert.deepEqual(calls[1].bytes, jpeg)
+  assert.deepEqual(items, before)
+})
+
+test('thumbnail changes reject stale, invalid, unreviewed and on-air targets, even during token refresh', async (t) => {
+  const { run, ctx, items, calls } = setup(t)
+  const { event } = await run(create)
+  const change = {
+    action: 'thumbnail',
+    id: event.id,
+    version: event.version,
+    thumbnail,
+    accountRevision: 'A',
+    confirm: 'THUMBNAIL',
+  }
+  calls.length = 0
+  for (const patch of [
+    { confirm: 'SCHEDULE' },
+    { accountRevision: 'B' },
+    { thumbnail: 'file:///other' },
+    { thumbnail: thumbnail.slice(0, -12) },
+    { version: 'stale' },
+    { id: undefined },
+    { version: undefined },
+  ])
+    assert.ok((await run({ ...change, ...patch })).error)
+  ctx.sending = true
+  assert.ok((await run(change)).error)
+  ctx.sending = false
+  items[0].status.lifeCycleStatus = 'live'
+  assert.ok((await run(change)).error)
+  items[0].status.lifeCycleStatus = 'ready'
+  items[0].snippet.title += '!'
+  assert.ok((await run(change)).error)
+  items[0].snippet.title = fields.title
+  let tokens = 0
+  ctx.client.token = async () => {
+    if (++tokens === 2) ctx.accountRevision = 'B'
+    return 'synthetic'
+  }
+  assert.ok((await run(change)).error)
+  assert.equal(tokens, 2)
+  assert.equal(
+    calls.some((c) => c.method !== 'GET'),
+    false,
+  )
+})
+
+test('a lost thumbnail response never triggers a second upload or rewrites the listing', async (t) => {
+  const { run, ctx, calls } = setup(t)
+  const { event } = await run(create)
+  calls.length = 0
+  const send = ctx.client.fetch
+  let attempts = 0
+  ctx.client.fetch = async (url, init) => {
+    if (new URL(url).pathname.endsWith('/thumbnails/set')) {
+      attempts++
+      throw Error('DO_NOT_DISPLAY')
+    }
+    return send(url, init)
+  }
+  const result = await run({
+    action: 'thumbnail',
+    id: event.id,
+    version: event.version,
+    thumbnail,
+    confirm: 'THUMBNAIL',
+    accountRevision: 'A',
+  })
+  assert.match(result.error, /Check YouTube Studio/)
+  assert.doesNotMatch(result.error, /DO_NOT_DISPLAY/)
+  assert.equal(attempts, 1)
+  assert.equal(
+    calls.some((c) => c.method !== 'GET'),
+    false,
+  )
+})
+
 test('a lost response never triggers a retry or exposes secrets', async (t) => {
   const { run, ctx, calls } = setup(t)
   let count = 0

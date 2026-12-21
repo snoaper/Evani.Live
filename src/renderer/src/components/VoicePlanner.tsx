@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  latestReadback,
   plannerDrafts,
   proposedStart,
   PLANNER_LIMIT,
@@ -11,18 +12,37 @@ import {
 import { startPlannerPeer, type PlannerPeer } from '../../../shared/plannerPeer'
 import type { PlannerRequestFn } from '../../../shared/plannerIPC'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../../../shared/liveProducer'
+import type { ThumbnailTools } from '../../../shared/producerThumbnails'
+import { useProducerArtwork } from './ProducerArtwork'
 import './voicePlanner.css'
 
 type Speaker = 'you' | 'producer'
 type Line = { speaker: Speaker; text: string }
-type Draft = { title: string; topics: string; when: string; saved?: boolean }
+type Draft = {
+  title: string
+  topics: string
+  when: string
+  saved?: boolean
+  thumbnail?: string
+}
 type Props = {
   request: PlannerRequestFn
   save: (draft: PlannerDraft, at: number) => Promise<string | void>
   available?: boolean
   day?: string
+  thumbnails?: ThumbnailTools
 }
-type Call = { id: string; peer?: PlannerPeer; heartbeat?: ReturnType<typeof setInterval> }
+type Call = {
+  id: string
+  peer?: PlannerPeer
+  heartbeat?: ReturnType<typeof setInterval>
+}
+
+function producerText(lines: Line[], partial = '') {
+  const text = lines.filter((l) => l.speaker === 'producer').map((l) => l.text)
+  if (partial) text.push(partial)
+  return text.join(' ')
+}
 
 function suggestedDay(day: string | undefined, index: number) {
   const d = day ? new Date(day + 'T19:00') : new Date()
@@ -55,7 +75,7 @@ function Mic() {
   )
 }
 
-export function VoicePlanner({ request, save, available = true, day }: Props) {
+export function VoicePlanner({ request, save, available = true, day, thumbnails }: Props) {
   const [open, setOpen] = useState(false)
   const [ready, setReady] = useState<boolean>()
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected'>('idle')
@@ -66,7 +86,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
   const [lines, setLines] = useState<Line[]>([])
   const [partial, setPartial] = useState({ you: '', producer: '' })
   const [drafting, setDrafting] = useState(false)
-  const summaryStart = useRef(0)
+  const summaryStarts = useRef<number[]>([])
   const summaryTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const completed = useRef<Line[]>([])
   const call = useRef<Call | undefined>(undefined)
@@ -74,16 +94,24 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
   const scroll = useRef<HTMLDivElement>(null)
   const active = status !== 'idle'
   const heard = lines.some((l) => l.speaker === 'you') || !!partial.you
-  const proposed = plannerDrafts(
-    lines
-      .slice(summaryStart.current)
-      .filter((l) => l.speaker === 'producer')
-      .map((l) => l.text)
-      .join(' ') +
-      ' ' +
-      partial.producer,
-  )
+  const assistant = producerText(lines, partial.producer)
+  const proposed = plannerDrafts(assistant.slice(summaryStarts.current.at(-1) ?? 0))
   const busy = useRef(false)
+  const artwork = useProducerArtwork(
+    thumbnails,
+    proposed,
+    status === 'connected',
+    (title, image) => {
+      const match = rows.filter((r) => !r.saved && r.title === title)
+      if (saving || match.length !== 1) throw Error('The draft changed. Make thumbnails again for the saved show.')
+      patch(rows.indexOf(match[0]), { thumbnail: image })
+    },
+    (state) => call.current?.peer?.artwork(state),
+  )
+  const onVoice = useRef(artwork.voice)
+  onVoice.current = artwork.voice
+  const applying = useRef(false)
+  applying.current = artwork.saving
   function release() {
     const current = call.current
     if (!current) return
@@ -98,20 +126,30 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
     setStatus('idle')
     setDrafting(false)
     setMessage(msg)
-    const assistant = completed.current
-      .slice(summaryStart.current)
-      .filter((l) => l.speaker === 'producer')
-      .map((l) => l.text)
-      .join(' ')
-    const plans = plannerDrafts(assistant)
+    const { plans, previous } = latestReadback(producerText(completed.current), summaryStarts.current)
+    if (previous && !msg) setMessage('The new readback was incomplete. Review the last complete plans below.')
     if (plans.length) {
+      const pictures = artwork.selected.current
       setRows((old) => {
-        const kept = old.filter((x) => x.title || x.topics)
-        const fresh = plans.filter((p) => !kept.some((x) => x.title === p.title && x.topics === p.topics.join('\n')))
+        const kept = old
+          .filter((x) => x.title || x.topics)
+          .map((r) => {
+            const image = pictures.get(r.title)
+            return !r.saved && image && plans.some((p) => p.title === r.title && p.topics.join('\n') === r.topics)
+              ? { ...r, thumbnail: image }
+              : r
+          })
+        const fresh = plans.filter(
+          (p) =>
+            !kept.some(
+              (x) => (!x.saved || !pictures.has(p.title)) && x.title === p.title && x.topics === p.topics.join('\n'),
+            ),
+        )
         return [
           ...kept,
           ...fresh.map((p, i) => ({
             title: p.title,
+            thumbnail: pictures.get(p.title),
             topics: p.topics.join('\n'),
             when:
               proposedStart(p.topics) ??
@@ -119,14 +157,15 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
           })),
         ]
       })
-    } else if (completed.current.length && !msg) {
+    } else if (completed.current.length && !msg && !artwork.engaged) {
       setMessage('No full plan came through. Use the conversation below to fill in a draft.')
       addDraft()
     }
     completed.current = []
   }
   function close() {
-    if (busy.current) return
+    if (busy.current || artwork.saving) return
+    artwork.cancel()
     finish()
     setOpen(false)
   }
@@ -167,7 +206,8 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
     if (drafting && proposed.length) setDrafting(false)
   }, [proposed.length])
   async function begin() {
-    if (call.current || busy.current || !available) return
+    if (call.current || busy.current || !available || artwork.saving) return
+    artwork.begin()
     const c: Call = { id: crypto.randomUUID() }
     call.current = c
     setMessage('')
@@ -182,7 +222,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
       }
       if (!result.active) return finish(result.error || 'Could not open voice planning.')
       setLines([])
-      summaryStart.current = 0
+      summaryStarts.current = []
       completed.current = []
       setPartial({ you: '', producer: '' })
       let lastCheck = Date.now()
@@ -208,6 +248,9 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
             throw Error()
           }
           return result.answer
+        },
+        hostLine(text, beganAt) {
+          if (c === call.current && !applying.current) onVoice.current(text, beganAt)
         },
         transcript(speaker, text, final) {
           if (c !== call.current) return
@@ -252,7 +295,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
     setSaving(true)
     setMessage('')
     try {
-      const warning = await save({ title, topics }, at.getTime())
+      const warning = await save({ title, topics, thumbnail: row.thumbnail }, at.getTime())
       patch(index, { saved: true })
       setMessage(warning || 'Draft saved locally. You can schedule it from your calendar.')
     } catch (e) {
@@ -263,7 +306,8 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
     }
   }
   function summarize() {
-    summaryStart.current = completed.current.length
+    // Include a pending caption even before its line is committed.
+    summaryStarts.current.push(assistant.length)
     setDrafting(true)
     call.current?.peer?.summarize()
     clearTimeout(summaryTimer.current)
@@ -283,7 +327,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
       {open &&
         createPortal(
           <dialog
-            className="ev-vp"
+            className={'ev-vp' + (artwork.wide ? ' vp-wide' : '')}
             aria-labelledby="vp-heading"
             ref={modal}
             onCancel={(e) => {
@@ -299,7 +343,13 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                 <h2 id="vp-heading">Plan with Producer</h2>
                 <p>Audio only · GPT-Live 1.2</p>
               </div>
-              <button type="button" className="vp-x" aria-label="Close Producer" disabled={saving} onClick={close}>
+              <button
+                type="button"
+                className="vp-x"
+                aria-label="Close Producer"
+                disabled={saving || artwork.saving}
+                onClick={close}
+              >
                 ×
               </button>
             </div>
@@ -348,7 +398,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                       <button
                         type="button"
                         className="vp-primary"
-                        disabled={!ready || !available || saving}
+                        disabled={!ready || !available || saving || artwork.saving}
                         onClick={begin}
                       >
                         <Mic /> Talk to Producer
@@ -359,6 +409,9 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                     </>
                   )}
                 </div>
+                {!active && thumbnails && (
+                  <p>Ask for three thumbnails by voice. Codex uses your ChatGPT subscription and the show title.</p>
+                )}
                 {!active && ready === false && (
                   <p className="vp-note">
                     To talk off air, connect an OpenAI API key and leave any guest room. You can still add a draft.
@@ -372,6 +425,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                   </p>
                 )}
               </div>
+              {artwork.panel}
               {message && (
                 <p className="vp-message" role="status">
                   {message}
@@ -416,6 +470,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                         </button>
                       )}
                     </div>
+                    {row.thumbnail && <img className="vp-chosen" src={row.thumbnail} alt="Chosen draft thumbnail" />}
                     {!row.saved && (
                       <>
                         <label>
@@ -448,7 +503,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                         <button
                           type="button"
                           className="vp-primary"
-                          disabled={saving || !available}
+                          disabled={saving || !available || artwork.saving}
                           onClick={() => void saveOne(i)}
                         >
                           Save draft
@@ -457,7 +512,7 @@ export function VoicePlanner({ request, save, available = true, day }: Props) {
                     )}
                   </div>
                 ))}
-              <p>Only saved drafts stay when you leave the planner. Nothing goes to YouTube here.</p>
+              <p>Save drafts before leaving. Publishing a thumbnail changes only the chosen YouTube event.</p>
             </div>
           </dialog>,
           document.body,

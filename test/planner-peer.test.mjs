@@ -121,6 +121,7 @@ function connect(t, options = {}) {
       await options.exchange
       return 'answer'
     },
+    hostLine: options.hostLine,
     transcript(...entry) {
       lines.push(entry)
     },
@@ -287,4 +288,32 @@ test('leaving the studio releases local and remote tracks and suppresses further
   assert.equal(x.remote.readyState, 'ended')
   assert.equal(x.speaker.playing, false)
   assert.equal(x.rtc.closed, true)
+})
+
+test('only settled host audio is eligible for thumbnail commands, with original speech time', async (t) => {
+  const heard = []
+  const x = connect(t, { hostLine: (...line) => heard.push(line) })
+  await setImmediate()
+  x.emit('session.started')
+  t.mock.timers.tick(2000)
+  x.delta('output', 'Publish number one.', 50, 520)
+  x.delta('input', 'Publish', 350, 700)
+  x.delta('input', ' number two', 710, 1300)
+  assert.deepEqual(heard, [])
+  t.mock.timers.tick(1300)
+  assert.deepEqual(heard, [['Publish number two', 100350]])
+  x.delta('input', 'Publish three', 2400, 2900)
+  x.emit('session.closed')
+  t.mock.timers.tick(1800)
+  assert.equal(heard.length, 1)
+  assert.deepEqual(x.lines.at(-1), ['you', 'Publish three', true])
+})
+
+test('no thumbnail command is inferred from interrupted speech or local stop', async (t) => {
+  const x = connect(t, { hostLine: () => assert.fail('stopped input must not run') })
+  await setImmediate()
+  x.emit('session.started')
+  x.delta('input', 'publish two', 10, 420)
+  x.peer.close()
+  t.mock.timers.tick(1800)
 })

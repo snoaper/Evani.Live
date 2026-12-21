@@ -30,6 +30,7 @@ const {
   PLANNER_RESERVE,
   PLANNER_SUMMARY,
   plannerDrafts,
+  latestReadback,
 } = createRequire(import.meta.url)(outfile)
 rmSync(dir, { recursive: true, force: true })
 
@@ -166,6 +167,21 @@ test('an interrupted title does not absorb the next show, duplicates collapse an
   assert.equal(plannerDrafts(text + ' plan.').length, 2)
   assert.deepEqual(plannerDrafts('Show title, one more idea. First topic <script>. End of plan.'), [])
   assert.deepEqual(plannerDrafts('We could try something else.'), [])
+})
+
+test('interrupted readbacks preserve complete plans until a new summary replaces the whole set', () => {
+  const first = 'Show title A. First topic Build. End of plan. Show title B. First topic Play. End of plan.'
+  const interrupted = first + ' Show title Incomplete. First topic Stop.'
+  const starts = [first.length, interrupted.length]
+  assert.deepEqual(latestReadback(interrupted, starts), { plans: plannerDrafts(first), previous: true })
+  const revised = ' Show title B. First topic Replay. End of plan.'
+  assert.deepEqual(latestReadback(interrupted + revised, starts), { plans: plannerDrafts(revised), previous: false })
+  assert.deepEqual(latestReadback(interrupted + revised, [...starts, (interrupted + revised).length]), {
+    plans: plannerDrafts(revised),
+    previous: true,
+  })
+  const cut = 'Show title A. First topic Build.'
+  assert.deepEqual(latestReadback(cut + ' End of plan.', [cut.length]).plans, [])
 })
 
 test('review suggestions use local times and keep ambiguous, expired or impossible times blank', () => {

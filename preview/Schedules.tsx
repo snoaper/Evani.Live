@@ -1,6 +1,9 @@
 import { VoicePlanner } from '../src/renderer/src/components/VoicePlanner'
+import type { ThumbnailTools } from '../src/shared/producerThumbnails'
 import { TOPIC_LIMIT, TOPIC_LENGTH } from '../src/shared/liveProducer'
 import { agendaText, moveAgenda, planVoice, storeAgenda } from './planVoice'
+import { scheduleExtras, thumbnailChange, thumbnailTargets } from './calendarThumbnails'
+import { generateThumbnails } from './thumbnailClient'
 import { memo, useEffect, useRef, useState } from 'react'
 import { PRIVACY_NAME, LIVE_PRIVACIES, type LivePrivacy } from '../src/shared/liveStream'
 import { listingProblem } from '../src/shared/liveSeo'
@@ -179,6 +182,31 @@ async function send(input: CalendarRequest): Promise<CalendarResponse> {
   }
 }
 
+function useDraftImage(draft?: CalendarDraft) {
+  const [loaded, setLoaded] = useState<{ version: string; image?: string; error?: string }>()
+  const version = draft?.hasThumbnail && draft.version
+  const id = draft?.id
+  useEffect(() => {
+    if (!id || !version) {
+      setLoaded(undefined)
+      return
+    }
+    let active = true
+    void send({ action: 'draftThumbnail', id, version }).then((result) => {
+      if (active)
+        setLoaded(
+          'thumbnail' in result
+            ? { version, image: result.thumbnail }
+            : { version, error: 'Could not load the thumbnail. Reopen this draft or replace its picture in Producer.' },
+        )
+    })
+    return () => {
+      active = false
+    }
+  }, [id, version])
+  return version && loaded?.version === version ? loaded : undefined
+}
+
 export const Schedules = memo(function Schedules({
   channel,
   revision,
@@ -220,9 +248,39 @@ export const Schedules = memo(function Schedules({
   const original = form?.item
   const scheduled = original && online(original) ? original : undefined
   const start = form ? localStart(form.day, form.time, original?.start) : ''
-  const hasExtras = !!(details.thumbnail || details.tags || details.categoryId)
+  const artwork = useDraftImage(scheduled ? undefined : original)
+  const needsImage = !scheduled && original?.hasThumbnail && !artwork?.image
+  const studioImage = !original?.hasThumbnail && details.thumbnail
+  const hasExtras = !!(studioImage || details.tags || details.categoryId)
+  const extras = !scheduled && form ? scheduleExtras(details, form.extras && hasExtras, artwork?.image) : undefined
   const allowRemote = connected && !snapshot.warning && !syncError && !reading
   const revisionChanged = revision !== undefined && snapshot !== undefined && revision > snapshot.revision
+  const thumbnails: ThumbnailTools = {
+    targets: thumbnailTargets(snapshot, connected && !snapshot.warning && !syncError),
+    generate: generateThumbnails,
+    async apply(target, image) {
+      if (writing.current) throw Error('Wait for the current change to finish.')
+      if (target.kind === 'youtube' && reading) throw Error('Wait for the calendar to finish refreshing.')
+      const request = thumbnailChange(snapshot, allowRemote, target, image)
+      // The modal owns its controls. A global busy state would also end the
+      // private voice call while the host applies this thumbnail.
+      writing.current = true
+      setConfirm(undefined)
+      ++reads.current
+      setReading(false)
+      try {
+        const result = await send(request)
+        if ('error' in result) throw Error(result.error)
+        if ('draft' in result) {
+          const draft = result.draft
+          setSnapshot((s) => s && { ...s, drafts: s.drafts.map((d) => (d.id === draft.id ? draft : d)) })
+          setForm((f) => (f?.item?.id === draft.id && f.item.version === target.version ? { ...f, item: draft } : f))
+        } else if (!('event' in result)) throw Error('Check the stream in Schedules before trying again.')
+      } finally {
+        writing.current = false
+      }
+    },
+  }
   async function refresh() {
     if (writing.current) return
     const seq = ++reads.current
@@ -313,12 +371,17 @@ export const Schedules = memo(function Schedules({
   function check(publish: boolean) {
     if (!form || !start || form.day.length !== 10 || +form.day.slice(0, 4) < 1000)
       return 'Choose a valid date and local time.'
-    const topics = form.agenda?.split(/\r?\n/).map(x => x.trim()).filter(Boolean) || []
-    if (topics.length > TOPIC_LIMIT || topics.some(t => t.length > TOPIC_LENGTH))
+    const topics =
+      form.agenda
+        ?.split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean) || []
+    if (topics.length > TOPIC_LIMIT || topics.some((t) => t.length > TOPIC_LENGTH))
       return 'Use up to ' + TOPIC_LIMIT + ' private topics of up to ' + TOPIC_LENGTH + ' characters each.'
     if (publish && Date.parse(start) <= Date.now()) return 'Choose a start time in the future.'
     if (publish && !scheduled && form.madeForKids === null) return 'Choose who the stream is made for.'
     if (publish && !allowRemote) return 'Refresh the calendar and check the connected channel.'
+    if (publish && needsImage) return artwork?.error || 'Wait for the draft thumbnail to load.'
     return listingProblem({
       title: form.title,
       description: form.description,
@@ -355,9 +418,7 @@ export const Schedules = memo(function Schedules({
             ...ref,
             accountRevision: snapshot.accountRevision,
             confirm: 'SCHEDULE',
-            ...(form.extras
-              ? { extras: { thumbnail: details.thumbnail, categoryId: details.categoryId, tags: details.tags } }
-              : {}),
+            extras,
           }
         : action === 'remove' && ref
           ? { action: 'remove', ...ref }
@@ -379,9 +440,16 @@ export const Schedules = memo(function Schedules({
     if (original && !scheduled) {
       try {
         if (form.agenda !== undefined && !('removed' in result)) {
-          storeAgenda(original.id, form.agenda.split(/\r?\n/).map(x => x.trim()).filter(Boolean))
+          storeAgenda(
+            original.id,
+            form.agenda
+              .split(/\r?\n/)
+              .map((x) => x.trim())
+              .filter(Boolean),
+          )
         }
-        if ('removed' in result || 'event' in result) moveAgenda(original.id, 'event' in result ? result.event.id : undefined)
+        if ('removed' in result || 'event' in result)
+          moveAgenda(original.id, 'event' in result ? result.event.id : undefined)
       } catch {
         agendaNote = ' Could not update your private agenda. Check Agenda in the studio.'
       }
@@ -439,6 +507,7 @@ export const Schedules = memo(function Schedules({
           <b>{item.title}</b>
           <small>
             {PRIVACY_NAME[item.privacy]}
+            {item.hasThumbnail && ' · Thumbnail'}
             {!compact && ' · Edit details'}
           </small>
         </button>
@@ -488,20 +557,29 @@ export const Schedules = memo(function Schedules({
         </button>
         <VoicePlanner
           request={planVoice}
+          thumbnails={thumbnails}
           day={day}
           available={!busy && !!snapshot}
-          save={async ({ title, topics }, at) => {
+          save={async ({ title, topics, thumbnail }, at) => {
             if (writing.current) throw Error('Wait for the current change to finish.')
             writing.current = true
             ++reads.current
             setReading(false)
             const saved = await send({
               action: 'save',
-              fields: { title, description: '', start: new Date(at).toISOString(), privacy: 'private', madeForKids: null },
+              thumbnail,
+              fields: {
+                title,
+                description: '',
+                start: new Date(at).toISOString(),
+                privacy: 'private',
+                madeForKids: null,
+              },
             })
             writing.current = false
-            if (!('draft' in saved)) throw Error('error' in saved ? saved.error : 'Check the calendar before trying again.')
-            setSnapshot(s => s && { ...s, drafts: [...s.drafts, saved.draft] })
+            if (!('draft' in saved))
+              throw Error('error' in saved ? saved.error : 'Check the calendar before trying again.')
+            setSnapshot((s) => s && { ...s, drafts: [...s.drafts, saved.draft] })
             if (!form) {
               select(onDay(saved.draft))
               setHighlight(saved.draft.id)
@@ -650,7 +728,14 @@ export const Schedules = memo(function Schedules({
                             ? 'Made for kids'
                             : 'Not made for kids'}
                       </p>
-                      {form.extras && <p>Include selected studio details</p>}
+                      {extras?.thumbnail && (
+                        <img
+                          alt="Thumbnail to publish on YouTube"
+                          src={extras.thumbnail}
+                          style={{ width: '100%', borderRadius: 6 }}
+                        />
+                      )}
+                      {form.extras && hasExtras && <p>Include selected studio details</p>}
                       <small>
                         {scheduled ? 'This keeps the existing YouTube link.' : 'Scheduling creates a watch page.'} You
                         still start the broadcast in Review.
@@ -663,7 +748,7 @@ export const Schedules = memo(function Schedules({
                     </button>
                     <button
                       className={confirm === 'remove' ? 'sc-danger' : 'sc-primary'}
-                      disabled={busy || (confirm === 'publish' && !allowRemote)}
+                      disabled={busy || (confirm === 'publish' && (!allowRemote || needsImage))}
                       onClick={() => void save(confirm)}
                     >
                       {busy
@@ -771,6 +856,13 @@ export const Schedules = memo(function Schedules({
                         <option value="kids">Made for kids</option>
                       </select>
                     </label>
+                    {needsImage && <small role="status">{artwork?.error || 'Loading draft thumbnail…'}</small>}
+                    {artwork?.image && (
+                      <div className="sc-check">
+                        <img alt="Draft thumbnail" src={artwork.image} />
+                        <small>Producer thumbnail included when you schedule on YouTube.</small>
+                      </div>
+                    )}
                     {!scheduled && hasExtras && (
                       <label className="sc-check">
                         <input
@@ -778,10 +870,10 @@ export const Schedules = memo(function Schedules({
                           checked={form.extras}
                           onChange={(e) => patch({ extras: e.target.checked })}
                         />
-                        {details.thumbnail && <img alt="Studio thumbnail" src={details.thumbnail} />}
+                        {studioImage && <img alt="Studio thumbnail" src={studioImage} />}
                         <span>
                           Include studio{' '}
-                          {[details.thumbnail && 'thumbnail', details.tags && 'tags', details.categoryId && 'category']
+                          {[studioImage && 'thumbnail', details.tags && 'tags', details.categoryId && 'category']
                             .filter(Boolean)
                             .join(', ')}{' '}
                           on YouTube
@@ -797,7 +889,7 @@ export const Schedules = memo(function Schedules({
                   )}
                   <button
                     className="sc-primary"
-                    disabled={buttonsDisabled || !allowRemote}
+                    disabled={buttonsDisabled || !allowRemote || needsImage}
                     onClick={() => void save('publish')}
                   >
                     {scheduled ? 'Update on YouTube' : 'Schedule on YouTube'}
@@ -814,7 +906,7 @@ export const Schedules = memo(function Schedules({
                       )}
                     </div>
                   )}
-                  {form.extras && <small>Local drafts save the text and schedule only.</small>}
+                  {form.extras && hasExtras && <small>Studio extras apply when you schedule on YouTube.</small>}
                 </>
               )}
             </div>

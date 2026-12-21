@@ -441,6 +441,15 @@ Plan a show
    show you want to keep. This saves to your calendar locally. Schedule on
    YouTube separately after checking the time, audience and visibility.
 
+Choose from three thumbnails
+Sign into the current Codex CLI with ChatGPT on this PC. During the off-air
+conversation, say "Make three thumbnails" for a draft or "Make thumbnails for
+my next stream" for the next linked YouTube event. Codex uses the title and
+your subscription. There is no Images API fallback. Voice remains metered.
+Say "Number two" for a draft. Review and save the draft after the call.
+For a linked event check its name, channel and start time on screen, then
+say "Publish number two" to replace only its thumbnail without going live.
+
 Private agenda and producer
 Choose Dynamic screen on a display wider than 16:9. During a stream, click
 Agenda in the right-hand panel to edit your topics, jump to a topic or mark

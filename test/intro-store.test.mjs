@@ -25,6 +25,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 // YouTube event, capture, or access to the user's real studio storage.
 const mocks = new Map([
   ['node:http', 'export let route; export const createServer = fn => ({listen(){route=fn}})'],
+  ['../src/main/codexThumbnails', 'export const generateThumbnails = async title => [title, "second", "third"]'],
   ['node:os', 'export const homedir = () => __dirname'],
   [
     './youtube',
@@ -391,3 +392,14 @@ test(
     assert.deepEqual(readFileSync(outside), Buffer.alloc(mp4.length, 42))
   },
 )
+
+test('only the current off-air studio may request a Codex thumbnail set', async (t) => {
+  const h = await fixture(t)
+  const path = '/producer/thumbnails'
+  assert.equal((await h.post(path, { title: 'Test' }, { 'x-evani-window': randomUUID() })).status, 423)
+  assert.deepEqual((await h.post(path, { title: 'Blind mic test' })).json(), {
+    images: ['Blind mic test', 'second', 'third'],
+  })
+  h.setLive(true)
+  assert.equal((await h.post(path, { title: 'Test' })).status, 409)
+})

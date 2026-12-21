@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { LIVE_PRIVACIES } from '../src/shared/liveStream'
+import { LIVE_PRIVACIES, THUMBNAIL_MAX_BYTES } from '../src/shared/liveStream'
 import type { CalendarDraft, CalendarFields } from './calendarTypes'
 
 export class CalendarStoreError extends Error {}
@@ -79,9 +79,7 @@ export function createCalendarStore(
 ) {
   const path = join(root, 'drafts.json')
 
-  // All windows use the same local bridge. Read fresh for each operation and
-  // keep the compare-and-save synchronous so an older window cannot win.
-  function read() {
+  function readFile(filePath: string, limit: number) {
     try {
       mkdirSync(root, { recursive: true, mode: 0o700 })
       const directory = lstatSync(root)
@@ -90,24 +88,57 @@ export function createCalendarStore(
         (process.getuid && (directory.uid !== process.getuid() || directory.mode & 0o077))
       )
         throw Error()
-      if (!lstatSync(path, { throwIfNoEntry: false })) return null
-      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      if (!lstatSync(filePath, { throwIfNoEntry: false })) return null
+      const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const file = fstatSync(fd)
         if (
           !file.isFile() ||
           file.nlink !== 1 ||
-          file.size > maxBytes ||
+          file.size > limit ||
           (process.getuid && file.uid !== process.getuid())
         )
           throw Error()
-        // A lossy UTF-8 conversion would silently change a title on the next save.
-        return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd))
+        return readFileSync(fd)
       } finally {
         closeSync(fd)
       }
     } catch {
       throw new CalendarStoreError('Cannot read local drafts. Check the calendar folder on this Mac.')
+    }
+  }
+
+  // All windows use the same local bridge. Read fresh for each operation and
+  // keep the compare-and-save synchronous so an older window cannot win.
+  function read() {
+    const data = readFile(path, maxBytes)
+    if (!data) return null
+    try {
+      // A lossy UTF-8 conversion would silently change a title on the next save.
+      return new TextDecoder('utf-8', { fatal: true }).decode(data)
+    } catch {
+      throw new CalendarStoreError(damaged)
+    }
+  }
+
+  // Only validated drafts supply filenames. The calendar and the CLI stay
+  // small even with many pictures. Only the selected draft reads its JPEG.
+  const imagePath = (draft: CalendarDraft) => join(root, draft.id + '-' + draft.version + '.jpg')
+  const image = (draft: CalendarDraft) => readFile(imagePath(draft), THUMBNAIL_MAX_BYTES)
+  function forgetImage(draft: CalendarDraft) {
+    try {
+      unlinkSync(imagePath(draft))
+    } catch {
+      // The version is no longer reachable. Most drafts have no picture.
+    }
+  }
+
+  function flush(fd: number, data: Buffer | string) {
+    try {
+      writeFileSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
     }
   }
 
@@ -120,12 +151,7 @@ export function createCalendarStore(
     try {
       const fd = openSync(temp, 'wx', 0o600)
       staged = true
-      try {
-        writeFileSync(fd, data)
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
+      flush(fd, data)
       if (read() !== before) throw new CalendarStoreError(stale)
       renameSync(temp, path)
     } catch (error) {
@@ -140,7 +166,9 @@ export function createCalendarStore(
   }
 
   function list() {
-    return parse(read())
+    return parse(read()).map((d) =>
+      lstatSync(imagePath(d), { throwIfNoEntry: false }) ? { ...d, hasThumbnail: true as const } : d,
+    )
   }
 
   function get(id: string, version: string) {
@@ -148,8 +176,13 @@ export function createCalendarStore(
     return drafts[indexOf(drafts, id, version)]
   }
 
-  function save(fields: CalendarFields, id?: string, version?: string) {
+  function save(fields: CalendarFields, id?: string, version?: string, thumbnail?: Buffer) {
     if (!validFields(fields)) throw new CalendarStoreError('Check the stream draft fields and try again.')
+    if (
+      thumbnail !== undefined &&
+      (!Buffer.isBuffer(thumbnail) || !thumbnail.length || thumbnail.length > THUMBNAIL_MAX_BYTES)
+    )
+      throw new CalendarStoreError('Choose a JPEG thumbnail up to 2 MB.')
     const raw = read()
     const drafts = parse(raw)
     const create = id === undefined && version === undefined
@@ -168,16 +201,60 @@ export function createCalendarStore(
       privacy,
       madeForKids,
     }
+    // Stage under a fresh version before committing the text. A stale write
+    // or disk error must leave the previous version and picture untouched.
+    const previous = drafts[index]
+    const picture = thumbnail ?? (previous && image(previous))
     drafts[index] = draft
-    commit(raw, drafts)
-    return draft
+    let staged = false
+    try {
+      if (picture) {
+        const fd = openSync(imagePath(draft), 'wx', 0o600)
+        staged = true
+        flush(fd, picture)
+      }
+      commit(raw, drafts)
+    } catch (error) {
+      if (staged) forgetImage(draft)
+      if (error instanceof CalendarStoreError) throw error
+      throw new CalendarStoreError('Could not save your thumbnail. Check disk space and try again.')
+    }
+    if (previous) forgetImage(previous)
+    return picture ? { ...draft, hasThumbnail: true as const } : draft
   }
 
   function remove(id: string, version: string) {
     const raw = read()
     const drafts = parse(raw)
-    drafts.splice(indexOf(drafts, id, version), 1)
+    const [removed] = drafts.splice(indexOf(drafts, id, version), 1)
     commit(raw, drafts)
+    forgetImage(removed)
   }
-  return { list, get, save, remove }
+
+  // Keep the approved JPEG separate from schedulable drafts after YouTube
+  // creates an event but does not confirm the picture. Never overwrite a copy.
+  function recoverThumbnail(eventId: string, data: Buffer) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) throw new CalendarStoreError(stale)
+    read() // Validate the private calendar directory before opening a file.
+    const name = 'thumbnail-' + eventId + '-' + randomUUID().slice(0, 8) + '.jpg'
+    const file = join(root, name)
+    const fd = openSync(file, 'wx', 0o600)
+    try {
+      flush(fd, data)
+      return name
+    } catch (error) {
+      try {
+        unlinkSync(file)
+      } catch {}
+      throw error
+    }
+  }
+  return {
+    list,
+    get,
+    save,
+    remove,
+    recoverThumbnail,
+    thumbnail: (id: string, version: string) => image(get(id, version)),
+  }
 }

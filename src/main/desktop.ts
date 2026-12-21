@@ -1,12 +1,15 @@
 import { createPlannerBridge } from './plannerBridge'
+import { generateThumbnails } from './codexThumbnails'
+import { createThumbnailPicker } from './windowsPlanThumbnails'
+import { thumbCrop, PLAN_THUMB_W, PLAN_THUMB_H } from '../shared/liveShow'
 import type { PlannerRequest } from '../shared/plannerIPC'
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
+import { registerLive, applyProducerThumbnail, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -150,6 +153,23 @@ async function start() {
   const grants = { camera: 0, microphone: 0 }
   const planningAllowed = () => !headless && voicePlanningAvailable() && !room.state()?.room
   const planning = createPlannerBridge(planningAllowed)
+  const thumbnails = createThumbnailPicker(
+    planningAllowed,
+    async (title) => {
+      const images = await generateThumbnails(title)
+      return images.map((url) => {
+        const image = nativeImage.createFromDataURL(url)
+        const { width, height } = image.getSize()
+        const crop = image.isEmpty() ? null : thumbCrop(width, height)
+        if (!crop) throw Error('Could not read the thumbnail from Codex.')
+        const fitted = image.crop(crop).resize({ width: PLAN_THUMB_W, height: PLAN_THUMB_H, quality: 'best' })
+        return 'data:image/jpeg;base64,' + fitted.toJPEG(90).toString('base64')
+      })
+    },
+    (target, data) => applyProducerThumbnail(project, target, data, planningAllowed),
+  )
+  handle('studio:makeThumbnails', thumbnails.generate)
+  handle('studio:chooseThumbnail', thumbnails.choose)
   let planningMicUntil = 0
   handle('studio:planVoice', async (request: PlannerRequest) => {
     const result = await planning.receive(request, 'studio')

@@ -10,6 +10,7 @@ export interface CalendarFields {
 export interface CalendarDraft extends CalendarFields {
   id: string
   version: string
+  hasThumbnail?: true
 }
 export interface CalendarEvent extends CalendarDraft {
   watchUrl: string
@@ -41,7 +42,16 @@ export interface CalendarSnapshot {
 }
 export type CalendarRequest =
   | { action: 'list' }
-  | { action: 'save'; fields: CalendarFields; id?: string; version?: string }
+  | { action: 'save'; fields: CalendarFields; id?: string; version?: string; thumbnail?: string }
+  | { action: 'draftThumbnail'; id: string; version: string }
+  | {
+      action: 'thumbnail'
+      id: string
+      version: string
+      accountRevision: string
+      confirm: 'THUMBNAIL'
+      thumbnail: string
+    }
   | { action: 'remove'; id: string; version: string }
   | {
       action: 'create' | 'update'
@@ -55,6 +65,7 @@ export type CalendarRequest =
 export type CalendarResponse =
   | { snapshot: CalendarSnapshot }
   | { draft: CalendarDraft }
+  | { thumbnail: string }
   | { removed: true }
   | { event: CalendarEvent; warning?: string }
   | { error: string }

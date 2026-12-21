@@ -9,9 +9,12 @@ export interface PlannerCallbacks {
   // Replace the pending line for this speaker on each update. A final
   // update commits the entire line, including on an explicit stop.
   transcript(speaker: Speaker, text: string, final: boolean): void
+  // Sent only for a complete host line, never for a flush on disconnect.
+  hostLine?(text: string, beganAt: number): void
   status(state: Status, message?: string): void
 }
 export interface PlannerPeer {
+  artwork(state: 'ready' | 'local' | 'done' | 'failed'): void
   summarize(): void
   close(): void
 }
@@ -30,8 +33,17 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
   let expires = Infinity,
     request = 0,
     lastSummary = -Infinity
-  type Line = { text: string; end: number; timer?: ReturnType<typeof setTimeout> }
-  const lines: Record<Speaker, Line> = { you: { text: '', end: 0 }, producer: { text: '', end: 0 } }
+  type Line = {
+    text: string
+    beganAt?: number
+    end: number
+    timer?: ReturnType<typeof setTimeout>
+  }
+  const lines: Record<Speaker, Line> = {
+    you: { text: '', end: 0 },
+    producer: { text: '', end: 0 },
+  }
+  let startedAt = 0
   let drain: ReturnType<typeof setTimeout> | undefined
   let limit: ReturnType<typeof setTimeout> | undefined
   const startup = setTimeout(
@@ -45,6 +57,16 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
     const text = line.text.trim()
     line.text = ''
     if (text) callbacks.transcript(speaker, text, true)
+    if (
+      text &&
+      speaker === 'you' &&
+      !stopped &&
+      Date.now() < expires &&
+      channel?.readyState === 'open' &&
+      line.beganAt !== undefined
+    ) {
+      callbacks.hostLine?.(text, line.beganAt)
+    }
   }
   // The two speakers can overlap. GPT-Live sends text fragments, not turns.
   // Never send the text to a second model or persist the recording.
@@ -62,6 +84,7 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
     )
       return
     if (from - line.end > 1050 || line.text.length > 1500) commit(speaker)
+    if (!line.text) line.beganAt = Math.min(startedAt + from, Date.now())
     line.text += text
     line.end = to
     clearTimeout(line.timer)
@@ -127,6 +150,7 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
       case 'session.started':
         if (started) return
         started = true
+        startedAt = Date.now()
         clearTimeout(startup)
         callbacks.status('connected')
         break
@@ -150,7 +174,11 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
       return finish('error', 'Microphone access is unavailable in this window.')
     try {
       mic = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
         video: false,
       })
     } catch {
@@ -204,6 +232,28 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
   return {
     close() {
       finish()
+    },
+    artwork(state) {
+      if (!started || !timeRemaining() || channel?.readyState !== 'open') return
+      const content = {
+        ready:
+          'Three thumbnail options for a scheduled YouTube stream are on screen. Briefly ask Chris to say publish followed by the number he wants. Never give an example number.',
+        local: 'Three draft thumbnails are on screen. Ask which number Chris wants to keep locally.',
+        done: 'Evani has applied the choice. Briefly direct Chris to the result on screen.',
+        failed: 'Evani could not complete the thumbnail request. Point Chris to the message on screen.',
+      }[state]
+      try {
+        channel.send(
+          JSON.stringify({
+            type: 'session.instructions.append',
+            event_id: 'art_' + ++request,
+            delegation_id: null,
+            content,
+          }),
+        )
+      } catch {
+        lost()
+      }
     },
     summarize() {
       if (!started || !timeRemaining() || Date.now() - lastSummary < 3000 || channel?.readyState !== 'open') return

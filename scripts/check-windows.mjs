@@ -7,7 +7,7 @@ process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Run these checks on Windows x64.')
 const options = { stdio: 'inherit', windowsHide: true }
 const suites = readdirSync('test')
-  .filter(name => /^(windows-|planner-|producer-).*\.test\.mjs$/.test(name))
+  .filter(name => /^(windows-|planner-|producer-|codex-thumbnails|thumbnail-voice).*\.test\.mjs$/.test(name))
   .map(name => 'test/' + name)
 if (suites.length < 10) throw Error('Missing Windows studio test files.')
 execFileSync(process.execPath, ['--test', '--test-concurrency=2', ...suites], options)

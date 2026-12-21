@@ -1,3 +1,4 @@
+import { generateThumbnails } from '../src/main/codexThumbnails'
 import { createPlannerBridge } from '../src/main/plannerBridge'
 import { createProducerBridge, producerKey } from './producerBridge'
 import { screenRequest } from './screens'
@@ -77,6 +78,15 @@ createServer(async (req, res) => {
       if (!owner.owns(req)) return res.writeHead(423).end()
       const ownerId = String(req.headers['x-evani-window'])
       const body = Buffer.concat(chunks)
+      if (op === 'thumbnails') {
+        if (isBroadcasting()) return res.writeHead(409).end()
+        const { title } = JSON.parse(body.toString())
+        const result = await generateThumbnails(title)
+          .then((images) => ({ images }))
+          .catch((e) => ({ error: e instanceof Error ? e.message : 'Thumbnail generation failed.' }))
+        if (res.destroyed || !owner.owns(req)) return res.writeHead(423).end()
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+      }
       const result = op === 'plan'
         ? await planner.receive(JSON.parse(body.toString()), ownerId)
         : await producer.receive(op, body, ownerId, Number(req.headers['x-producer-sequence']))

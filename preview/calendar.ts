@@ -1,6 +1,7 @@
 import { createShortSchedule, ShortProblem } from './shortSchedule'
 import { createHash } from 'node:crypto'
 import * as yt from '../src/main/youtubeLiveCore'
+import { thumbnailBytes } from '../src/main/producerThumbnails'
 import { listingProblem } from '../src/shared/liveSeo'
 import { cleanTags, isCategory } from '../src/shared/liveShow'
 import { CalendarStoreError, createCalendarStore } from './calendarStore'
@@ -26,6 +27,14 @@ const uncertain = 'Could not confirm the change. Refresh Schedules and check You
 const key = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v)
 const privacy = (v: unknown): v is CalendarFields['privacy'] => v === 'private' || v === 'unlisted' || v === 'public'
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+
+function thumbnail(value: unknown) {
+  try {
+    return thumbnailBytes(value)
+  } catch {
+    throw new Problem('Choose a valid JPEG thumbnail up to 2 MB.')
+  }
+}
 
 function fields(f: CalendarFields, publish: boolean) {
   if (
@@ -144,15 +153,47 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     if (!b || !event || b.id !== id || event.version !== version) throw new Problem(changed)
     return { b, event }
   }
-  async function apply(input: Exclude<CalendarRequest, { action: 'list' }>, ctx: Context): Promise<CalendarResponse> {
+  async function apply(
+    input: Exclude<CalendarRequest, { action: 'list' | 'draftThumbnail' }>,
+    ctx: Context,
+  ): Promise<CalendarResponse> {
     const { id, version } = input
     const hasId = id !== undefined || version !== undefined
     if (hasId && (!key(id) || !key(version))) throw new Problem(changed)
-    if (input.action === 'save') return { draft: store.save(fields(input.fields, false), id, version) }
+    if (input.action === 'save') {
+      const picture = input.thumbnail === undefined ? undefined : thumbnail(input.thumbnail)
+      return { draft: store.save(fields(input.fields, false), id, version, picture) }
+    }
     if (input.action === 'remove') {
       if (!hasId) throw new Problem(changed)
       store.remove(input.id, input.version)
       return { removed: true }
+    }
+    if (input.action === 'thumbnail') {
+      if (input.confirm !== 'THUMBNAIL') throw new Problem('Confirm the new thumbnail first.')
+      if (!ctx.client || !ctx.channelId || input.accountRevision !== ctx.accountRevision) throw new Problem(stale)
+      const data = thumbnail(input.thumbnail)
+      const { event } = await read(ctx, id, version)
+      if (event.instant || ctx.sending || context().sending)
+        throw new Problem('Choose an upcoming stream while the studio is off air.')
+      // Upload only the reviewed picture to this exact upcoming event. No
+      // metadata update, encoder change, broadcast creation or retry.
+      const client = ctx.client
+      await yt.setThumbnail(
+        {
+          ...client,
+          fetch: (url, init) => {
+            // Token refresh can yield while the host changes channels.
+            current(ctx)
+            if (context().sending) throw new Problem(changed)
+            return (client.fetch ?? fetch)(url, init)
+          },
+        },
+        event.id,
+        data,
+      )
+      current(ctx)
+      return { event }
     }
     if ((input.action !== 'create' && input.action !== 'update') || input.confirm !== 'SCHEDULE')
       throw new Problem('Confirm scheduling on YouTube.')
@@ -161,20 +202,20 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     const f = fields(input.fields, true)
     const plan = { ...f, startAt: new Date(f.start) }
     const { extras } = input
+    let picture: Buffer | undefined
+    let attached = false
     if (extras !== undefined) {
       if (
         !extras ||
         input.action !== 'create' ||
         typeof extras.tags !== 'string' ||
         typeof extras.thumbnail !== 'string' ||
-        (extras.categoryId !== '' && !isCategory(extras.categoryId)) ||
-        (extras.thumbnail &&
-          (extras.thumbnail.length > 2796228 ||
-            !/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(extras.thumbnail)))
+        (extras.categoryId !== '' && !isCategory(extras.categoryId))
       )
         throw new Problem('Check the studio thumbnail, category and tags.')
       const problem = listingProblem({ ...f, tags: extras.tags })
       if (problem) throw new Problem(problem)
+      if (extras.thumbnail) picture = thumbnail(extras.thumbnail)
     }
     let b: yt.YtBroadcast
     if (input.action === 'update') {
@@ -185,7 +226,15 @@ export function createCalendar(context: () => Context, store = createCalendarSto
       b = await yt.updateCalendarBroadcast(c, existing, plan)
     } else {
       if (f.madeForKids === null) throw new Problem('Choose the audience first.')
-      if (hasId) store.get(id!, version!)
+      // The CLI names the saved draft and version, never reads its bytes.
+      // Validate the same picture before either interface creates an event.
+      if (hasId && store.get(id!, version!).hasThumbnail) {
+        const saved = store.thumbnail(id!, version!)
+        if (!saved || (picture && !picture.equals(saved)))
+          throw new Problem('The draft thumbnail changed. Review it in Schedules before continuing.')
+        picture = thumbnail('data:image/jpeg;base64,' + saved.toString('base64'))
+        attached = true
+      }
       // Check the channel before inserting. A timed-out POST may have succeeded,
       // and the same plan may also have been submitted from the other interface.
       const duplicate = hash([ctx.channelId, f.start, f.title])
@@ -217,13 +266,6 @@ export function createCalendar(context: () => Context, store = createCalendarSto
       warnings.push('YouTube returned different settings. Check the time, audience and visibility in YouTube Studio.')
     if (input.action === 'create' && event.autoStop === true)
       warnings.push('Turn off Auto-stop in YouTube Studio to keep this event open if the encoder disconnects.')
-    if (input.action === 'create' && hasId) {
-      try {
-        store.remove(id!, version!)
-      } catch {
-        warnings.push('Scheduled on YouTube. Remove the remaining local draft manually.')
-      }
-    }
     if (extras) {
       const tags = cleanTags(extras.tags)
       if (tags.length || extras.categoryId) {
@@ -236,10 +278,34 @@ export function createCalendar(context: () => Context, store = createCalendarSto
           })
           .catch(() => warnings.push('Check the tags and category in YouTube Studio.'))
       }
-      if (extras.thumbnail) {
-        await yt
-          .setThumbnail(c, b.id, Buffer.from(extras.thumbnail.split(',')[1], 'base64'))
-          .catch(() => warnings.push('Add the thumbnail in YouTube Studio.'))
+    }
+    let keepDraft = false
+    if (picture) {
+      try {
+        current(ctx)
+        await yt.setThumbnail(c, event.id, picture)
+      } catch {
+        warnings.push(
+          'The YouTube event already exists. Check its thumbnail in YouTube Studio before uploading it again.',
+        )
+        try {
+          const name = store.recoverThumbnail(event.id, picture)
+          warnings.push('Find the saved copy in ~/Library/Application Support/Evani Live/Calendar/' + name)
+        } catch {
+          keepDraft = attached
+          warnings.push(
+            attached
+              ? 'The original draft still holds the picture. Do not schedule it again.'
+              : 'Could not save a recovery copy. Keep the studio thumbnail.',
+          )
+        }
+      }
+    }
+    if (input.action === 'create' && hasId && !keepDraft) {
+      try {
+        store.remove(id!, version!)
+      } catch {
+        warnings.push('Scheduled on YouTube. Remove the remaining local draft manually.')
       }
     }
     current(ctx)
@@ -251,6 +317,13 @@ export function createCalendar(context: () => Context, store = createCalendarSto
     try {
       if (!input || typeof input !== 'object') throw new Problem('Invalid calendar request.')
       if (input.action === 'list') return await list(ctx)
+      if (input.action === 'draftThumbnail') {
+        const data = store.thumbnail(input.id, input.version)
+        if (!data) throw new Problem(changed)
+        const url = 'data:image/jpeg;base64,' + data.toString('base64')
+        thumbnail(url)
+        return { thumbnail: url }
+      }
       if (writing) throw new Problem('Another calendar change is saving. Refresh in a moment.')
       writing = true
       try {
@@ -262,6 +335,8 @@ export function createCalendar(context: () => Context, store = createCalendarSto
       }
     } catch (error) {
       if (error instanceof Problem || error instanceof CalendarStoreError) return { error: error.message }
+      if (input?.action === 'thumbnail')
+        return { error: 'Could not confirm the thumbnail change. Check YouTube Studio before trying again.' }
       if (error instanceof yt.YtError) {
         if (error.status === 412) return { error: changed }
         if (error.status === 403 || error.status === 401)
@@ -279,6 +354,7 @@ export function createCalendar(context: () => Context, store = createCalendarSto
   // File access and upload confirmation are restricted to the per-user socket.
   async function bridge(value: unknown) {
     const input = value as { action: string; accountRevision: string }
+    if (input?.action === 'draftThumbnail') return { error: 'Preview draft artwork in Schedules.' }
     if (!['planShort', 'scheduleShort', 'removeShort'].includes(input?.action)) return run(value)
     const ctx = { ...context() }
     if (!ctx.client || !ctx.channelId || input.accountRevision !== ctx.accountRevision) return { error: stale }
