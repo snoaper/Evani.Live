@@ -19,6 +19,7 @@ import type { LiveView } from '../../../shared/liveStream'
 import { PLAN_PRIVACIES, PLAN_WEEKS, PRIVACY_WORD, SCHEDULE_LEAD_MS, canReschedule, fieldWords, newShowId, planPrivacy, planThumbWords, planWeeks, sameDay, scheduleReview, startOfWeek, type PlanPrivacy, type PlanYtView, type PlannedStream } from '../../../shared/liveShow'
 import { api } from '../util'
 import { VoicePlanner } from './VoicePlanner'
+import { LineupEditor } from './LineupEditor'
 import type { Act, Busy } from './LiveStudio'
 
 const DAY = 86_400_000
@@ -90,6 +91,10 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
   const [from, setFrom] = useState(() => startOfWeek(now))
   const weeks = useMemo(() => planWeeks(plans, from, now, PLAN_WEEKS), [plans, from, now])
   const [draft, setDraft] = useState<PlannedStream | null>(null)
+  const [lineup, setLineup] = useState<{ planId?: string; title: string }>()
+  const offAir = (view.phase === 'idle' || view.phase === 'error') && !view.lockedBy && !view.confirm && view.camera?.test.state !== 'recording'
+  useEffect(() => { if (!offAir) setLineup(undefined) }, [offAir])
+  useEffect(() => setLineup(undefined), [pid])
   const [tagsText, setTagsText] = useState('')
   const [note, setNote] = useState('')
   const [ask, setAsk] = useState<Ask | null>(null)
@@ -231,9 +236,19 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
 
   return (
     <div className={`lpl${draft ? ' editing' : ''}`} data-test="lpl-planner">
+      {lineup && offAir && <LineupEditor key={pid} pid={pid} {...lineup} close={() => setLineup(undefined)} />}
       <section className="lsu-card lpl-cal" aria-label="Planned streams" data-test="lpl-calendar">
-        <div className="lpl-cal-head">
+        <div className="lpl-cal-head lineup-header">
           <h3>Planner</h3>
+          <button type="button" className="lineup-open" data-test="lpl-lineup" aria-haspopup="dialog"
+            disabled={!offAir || dirty || drafting || busy.planSave}
+            title={!offAir ? 'Prepare your lineup off air' : dirty ? 'Save your plan first' : saved ? 'Lineup for ' + saved.title : 'Lineup for an unscheduled stream'}
+            onClick={() => setLineup(saved ? { planId: saved.id, title: saved.title || 'Untitled stream' } : { title: 'Unscheduled stream' })}>
+            <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M2 3h1m3 0h8M2 8h1m3 0h8M2 13h1m3 0h8" />
+            </svg>
+            Lineup
+          </button>
           <VoicePlanner
             key={pid}
             request={api.planVoice}
@@ -400,7 +415,10 @@ export default function LivePlanner({ view, pid, act, busy, now = Date.now() }: 
           <label className="lsu-row top">
             <span className="lsu-label">Playlist</span>
 
-              <textarea rows={2} value={draft.playlist} onChange={(e) => set({ playlist: e.target.value })} placeholder="Music, games or segments in order" data-test="lpl-playlist" />
+            <span>
+              <textarea rows={2} value={draft.playlist} onChange={(e) => set({ playlist: e.target.value })} placeholder="One topic per line" data-test="lpl-playlist" />
+              <span className="small muted">This starts your lineup. Once you save it in Lineup, edit the segments there.</span>
+            </span>
 
           </label>
           <label className="lsu-row top">

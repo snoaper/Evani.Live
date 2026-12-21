@@ -164,6 +164,14 @@ async function bundle() {
     ['studio.js', 'planVoice'],
     ['studio.js', 'Draft my shows'],
     ['studio.js', 'Camera background'],
+    ['desktop.cjs', 'studio:openAIKey'],
+    ['desktop.cjs', 'studio:speakingProfile'],
+    ['desktop.cjs', 'studio:lineup'],
+    ['desktop.cjs', 'studio:segmentWindow'],
+    ['studio.js', 'Save lineup'],
+    ['desktop.cjs', 'Set up segments'],
+    ['studio.js', 'Speak like me'],
+    ['desktop.cjs', 'Follow my voice'],
     ['desktop.cjs', 'camera-preload.cjs'],
     ['camera/camera.js', 'selfie_segmenter.tflite'],
   ]) {
@@ -430,6 +438,18 @@ Install
 5. Reopen Codex and use a new chat for Evani Live. The verification checks
    the plugin connection. It does not open devices or start a broadcast.
 
+Set up Producer
+While off air, open Computer settings and find OpenAI API key. Choose
+Add key, paste a project key with GPT-Live-1.2 access and click Save key.
+Windows stores an encrypted copy under your account. Use Change key or
+Remove to manage it. The saved value stays hidden.
+
+Voice planning and live cues use this key. Agenda and timed reading work
+without one. You can also set EVANI_OPENAI_API_KEY or OPENAI_API_KEY in
+the environment inherited by Codex and Evani Live. Restart Codex after
+changing the environment. Removing a saved key leaves external settings
+intact. This ZIP contains no key. Keep keys out of chat and templates.
+
 Plan a show
 1. While off air, open Planner and click Producer. Choose Talk to Producer
    to share microphone audio with GPT-Live-1.2. The producer speaks back.
@@ -450,6 +470,22 @@ Say "Number two" for a draft. Review and save the draft after the call.
 For a linked event check its name, channel and start time on screen, then
 say "Publish number two" to replace only its thumbnail without going live.
 
+Lineup and rehearsal
+While off air, open Project Setup, Planner, then Lineup. Select a plan
+or use the project default. Add topics, private scripts, shots and optional
+public HTTPS links. Move a segment to move all of its details together.
+Rehearse the order. Preview link opens a muted game window. Bring it
+forward to test the page. Return to editing, adjust and Save lineup.
+For a saved plan choose Load today’s plan in Live Studio. Check sound.
+
+Leave the show window prepared and approve it and each required source
+with + Allow in Director. Keep automatic or voice cuts off. In Dynamic
+open Agenda, then Set up segments. Choose exact shots and Check setup.
+Start checks sources again. Next switches views and moves the script on.
+Use window brings the game forward. You play until you choose Next.
+Step away leaves audio and picture on while you improvise. Resume goes
+back to your segment. Finish ends the guide and keeps the stream live.
+
 Private agenda and producer
 Choose Dynamic screen on a display wider than 16:9. Keep the studio, notes
 and any browser opened from the agenda outside all captured areas.
@@ -460,18 +496,17 @@ Save, then click a topic to jump to it or use Done & next. The original
 1.4.1 helper accepts about 4 KB per agenda message. If a long update is
 unconfirmed, your draft stays open. Shorten it and retry.
 
+Open Templates, enter a name and click Save template. For another show in
+this project, select the name and click Use. This replaces the agenda,
+restores its links and resets progress. The page stays private. Choose
+Update from agenda to replace the saved template.
+
 Choose Producer for local styling or Codex to use the signed-in Codex CLI
 and your ChatGPT subscription. Codex receives the channel name, available
 logo and banner, title and topics. Links stay out of the design request
 and live cues. Choose Open page or say "Okay, agenda today" while Producer
 listens. The Windows page stays private. Save HTML includes clickable
 links. A link you open can appear in a shared browser.
-
-Agenda works without an API key. Live cues and voice planning need a Windows
-API credential for a project with GPT-Live-1.2 access. Use a trusted credential
-manager to supply EVANI_OPENAI_API_KEY or OPENAI_API_KEY in the Windows
-environment inherited by Codex and Evani Live. Restart Codex after provisioning.
-This ZIP contains no credential. Never put a key in chat, the ZIP or the agenda.
 
 Use Start in Producer to share live PC microphone audio, recent filtered
 chat, the show title and current and next topics with OpenAI. Sharing the
@@ -505,21 +540,58 @@ Click Turn director off above the cues to stop all Director cuts. Check
 the program picture and choose a scene manually if needed. Click Pause
 in Producer to stop listening too.
 
+Speak like me
+Open Computer settings, then Speak like me. Write your own guide or ask
+Codex to set up your Evani Live speaking profile and review it in Live.
+Choose transcripts can analyze up to 16 English TXT, SRT or VTT files on
+this PC. Use UTF-8, up to 2 MB per file and 8 MB total. Save profile keeps
+your guide and patterns for this Windows account. Reopen Settings to edit.
+
+In Teleprompter, choose Edit script, then Speak like me. Only the draft
+and saved profile go to subscription Codex. Check the suggested wording.
+Choose Use this draft, then Save script. Keep original discards the rewrite.
+For long scripts, rewrite one section at a time (3,800 encoded bytes).
+
 Teleprompter
 Open Teleprompter in the private Dynamic panel. Enter one script, choose
-Save script and press Play. Use Pause, Restart or Edit as needed. Adjust
-the speed from 60 to 240 words per minute. Drag the reading marker or use
-the arrow keys to line it up under your camera. Hiding Teleprompter pauses
-it. Keep a separate copy of the script as closing the panel clears it.
-The teleprompter works without Producer.
+Save script and drag the reading marker under your camera. Choose a pace
+and press Play. The default is Words per minute at 150. It works offline
+and adjusts from 60 to 240.
+
+To use Follow my voice, start Producer separately during a stream. The
+reader matches nearby words in the mic transcript locally. Your saved script
+stays in the panel. It waits during pauses, mute or a lost connection.
+If you skip ahead, read a few words by the marker or switch to timed reading.
+
+Hiding Teleprompter pauses it. Windows remembers the pace, speed and marker
+position. Keep a separate copy as closing the Dynamic panel clears the script.
 
 Try Dynamic off air
-Open Studio tools and choose Dynamic demo. The interactive prototype uses
-a simulated app. Mouse clicks stay in the demo and never reach a live
-source. Trying the controls does not start a broadcast.
+Open Studio tools and choose Dynamic demo. Open Teleprompter, choose Follow
+my voice and click Play, then Simulate phrase to try it with the mic off.
+The desktop is simulated. Clicks never reach a live source or start a broadcast.
+Click inside the desktop to lock focus. Double-tap Esc to unlock the controls.
+
+Intro and banner templates
+Under Intro video, choose Save as template, enter a name and click Save.
+Later, open Intro templates, choose a clip and click Use. Check the opening
+switch separately. Windows remembers the original video and volume. Keep
+the file in place.
+
+In Studio tools, choose Project setup and Edit branding. Under Banner
+templates, enter a name and click Save template. Use "Load a template"
+to fill the editor while keeping your project logo and locks. Check the
+preview, enable branding and save to apply it across scenes. During a
+stream, "Save and show on stream" changes the live picture.
 
 Camera backgrounds
-Camera background starts Off. Choose Blur or Replace to use a local photo.
+In Layout, open Camera background and choose the camera. Use Blur, Replace
+for JPG, PNG or WebP, or Video for a silent looping MP4, MOV, M4V or WebM.
+Set up the streaming tool before importing video. To reuse an effect, click
+Save as template, name it and click Save. Choose the camera you want to
+change, pick a template and click Apply. Camera assignments persist across
+projects. Off restores the original view.
+
 Preview before going live. Changes made while live go on air immediately.
 The local camera engine works with webcams and USB phone cameras. Effects
 process up to 1280 by 720 at 30 fps. The stream retains its output size.

@@ -13,6 +13,11 @@ import { build } from 'esbuild'
 // Use the real bridge and socket lifetimes on isolated ports. No requests
 // reach another studio, the local Link agent or the user's YouTube account.
 const mocks = new Map([
+  ['./youtubeKeychain', 'export const runKeychain = async () => null'],
+  [
+    './producerBridge',
+    'export const producerKey = () => "", createProducerBridge = ()=>({receive:()=>({ready:false})})',
+  ],
   ['node:http', 'export let route; export const createServer = fn => ({ listen(){route=fn} })'],
   [
     './youtube',
@@ -20,6 +25,8 @@ const mocks = new Map([
     let live = false
     export const setLive = value => { live=value }
     export const producerBroadcast = () => null, isBroadcasting = () => live
+    export const currentStyleAccount = id => id === 'current'
+    export const studioSpeakingProfile = async (input, owns) => input?.revision === 'current' && owns() ? {profile:{notes:'Use direct language.'}} : {cancelled:true}
     export const calls = []
     export const youtube = async action => {
       calls.push(action)
@@ -151,6 +158,32 @@ test('open and status require the studio origin, status exposes only availabilit
   assert.equal((await h.send('/', undefined, {}, 'GET')).body, '<title>Test</title>')
   assert.equal((await h.send('/google-return', undefined, {}, 'GET')).body, 'return')
   assert.equal((await h.send('/intro/media/test', undefined, {}, 'GET')).body, 'intro')
+  lease.destroy()
+  await h.idle()
+})
+
+test('key settings stay inside the owning studio and reject writes during a stream', async (t) => {
+  const h = await fixture(t)
+  const id = randomUUID()
+  const lease = await h.open(id)
+  const path = '/producer/key'
+  assert.equal((await h.send(path, id, { origin: 'https://example.invalid' })).statusCode, 403)
+  assert.equal((await h.send(path, randomUUID())).statusCode, 423)
+  const submit = async (data) => {
+    const req = h.begin(path, id)
+    req.end(JSON.stringify(data))
+    const [res] = await once(req, 'response')
+    let response = ''
+    for await (const part of res) response += part
+    return { status: res.statusCode, response }
+  }
+  const result = await submit({ action: 'status' })
+  assert.equal(result.status, 200)
+  assert.deepEqual(JSON.parse(result.response), { configured: false, saved: false })
+  assert.equal((await submit({ action: 'save', value: 'x'.repeat(1234) })).status, 413)
+  h.api.setLive(true)
+  assert.match((await submit({ action: 'remove' })).response, /Finish the stream/)
+  h.api.setLive(false)
   lease.destroy()
   await h.idle()
 })

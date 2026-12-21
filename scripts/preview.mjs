@@ -1,4 +1,5 @@
 import { build } from 'esbuild'
+import { buildCamera } from './build-camera.mjs'
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { release } from 'node:os'
@@ -18,26 +19,29 @@ const { outputFiles } = await build({
 })
 const read = (ext) => outputFiles.find((f) => f.path.endsWith(ext)).text
 mkdirSync('.tmp', { recursive: true })
+if (local) await buildCamera('.tmp')
 writeFileSync(
   file,
-  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; ${local ? "frame-src 'self'; " : ''}media-src ${local ? "'self' " : ''}blob: mediastream:; connect-src ${local ? "'self'" : "'none'"}"><title>Evani Live · ${dynamic ? 'Dynamic demo' : local ? 'Local studio' : 'Offline preview'}</title><style>${read('.css')}</style><div id="root"></div><script>${read('.js')}</script></html>`,
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'${local ? " 'self' 'wasm-unsafe-eval'" : ''}; style-src 'unsafe-inline'; img-src data: blob:; ${local ? "frame-src 'self'; " : ''}media-src ${local ? "'self' " : ''}blob: mediastream:; connect-src ${local ? "'self'" : "'none'"}"><title>Evani Live · ${dynamic ? 'Dynamic demo' : local ? 'Local studio' : 'Offline preview'}</title><style>${read('.css')}</style><div id="root"></div><script>${read('.js')}</script></html>`,
 )
 console.log('Built ' + file)
 
 // Keep the helper stable between UI/bridge builds. Keychain access belongs
 // to this executable, and credentials only travel over its private pipes.
 if (local && process.platform === 'darwin') {
-  const path = '.tmp/evani-youtube-keychain'
   const source = 'preview/YouTubeKeychain.swift'
-  if ((statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) < statSync(source).mtimeMs) {
+  for (const service of ['youtube', 'openai']) {
+    const path = '.tmp/evani-' + service + '-keychain'
+    if ((statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= statSync(source).mtimeMs) continue
+    const flags = service === 'openai' ? ['-D', 'OPENAI_KEY'] : []
     const result = spawnSync(
       'xcrun',
-      ['swiftc', '-parse-as-library', '-O', '-framework', 'Security', source, '-o', path],
+      ['swiftc', ...flags, '-parse-as-library', '-O', '-framework', 'Security', source, '-o', path],
       { timeout: 60_000 },
     )
     if (result.status !== 0) {
       rmSync(path, { force: true })
-      console.warn('Keychain helper unavailable. YouTube sign-in will last for this session only.')
+      console.warn('Keychain helper unavailable for ' + service + '.')
     } else {
       chmodSync(path, 0o700)
       console.log('Built ' + path)

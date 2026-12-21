@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Teleprompter } from './Teleprompter'
 import { DemoHost, DemoMic } from './DemoArt'
@@ -115,6 +115,69 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
   const [draft, setDraft] = useState(intro)
   const [hints, showHints] = useState(true)
   const ref = useRef<HTMLDialogElement>(null)
+  const workspace = useRef<HTMLDivElement>(null)
+  const [locked, setLocked] = useState(false)
+  const [again, setAgain] = useState(false)
+  const lastEscape = useRef<number | null>(null)
+  const unlockTime = useRef(-Infinity)
+  const interval = 700
+  function inside(target: EventTarget | null) {
+    return target instanceof Node && workspace.current?.contains(target)
+  }
+  function guard(event: SyntheticEvent) {
+    if (!locked || inside(event.target)) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  function enter() {
+    if (!locked) setLocked(true)
+  }
+  useEffect(() => {
+    if (!locked) return
+    const area = workspace.current!
+    if (!inside(document.activeElement)) area.focus({ preventScroll: true })
+    let timer: ReturnType<typeof setTimeout>
+    const clear = () => {
+      clearTimeout(timer)
+      lastEscape.current = null
+      setAgain(false)
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+          return
+        const now = performance.now()
+        if (lastEscape.current !== null && now - lastEscape.current <= interval) {
+          clear()
+          unlockTime.current = now
+          setLocked(false)
+          return
+        }
+        lastEscape.current = now
+        setAgain(true)
+        clearTimeout(timer)
+        timer = setTimeout(clear, interval)
+        return
+      }
+      if (lastEscape.current !== null) clear()
+      if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
+      const controls = Array.from(area.querySelectorAll<HTMLElement>('input:enabled,button:enabled'))
+      const index = controls.findIndex((el) => el === document.activeElement)
+      if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+        event.preventDefault()
+        controls[event.shiftKey ? controls.length - 1 : 0]?.focus()
+      }
+    }
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [locked])
   useEffect(() => {
     const el = ref.current!
     el.showModal()
@@ -129,11 +192,19 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
   return createPortal(
     <dialog
       className="dw"
+      data-locked={locked}
+      onPointerDownCapture={guard}
+      onMouseDownCapture={guard}
+      onClickCapture={guard}
+      onContextMenuCapture={guard}
+      onKeyDownCapture={(e) => {
+        if (e.key === 'Escape' && e.repeat) e.preventDefault()
+      }}
       ref={ref}
       aria-label="Dynamic workspace demo"
       onCancel={(e) => {
         e.preventDefault()
-        close?.()
+        if (!locked && performance.now() - unlockTime.current > interval) close?.()
       }}
     >
       <main>
@@ -153,8 +224,14 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
             Evani Live
           </b>
           <span>Dynamic demo</span>
-          <small>Offline · Simulated desktop</small>
-          <div>
+          <small role="status" className="dw-focus">
+            {locked
+              ? again
+                ? 'Press Esc again to unlock'
+                : 'Workspace locked · Double-tap Esc to unlock'
+              : 'Offline · Simulated desktop'}
+          </small>
+          <div inert={locked}>
             <button aria-pressed={hints} onClick={() => showHints(!hints)}>
               Cues
             </button>
@@ -181,7 +258,11 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
             ))}
           </ul>
         )}
-        {script && <Teleprompter identity="demo" initial={draft} onSave={setDraft} onClose={() => showScript(false)} />}
+        {script && (
+          <div inert={locked} style={{ display: 'contents' }}>
+            <Teleprompter identity="demo" initial={draft} onSave={setDraft} onClose={() => showScript(false)} />
+          </div>
+        )}
         <div className="dw-body">
           <section className="dw-desktop" aria-label="Interactive example desktop">
             <div className="dw-wrap">
@@ -189,8 +270,22 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
                 <b>Your workspace</b>
                 <span>16:9 · 1920 × 1080 source</span>
               </header>
-              <Desktop desk={desk} change={updated} wallpaper={wallpaper} />
-              <p>Try editing the title, dragging the window or revealing the prices.</p>
+              <div
+                ref={workspace}
+                className="dw-capture"
+                tabIndex={-1}
+                onPointerDownCapture={(e) => {
+                  if (e.button === 0 && e.isPrimary) enter()
+                }}
+                onClickCapture={enter}
+              >
+                <Desktop desk={desk} change={updated} wallpaper={wallpaper} />
+              </div>
+              <p>
+                {locked
+                  ? 'Edit the title, drag the window or reveal the prices.'
+                  : 'Click inside to lock the workspace. Double-tap Esc to unlock.'}
+              </p>
             </div>
           </section>
           {monitor && (
@@ -219,7 +314,7 @@ export function DynamicWorkspace({ close, wallpaper }: { close?: () => void; wal
             </aside>
           )}
         </div>
-        <footer className="dw-controls">
+        <footer className="dw-controls" inert={locked}>
           <strong>Show viewers</strong>
           {(['Desktop', 'Just me', 'Break'] as const).map((s) => (
             <button key={s} onClick={() => cut(s)} aria-pressed={shot === s}>

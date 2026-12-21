@@ -69,6 +69,7 @@ export function startProducerPeer(
   let speechTimer: ReturnType<typeof setTimeout> | undefined
   let speech = '',
     speechEnd = 0,
+    phraseBreak = true,
     speechFloor = 0,
     autoEnabled = false
   let lastAgenda: { visible: boolean; time: number } | undefined
@@ -201,7 +202,7 @@ export function startProducerPeer(
   // Mic deltas have a separate timeline from assistant output. Wait for
   // punctuation or a short pause, so partial requests cannot trigger cuts.
   function input(text: unknown, from: number, to: number) {
-    if (!callbacks.agenda && (!callbacks.direct || !directing())) return
+    if (!callbacks.hostSpeech && !callbacks.agenda && (!callbacks.direct || !directing())) return
     const elapsed = Date.now() - startedAt
     if (
       typeof text !== 'string' ||
@@ -216,8 +217,20 @@ export function startProducerPeer(
       elapsed - to > 2500
     )
       return
-    if (from - speechEnd > 1000) speech = ''
+    const gap = from - speechEnd > 1000
+    if (gap) speech = ''
     speechEnd = to
+    if (!micLive()) {
+      phraseBreak = true
+      speech = ''
+      clearTimeout(speechTimer)
+      return
+    }
+    // A private, input-only tap. Keep partial words and their whitespace.
+    // Never pass assistant cues, chat, or camera directions to the reader.
+    callbacks.hostSpeech?.(text, gap || phraseBreak)
+    phraseBreak = false
+    if (!callbacks.agenda && (!callbacks.direct || !directing())) return
     const joined = speech + text
     const final = joined.split(/[.!?]\s+(?=\S)/u).at(-1)!
     // Keep an overflow marker rather than matching just the tail of a long sentence.
@@ -378,6 +391,7 @@ export function startProducerPeer(
           speechFloor = floor = Date.now() - startedAt
           speech = words = ''
           speechEnd = end = 0
+          phraseBreak = true
           lastDirection = undefined
         }
         view = data

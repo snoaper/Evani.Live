@@ -1,6 +1,8 @@
 import { studioHeaders } from './windowId'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { IntroClip } from './introStore'
+import { IntroTemplates } from '../src/renderer/src/components/IntroTemplates'
+import type { IntroTemplate, IntroTemplateAction } from '../src/shared/introTemplates'
 import { inspectIntro, introFormatError, introTime, introUrl, loadIntro } from './introPlayback'
 import './introVideo.css'
 
@@ -13,13 +15,17 @@ const supported: Record<string, string> = {
 
 class IntroError extends Error {}
 
-async function introRequest(action: 'state' | 'save' | 'config' | 'remove', body?: BodyInit, headers = {}) {
+type IntroState = { clip: IntroClip | null; templates?: IntroTemplate[] }
+
+async function introRequest(action: 'state' | 'save' | 'config' | 'remove' | 'template', body?: BodyInit, headers = {}) {
   const result = await fetch('/intro/' + action, {
     method: 'POST',
     headers: { ...studioHeaders, ...headers },
     body: body ?? '{}',
     signal: action === 'save' ? undefined : AbortSignal.timeout(6000),
   })
+  if (action === 'template' && result.status === 404) throw new IntroError('Video unavailable. Pick the original file again.')
+  if (action === 'template' && result.status === 400) throw new IntroError('Choose a different template name.')
   if (result.status === 409) throw new IntroError('Intro changed in another window. Check the saved clip.')
   if (result.status === 423) throw new IntroError('Finish the stream or the other edit first.')
   if (result.status === 415) throw new IntroError(introFormatError)
@@ -27,7 +33,7 @@ async function introRequest(action: 'state' | 'save' | 'config' | 'remove', body
   if (!result.ok) throw Error()
   const data = await result.json()
   if (!Object.hasOwn(data, 'clip')) throw Error()
-  return data.clip as IntroClip | null
+  return data as IntroState
 }
 
 async function saveVideo(file: File, previous?: string) {
@@ -47,7 +53,8 @@ async function saveVideo(file: File, previous?: string) {
 // Store only public metadata in the renderer. The file stays in the studio's
 // private media directory even if the original moves or the browser closes.
 export function useIntroLibrary(locked: boolean) {
-  const [clip, setClip] = useState<IntroClip | null>()
+  const [state, setState] = useState<IntroState>()
+  const clip = state?.clip
   const [busy, setBusy] = useState('')
   const [problem, setProblem] = useState('')
   const version = useRef(0)
@@ -59,7 +66,7 @@ export function useIntroLibrary(locked: boolean) {
     try {
       const current = await introRequest('state')
       if (request === version.current) {
-        setClip(current)
+        setState(current)
         setProblem((old) => (old === 'Cannot read the saved intro.' ? '' : old))
       }
     } catch {
@@ -90,19 +97,21 @@ export function useIntroLibrary(locked: boolean) {
     }
   }, [locked, refresh])
 
-  async function edit(message: string, commit: () => Promise<IntroClip | null>) {
-    if (locked || editing.current) return
+  async function edit(message: string, commit: () => Promise<IntroState>) {
+    if (locked || editing.current || !state) return false
     ++version.current
     editing.current = true
     setBusy(message)
     setProblem('')
     try {
-      setClip(await commit())
+      setState(await commit())
       channel.current?.postMessage('updated')
+      return true
     } catch (error) {
       setProblem(error instanceof IntroError ? error.message : 'Could not save this intro. Check the local studio.')
       editing.current = false
       void refresh()
+      return false
     } finally {
       editing.current = false
       setBusy('')
@@ -110,6 +119,9 @@ export function useIntroLibrary(locked: boolean) {
   }
   return {
     clip,
+    templates: state?.templates,
+    template: (action: IntroTemplateAction) =>
+      edit('Updating templates…', () => introRequest('template', JSON.stringify({ ...action, id: clip?.id ?? 'none' }))),
     busy,
     problem,
     refresh,
@@ -254,7 +266,7 @@ export function IntroVideo({
           </div>
           {confirm ? (
             <>
-              <small>Remove the saved copy? Your original file stays in place.</small>
+              <small>Remove the current intro? Saved templates and the original file stay in place.</small>
               <div>
                 <button type="button" onClick={() => setConfirm(false)}>
                   Cancel
@@ -297,6 +309,17 @@ export function IntroVideo({
             </>
           )}
         </div>
+      )}
+      {!locked && (
+        <IntroTemplates
+          templates={library.templates}
+          canSave={!!clip && !clip.unavailable}
+          disabled={disabled}
+          edit={action => {
+            if (action.kind === 'useTemplate') stop()
+            return library.template(action)
+          }}
+        />
       )}
       {error && <small role="alert">{error}</small>}
     </section>

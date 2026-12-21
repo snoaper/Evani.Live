@@ -1,4 +1,4 @@
-import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
+import { Teleprompter, type ReaderInput } from '../src/renderer/src/components/Teleprompter'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
   agendaFromText,
@@ -13,24 +13,28 @@ import {
 } from '../src/shared/liveProducer'
 import { startProducerPeer } from '../src/shared/producerPeer'
 import { studioHeaders } from './windowId'
+import { studioRewrite } from './speakingClient'
 import type { createMix } from './audio'
 import { useDirector, producerPicture, type StudioInputs } from './Director'
 import { useAgendaPage } from './AgendaPage'
+import { TemplatePicker } from './AgendaTemplates'
+import { useGuidedShow, type GuideHost } from './GuidedShow'
 import { parseAgendaLines } from '../src/shared/agendaLinks'
 import './producer.css'
 
-type Inputs = StudioInputs & {
-  title?: string
-  accountRevision?: string
-  mix: RefObject<ReturnType<typeof createMix> | null>
-  canvas: RefObject<HTMLCanvasElement | null>
-  onAir: boolean
-  live: boolean
-  mic: boolean
-  hold: string
-  share?: string
-  eventId?: string
-}
+type Inputs = StudioInputs &
+  GuideHost & {
+    title?: string
+    accountRevision?: string
+    mix: RefObject<ReturnType<typeof createMix> | null>
+    canvas: RefObject<HTMLCanvasElement | null>
+    onAir: boolean
+    live: boolean
+    mic: boolean
+    hold: string
+    share?: string
+    eventId?: string
+  }
 
 let serial = 0
 async function post(path: string, sequence: number, body: unknown = {}, keepalive = false) {
@@ -78,6 +82,8 @@ export function useProducer(p: Inputs) {
   const [armed, setArmed] = useState(false)
   const [frames, setFrames] = useState(false)
   const [reading, setReading] = useState(false)
+  const reader = useRef<ReaderInput | null>(null)
+  const [connected, setConnected] = useState(false)
   const [demo, setDemo] = useState(false)
   const [size, setSize] = useState(() => {
     try {
@@ -147,9 +153,11 @@ export function useProducer(p: Inputs) {
           if (active) setReady(false)
         })
     refresh()
+    window.addEventListener('evani-key-changed', refresh)
     const timer = ready ? undefined : setInterval(refresh, 10000)
     return () => {
       active = false
+      window.removeEventListener('evani-key-changed', refresh)
       clearInterval(timer)
     }
   }, [ready])
@@ -192,6 +200,7 @@ export function useProducer(p: Inputs) {
     const finish = () => {
       if (disposed) return
       disposed = true
+      setConnected(false)
       clearInterval(timer)
       peer?.close()
       video?.stop()
@@ -216,6 +225,9 @@ export function useProducer(p: Inputs) {
         video = producerPicture(p.canvas.current, () => controls.current.director.pictures())
       }
       peer = startProducerPeer(mic.track, video?.track, {
+        hostSpeech(text, boundary) {
+          if (!disposed && controls.current.enabled) reader.current?.(text, boundary)
+        },
         direct(command) {
           if (!disposed && controls.current.enabled) controls.current.director.direct(command)
         },
@@ -241,7 +253,10 @@ export function useProducer(p: Inputs) {
         },
         status(state) {
           if (disposed) return
-          if (state === 'connected') void post('connected', seq).catch(lost)
+          if (state === 'connected') {
+            setConnected(true)
+            void post('connected', seq).catch(lost)
+          }
           if (state === 'closed') {
             finish()
             retry((n) => n + 1)
@@ -342,6 +357,22 @@ export function useProducer(p: Inputs) {
     setArmed(!armed)
   }
   const editing = draft !== undefined || !agenda.topics.length
+  const guide = useGuidedShow({
+    ...p,
+    id,
+    agenda,
+    save,
+    safe,
+    screens: p.screens || [],
+    directing: director.mode !== 'off',
+    beforeCut: () => {
+      setReading(false)
+      director.manual()
+    },
+    rewrite: (text) => studioRewrite(text, p.accountRevision),
+  })
+  const toggleReader = () => (guide.reader ? guide.toggle() : setReading(!reading))
+  const readerOpen = guide.reader ? guide.visible : reading
   const cues = sample ? example : enabled ? view?.cues || [] : []
   const top = (sample || armed || fault) && safe && (
     <section className="ev-producer ep-top" aria-label="Private producer">
@@ -354,7 +385,7 @@ export function useProducer(p: Inputs) {
           </span>
         )}
         {!sample && armed && director.status}
-        <button aria-pressed={reading} onClick={() => setReading(!reading)}>
+        <button aria-pressed={readerOpen} onClick={toggleReader}>
           Teleprompter
         </button>
         <div className="ep-size" role="group" aria-label="Prompt size">
@@ -387,7 +418,7 @@ export function useProducer(p: Inputs) {
     <div className="ev-producer" aria-label="Private agenda">
       <header>
         <b>Agenda</b>
-        <button aria-pressed={reading} onClick={() => setReading(!reading)}>
+        <button aria-pressed={readerOpen} onClick={toggleReader}>
           Teleprompter
         </button>
         <div className="ep-muted">
@@ -396,7 +427,18 @@ export function useProducer(p: Inputs) {
             : 'Only you'}
         </div>
       </header>
-      {editing ? (
+      {draft === undefined && guide.controls}
+      {!guide.active && (!editing || (!agenda.topics.length && !draft?.trim())) && (
+        <TemplatePicker
+          key={id}
+          agenda={agenda}
+          onLoad={(next) => {
+            page.resetVoice()
+            save(next)
+          }}
+        />
+      )}
+      {guide.active ? null : editing ? (
         <>
           <p>One topic per line. Add a private link with “Topic | https://example.com”.</p>
           <textarea
@@ -476,8 +518,8 @@ export function useProducer(p: Inputs) {
           video
         </label>
         <p>About {frames ? '$12.60' : '$9.00'} for three hours. Pauses on mute and breaks.</p>
-        {director.panel}
-        {ready === false && <p role="status">Connect an OpenAI API key to start Producer.</p>}
+        {!guide.active && director.panel}
+        {ready === false && <p role="status">Add an OpenAI API key in Computer settings to start Producer.</p>}
         <div className="ep-actions">
           <button disabled={!ready && !armed} className="ep-primary" onClick={toggle}>
             {armed ? 'Pause' : p.onAir ? 'Start producer' : 'Enable for stream'}
@@ -496,14 +538,31 @@ export function useProducer(p: Inputs) {
     top: (
       <>
         {top}
-        {safe && reading && <Teleprompter key={id} identity={id} onClose={() => setReading(false)} />}
+        {safe && (guide.reader || reading) && (
+          <Teleprompter
+            key={id}
+            identity={id}
+            host={reader}
+            listening={enabled && connected}
+            rewrite={(text) => studioRewrite(text, p.accountRevision)}
+            account={p.accountRevision}
+            waiting={!armed ? 'Enable Producer to follow your voice' : hold || 'Connecting to Producer…'}
+            onClose={() => setReading(false)}
+            {...guide.reader}
+          />
+        )}
         {page.overlay}
       </>
     ),
     panel,
-    shot: director.shot,
-    shotName: director.name,
-    manual: director.manual,
+    shot: guide.shot ?? director.shot,
+    shotName: guide.shot?.name || director.name,
+    guided: !!guide.shot,
+    preflight: guide.preflight,
+    manual: () => {
+      guide.manual()
+      director.manual()
+    },
     poster: page.poster,
   }
 }

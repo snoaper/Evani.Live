@@ -17,20 +17,23 @@ import { LATENCY_LABEL, LIVE_LATENCIES, PRIVACY_HELP, PRIVACY_NAME, TITLE_MAX } 
 import { LIVE_HEIGHTS, ULTRA_LOW_MAX_HEIGHT, presetOf } from '../../../shared/liveQuality'
 import { kbpsWords, recommendedKbps, effectiveKbps } from '../../../shared/liveBitrate'
 import { liveApplyWords } from '../../../shared/liveCameraFollow'
-import { MIC_DEFAULT_ACTION, MIC_MUTE_ACTION, TEST_ACTION, comboOfKey, actionForCombo, cameraNoteOf, type CameraView } from '../../../shared/phoneCam'
+import { MIC_DEFAULT_ACTION, MIC_MUTE_ACTION, TEST_ACTION, comboOfKey, actionForCombo, cameraNoteOf, cameraSettingsFor, type CameraView } from '../../../shared/phoneCam'
 import { MAC_CAMERA_WORDS } from '../../../shared/macCamera'
 import { api } from '../util'
 import { fetchTestClip } from '../phoneCamPreview'
 import { useMacCameras } from './LiveMacCameras'
 import LiveLayoutPanel from './LiveLayoutPanel'
 import { CameraBackground } from './CameraBackground'
+import { ProducerKeySettings } from './ProducerKeySettings'
+import { SpeakingSettings } from './SpeakingSettings'
+import { ShowWindowSetup } from './ShowWindowSetup'
 import LiveDeckEditor from './LiveDeckEditor'
 import LiveBrandingEditor from './LiveBranding'
 import LivePlanner from './LivePlanner'
 import LiveScripts from './LiveScripts'
 import { DevicesRow } from './LiveDevices'
 import { GpuCard } from './LiveSteps'
-import { introCall, useIntro } from './LiveIntroVideo'
+import { introCall, useIntro, WindowsIntroTemplates } from './LiveIntroVideo'
 import { LiveBitrateRuler } from './LiveBitrateRuler'
 import { LevelMeter, useMicLevel, type Act, type Busy, type LiveTab } from './LiveStudio'
 import { ScreenSizeRow, StripRow, ToolCard, YouTubeConnect } from './LiveStreamPanel'
@@ -346,6 +349,7 @@ function StreamSetup({ view, pid, projectName, visible, busy, act, setTab, sheet
             <input type="range" min={0} max={200} step={5} value={shownVol} disabled={!intro?.file} onChange={(e) => setVol(Number(e.target.value))} onPointerUp={() => vol !== null && void introCall({ kind: 'volume', volume: vol / 100 }).then(() => setVol(null))} onKeyUp={() => vol !== null && void introCall({ kind: 'volume', volume: vol / 100 }).then(() => setVol(null))} data-test="lsu-intro-volume" />
             <span className="small">{shownVol}%</span>
           </label>
+          <WindowsIntroTemplates intro={intro} disabled={busy.intro || busy['project:save']} />
           <label className="lsu-row">
             <span className="lsu-label">When the intro ends</span>
             <select value={draft.introThen} onChange={(e) => set({ introThen: e.target.value })} data-test="lsu-intro-then">
@@ -517,6 +521,8 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
       </div>
       <div className="lsu-cols">
         <section className="lsu-card" aria-label="Devices" data-test="lsu-devices">
+          <ProducerKeySettings request={api.openAIKey} locked={locked || streaming || !!view.confirm || view.phase === 'stopping'} />
+          <SpeakingSettings request={api.speakingProfile} locked={locked || streaming || !!view.confirm || view.phase === 'stopping'} />
           <h3>Devices</h3>
           {mac ? (
             <MacCameraRow cams={macCams} />
@@ -545,7 +551,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
           <p className="lsu-hint small muted" data-test="lsu-camera-hint">
             Every scene in every project uses this camera{streaming ? '; saving changes it on air now' : ''}.
           </p>
-          {!mac && <CameraBackground view={view} pid={pid} act={act} busy={busy} />}
+          {!mac && <CameraBackground view={view} pid={pid} act={act} busy={busy} cameraId={draft.cameraId} />}
           <label className="lsu-row">
             <span className="lsu-label">Microphone</span>
             <select value={draft.micId} onChange={(e) => set({ micId: e.target.value })} data-test="lsu-mic">
@@ -566,7 +572,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
             <input type="checkbox" className="lsu-switch" role="switch" checked={draft.desktopAudio} onChange={(e) => set({ desktopAudio: e.target.checked })} data-test="lsu-desktop-audio" />
             <span className="small">{draft.desktopAudio ? 'On' : 'Off'}</span>
           </label>
-          {!mac && view.settings.cam.background && view.settings.cam.background !== 'off' && draft.cameraId && (
+          {!mac && draft.cameraId && (cameraSettingsFor(view.settings.cam, draft.cameraId).background ?? 'off') !== 'off' && (
             <p className="lsu-hint small muted">Test videos include your selected camera background.</p>
           )}
           <TestRecording pid={pid} micName={micName} disabled={locked} cameraId={mac ? null : draft.cameraId || null} camera={view.camera} macCameraId={mac && macCams.access === 'granted' ? macCams.id : null} />
@@ -629,6 +635,7 @@ export function ComputerSetup({ view, pid, visible, busy, act, savePower }: { vi
         </section>
       </div>
 
+      {!mac && <ShowWindowSetup pid={pid} locked={locked || streaming || !!view.confirm || view.phase === 'stopping'} visible={visible} />}
       <section className="lsu-card lsu-wide" aria-label="Linked Displays" data-test="lsu-linked">
         <h3>Linked Displays</h3>
         <div className="lsu-linked">

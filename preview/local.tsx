@@ -16,6 +16,12 @@ import { drawCamera, drawVideo, useCaptureHealth } from './captureHealth'
 import { StudioWindow } from './StudioWindow'
 import { senderName } from './windowId'
 import { OutputSettings } from './OutputSettings'
+import { useBanners } from './Banners'
+import { useCameraBackground } from './CameraBackground'
+import { ProducerKeySettings } from '../src/renderer/src/components/ProducerKeySettings'
+import { studioKey } from './studioKey'
+import { SpeakingSettings } from '../src/renderer/src/components/SpeakingSettings'
+import { studioProfile } from './speakingClient'
 import { outputKbps, openingBufferMs } from './output'
 import { useMacScreens } from './macScreens'
 import { wantsOpeningPoll } from '../src/shared/openingPoll'
@@ -214,10 +220,11 @@ function Studio() {
   const [active, setActive] = useState('sample')
   const [fileName, setFileName] = useState('')
   const link = useLink(active.startsWith('link:') ? active.slice(5) : '')
-  const mac = useMacScreens(active, (id) => setActive((old) => (old === id ? 'sample' : old)), setNotice)
+  const [guidedSound,setGuidedSound] = useState<string>()
+  const mac = useMacScreens(guidedSound ?? active, (id) => setActive((old) => (old === id ? 'sample' : old)), setNotice)
   const macSource = mac.screens.find((s) => s.id === active)
   const { painted, ...cadence } = useCaptureHealth(sources.camera?.video, macSource?.video)
-  const linked = active.startsWith('link:')
+  const linked = guidedSound === undefined && active.startsWith('link:')
   const pc = useLinkSound(link.watch, mix.current, linked && !mac.muted)
   const desktop = linked ? pc.connected : !!mac.audio
   function desktopState() {
@@ -296,7 +303,12 @@ function Studio() {
   }, [starting, mac.screens])
   const mic = !!sources.mic
   const camera = !!sources.camera
+  const background = useCameraBackground(sources.camera?.video)
+  const banners = useBanners(yt?.channel || '', locked || recording, format === 'center')
   const producer = useProducer({
+    program: canvas, portrait: custom ? portraitRef : undefined, setupLocked: locked || recording || !!opening,
+    sound:setGuidedSound, channel:yt?.channelId || '', background:background.video,
+    shareWindow: async () => { if (mac.sound) audio(); return mac.add() },
     mix, canvas: format === 'portrait' ? portraitRef : canvas,
     onAir:sending, live:sending && yt?.phase === 'Live',
     mic:mic && info.gain > 0 && !pending.mic, hold:onProgram?'Paused · intro':mode==='break'?'Paused · break':'',
@@ -531,6 +543,10 @@ function Studio() {
       const scale = Math.min((bw * w) / vw, (bh * h) / vh)
       ctx.drawImage(media, x * w + (bw * w - vw * scale) / 2, y * h + (bh * h - vh * scale) / 2, vw * scale, vh * scale)
     }
+    function paintBanner() {
+      banners.paint(ctx, w, h)
+      if (vertical) banners.paint(vertical, h, w)
+    }
     function composite() {
       ctx.fillStyle = '#101821'
       ctx.fillRect(0, 0, w, h)
@@ -557,10 +573,12 @@ function Studio() {
           drawClosedScene(ctx,'cameraOnly',video,w,h)
           if(vertical)drawClosedScene(vertical,'cameraOnly',video,h,w)
         } else drawVideo(video,ready=>draw(ready,null))
+        paintBanner()
         return
       }
-      if (drawClosedScene(ctx, mode, sources.camera?.video, w, h)) {
-        if (vertical) drawClosedScene(vertical, mode, sources.camera?.video, h, w)
+      if (drawClosedScene(ctx, mode, background.video, w, h)) {
+        if (vertical) drawClosedScene(vertical, mode, background.video, h, w)
+        if (mode === 'cameraOnly') paintBanner()
         return
       }
       if (active.startsWith('link:')) {
@@ -577,15 +595,16 @@ function Studio() {
       } else if (macSource) {
         drawVideo(macSource.video, (ready) => draw(ready, layout.screen.box))
       } else draw((active === 'image' ? picture : null) ?? sample, layout.screen.box)
-      drawCamera(ctx, sources.camera?.video, cameraFrame.current, w, h)
+      drawCamera(ctx, background.video, cameraFrame.current, w, h)
       if (vertical)
         drawCamera(
           vertical,
-          sources.camera?.video,
+          background.video,
           { box: portraitFrame.current.camera, crop: cameraFrame.current.crop },
           h,
           w,
         )
+      paintBanner()
     }
     function frame() {
       composite()
@@ -595,7 +614,7 @@ function Studio() {
     // Hide the last desktop frame before the browser paints the new
     // Camera only or Break label. The encoder still follows its 30 fps clock.
     if ((mode !== 'normal' || producer.shot || producer.poster) && !player.video) composite()
-  }, [producer.shot, producer.poster, layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
+  }, [producer.shot, producer.poster, background.video, banners.paint, layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
   useLayoutEffect(() => {
     clock.start()
     return () => clock.stop()
@@ -613,6 +632,7 @@ function Studio() {
       intro.clip === undefined
     )
       return
+    banners.hide()
     setStarting(true)
     setNotice('')
     player.stop()
@@ -726,6 +746,7 @@ function Studio() {
     }
   }
   function record() {
+    banners.hide()
     player.stop()
     setPanel('')
     setNotice('')
@@ -1156,6 +1177,9 @@ function Studio() {
               )
             ),
           output: panel === 'settings' && (
+            <>
+            <ProducerKeySettings request={studioKey} locked={locked || recording} />
+            <SpeakingSettings request={studioProfile} mac revision={yt?.accountRevision} channel={yt?.channel} locked={locked || recording} />
             <OutputSettings
               options={{ ...info, vertical: format }}
               update={(patch) => {
@@ -1167,6 +1191,7 @@ function Studio() {
               cadence={cadence}
               link={linked ? link.signalInfo : ''}
             />
+            </>
           ),
           recording,
           introActive: onProgram,
@@ -1221,6 +1246,7 @@ function Studio() {
             ) : (
               panel === 'review' && (
                 <Review
+                  lineup={producer.preflight()}
                   discovery={{
                     mode: format,
                     change: setReviewFormat,
@@ -1275,6 +1301,9 @@ function Studio() {
         chooseScreen={() => (panel === 'screens' ? setPanel('') : screenPanel())}
         rail={{
           intro: (
+            <>
+            {camera && background.panel}
+            {banners.panel}
             <IntroVideo
               library={intro}
               locked={locked || recording}
@@ -1282,6 +1311,7 @@ function Studio() {
               stop={player.stop}
               previewing={previewing}
             />
+            </>
           ),
           visibility: scheduled?.privacy ?? info.visibility,
           setVisibility: locked || scheduled ? undefined : (visibility) => setInfo({ ...info, visibility }),
@@ -1425,7 +1455,7 @@ function Studio() {
         source={
           opening
             ? 'Intro → ' + programName
-            : producer.poster ? 'Today’s agenda' : producer.shotName ? 'Director · '+producer.shotName : mode !== 'normal'
+            : producer.poster ? 'Today’s agenda' : producer.shotName ? (producer.guided?'Lineup · ':'Director · ')+producer.shotName : mode !== 'normal'
               ? programName + (desktop ? ' · Desktop audio on' : '')
               : active.startsWith('link:') && link.signalInfo
                 ? source + ' · ' + link.signalInfo

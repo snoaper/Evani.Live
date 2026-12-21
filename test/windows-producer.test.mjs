@@ -147,10 +147,12 @@ test('only the private panel can turn coaching on, and safe state follows the ho
   }
   let excluded = false
   let feed
+  const privateMessages = []
   const strip = {
     barUp: () => true,
     panelsUp: () => true,
     panelsExcluded: () => excluded,
+    send: (msg) => privateMessages.push(msg),
     post: (value) => {
       feed = value
     },
@@ -225,6 +227,26 @@ test('only the private panel can turn coaching on, and safe state follows the ho
   assert.equal(channels[0].micPipe, 'chosen')
   assert.equal(inputs[0].context.topic, 'Try memory')
   assert.equal(feed.producer.status, 'Listening')
+  assert.equal(feed.producer.listening, true)
+  const follow = (token, from = 'panels') => f.stripEvent({ event: 'page', data: { type: 'followVoice', token } }, from)
+  follow(17, 'bar')
+  peers[0].callbacks.hostSpeech('Ignore', true)
+  assert.deepEqual(privateMessages, [])
+  follow(23)
+  peers[0].callbacks.hostSpeech('Spoken fragment', false)
+  assert.equal(privateMessages.length, 1)
+  const message = privateMessages[0]
+  assert.deepEqual(message, {
+    op: 'post',
+    data: { type: 'hostSpeech', token: 23, text: 'Spoken fragment', boundary: true, at: message.data.at },
+  })
+  assert.ok(Number.isSafeInteger(message.data.at))
+  assert.doesNotMatch(JSON.stringify({ inputs, feed, commands }), /Spoken fragment/)
+  follow(0)
+  peers[0].callbacks.hostSpeech('Ignore again', true)
+  assert.equal(privateMessages.length, 1)
+  assert.equal(peers.length, 1)
+  assert.equal(inputs.length, 1)
   channels[0].onPCM('AQID')
   assert.deepEqual(peers[0].pcm, ['AQID'])
   const first = commands[0].id
@@ -321,4 +343,46 @@ test('only the private panel can turn coaching on, and safe state follows the ho
   assert.equal(feed.producer.status, 'Listening')
   send({ type: 'screen', on: true })
   assert.equal(peers.at(-1).screen, true)
+})
+
+test('private scripts travel only on lineup changes, privacy recovery and Dynamic page restarts', (t) => {
+  const feeds = []
+  let safe = true
+  let scripts = ['Private script '.repeat(700)]
+  const session = {
+    projectId,
+    phase: 'live',
+    stats: {},
+    chat: [],
+    strip: {},
+    producer: {
+      sync: () => (safe ? { guided: { scripts, phase: 'ready' } } : undefined),
+    },
+  }
+  f.set(session, {
+    panelsUp: () => true,
+    post: (value) => feeds.push(value),
+    send: () => {},
+  })
+  t.after(() => f.set(null, null))
+  f.pushStrip()
+  assert.equal(feeds[0].producer.guided.scripts, scripts)
+  f.pushStrip()
+  assert.equal(feeds.length, 1)
+  session.chat = [{ id: 'm', text: 'Hello', at: Date.now(), author: 'Someone' }]
+  f.pushStrip()
+  assert.equal(feeds[1].producer.guided.scripts, undefined)
+  scripts = ['A revised script']
+  f.pushStrip()
+  assert.equal(feeds[2].producer.guided.scripts, scripts)
+  safe = false
+  f.pushStrip()
+  assert.equal(feeds[3].producer, undefined)
+  safe = true
+  f.pushStrip()
+  assert.equal(feeds[4].producer.guided.scripts, scripts)
+  f.stripEvent({ event: 'page', data: { type: 'ready' } }, 'panels')
+  assert.equal(feeds[5].producer.guided.scripts, scripts)
+  f.pushStrip()
+  assert.equal(feeds.length, 6)
 })

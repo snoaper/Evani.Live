@@ -1,8 +1,6 @@
 // One private producer per broadcast. The Dynamic panel and its helper may
 // restart mid-show. A replacement page gets the same agenda and spend limit.
-import { createHash, randomUUID } from 'node:crypto'
-import fs from 'node:fs'
-import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
   agendaFromText,
   cleanAgenda,
@@ -11,13 +9,18 @@ import {
   type ProducerView,
 } from '../shared/liveProducer'
 import type { AgendaBrand } from '../shared/agendaPage'
+import type { GuidedHost } from '../shared/guidedShow'
 import { WindowsAgenda } from './windowsAgenda'
+import { WindowsGuidedShow } from './windowsGuidedShow'
+import { loadWindowsLineup, saveLiveAgenda } from './windowsLineup'
+import { windowsAgendaTemplates } from './windowsAgendaTemplates'
 import type { LiveChatMessage } from '../shared/liveStream'
 import type { DirectorBoard, ProducerCommand, ProducerReply } from '../shared/windowsProducerIPC'
 import { directorCommandOf, type DirectorCommand, type DirectorMode, type DirectorView } from '../shared/director'
 import type { Rect } from '../shared/liveLayout'
 import type { LineRpc } from './desktopProbeCore'
 import { LiveProducer } from './liveProducer'
+import { windowsProducerKey } from './windowsProducerKey'
 import { producerFrame, startProducerMedia } from './windowsProducerMedia'
 import type { DirectorFeeds } from './windowsDirectorFeeds'
 
@@ -30,11 +33,13 @@ export interface WindowsProducerState {
   rpc: LineRpc | null
   micPipe: string | null
   picture: { source: string; pout: string; masks: Rect[] } | null
+  guided?: GuidedHost
   director?: DirectorView & { id: string }
   programCamera?: number
   switching?: boolean
   feeds?: Pick<DirectorFeeds, 'sample' | 'stop'>
   command?(command: DirectorCommand): void
+  hostSpeech?(text: string, boundary: boolean): void
   disarm?(reason: string): void
   getBrand?: () => Promise<AgendaBrand>
 }
@@ -59,7 +64,6 @@ function selection(s: WindowsProducerState) {
   return { mode: d.mode, slots, signature: JSON.stringify([d.id, d.mode, slots]) }
 }
 
-const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 interface Peer {
   id: string
   screen: boolean
@@ -73,13 +77,15 @@ interface Peer {
   director?: NonNullable<ReturnType<typeof selection>>
   feeds?: WindowsProducerState['feeds']
   fresh?: { slots: Set<string>; at: number }
+  follow?: { run: string; seq: number }
 }
 
 export class WindowsProducer {
   private readonly producer: LiveProducer
   private readonly agendaPage: WindowsAgenda
-  private readonly file: string
-  private readonly seed: string
+  private readonly guided: WindowsGuidedShow
+  private readonly templates: ReturnType<typeof windowsAgendaTemplates>
+  private readonly saveAgenda: (agenda: ProducerAgenda) => void
   private saveFailed = false
   private closed = false
   private peer?: Peer
@@ -93,30 +99,33 @@ export class WindowsProducer {
     private readonly changed: () => void,
     private readonly send: (command: ProducerCommand) => boolean,
   ) {
-    // Keep edits separate from the public listing, private Planner notes and
-    // the original playlist. A revised playlist replaces the old topic list.
+    // An explicitly saved lineup survives playlist edits. Older agendas and
+    // Dynamic-only edits still follow the playlist revision.
     const playlist = plan?.playlist ?? ''
-    this.seed = digest(playlist)
-    this.file = path.join(dir, 'agendas', digest(JSON.stringify([projectId, plan?.id])) + '.json')
-    let agenda = agendaFromText(playlist)
-    try {
-      const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'))
-      if (saved?.seed === this.seed && Array.isArray(saved.topics))
-        agenda = cleanAgenda({ topics: saved.topics, links: saved.links })
-    } catch {
-      /* No local edits yet. */
-    }
-    this.producer = new LiveProducer(agenda, changed)
+    this.saveAgenda = (agenda) => saveLiveAgenda(dir, projectId, plan?.id, playlist, agenda)
+    const prepared = loadWindowsLineup(dir, projectId, plan?.id, playlist)?.segments
+    const agenda = prepared
+      ? cleanAgenda({ topics: prepared.map((r) => r.topic), links: prepared.map((r) => r.link) })
+      : agendaFromText(playlist)
+    this.producer = new LiveProducer(agenda, changed, { keyGetter: windowsProducerKey })
     this.agendaPage = new WindowsAgenda(changed, this.state)
+    this.guided = new WindowsGuidedShow(
+      this.state,
+      changed,
+      (agenda) => {
+        this.producer.act({ type: 'agenda', agenda })
+        this.sync()
+      },
+      prepared,
+    )
+    this.templates = windowsAgendaTemplates(dir, projectId)
   }
 
-  private saveTopics({ topics, links }: ProducerAgenda): void {
-    // Only the topic names and approved links survive the broadcast. Progress, consent, captions,
-    // frames, chat and suggestions are never saved in this file.
+  private saveTopics(agenda: ProducerAgenda): void {
+    // Keep saved lineup scripts with their matching topics. Progress, consent,
+    // captions, frames, chat and suggestions never go into the lineup.
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true })
-      fs.writeFileSync(this.file + '.tmp', JSON.stringify({ seed: this.seed, topics, links }), { mode: 0o600 })
-      fs.renameSync(this.file + '.tmp', this.file)
+      this.saveAgenda(agenda)
       this.saveFailed = false
     } catch {
       this.saveFailed = true
@@ -125,11 +134,24 @@ export class WindowsProducer {
 
   readyToDirect(mode?: DirectorMode): boolean {
     const p = this.peer
-    return !!p && p.phase === 'connected' && this.allowed(p) && (mode !== 'auto' || this.producer.view().screen)
+    return (
+      !this.guided.locked &&
+      !!p &&
+      p.phase === 'connected' &&
+      this.allowed(p) &&
+      (mode !== 'auto' || this.producer.view().screen)
+    )
   }
 
   private disarm(s: WindowsProducerState, reason: string) {
     if (s.director && s.director.mode !== 'off') s.disarm?.(reason)
+  }
+
+  private videoAvailable(s: WindowsProducerState, selected: ReturnType<typeof selection>) {
+    // A guided cut briefly withdraws the program relay. Keep the existing
+    // transport through that gap, never transmitting an intermediate frame.
+    if (s.switching && this.peer && !selected) return this.peer.screen
+    return (!!s.picture && !this.unavailable) || !!(selected && s.feeds)
   }
 
   sync(action?: ProducerAction): ProducerView | undefined {
@@ -162,9 +184,20 @@ export class WindowsProducer {
       mic: !!s.micPipe,
       title: s.title,
       chat: s.chat,
-      screenAvailable: (!!s.picture && !this.unavailable) || !!(director && s.feeds),
+      screenAvailable: this.videoAvailable(s, director),
       director: director?.mode,
     })
+    if (this.guided.locked && (action?.type === 'agenda' || (action?.type === 'agendaTemplate' && action.op === 'use')))
+      action = undefined
+    if (s.safe && action?.type === 'agendaTemplate') {
+      const current = this.producer.view().agenda
+      const loaded = this.templates.apply(action, current)
+      if (loaded) {
+        // A template change must never trigger a page design or open a preview.
+        this.agendaPage.sync(s, current, { type: 'agendaPage', visible: false })
+        action = { type: 'agenda', agenda: loaded }
+      }
+    }
     // Let a last click on Pause take effect even if the display was lost
     // between the click and this message arriving from the panel.
     if (
@@ -220,10 +253,19 @@ export class WindowsProducer {
         this.peer.context = snapshot
         this.post({ type: 'context', id: this.peer.id, context })
       }
+      // Only a playing private teleprompter subscribes. Rotate the token on
+      // resume to discard pending fragments without restarting the paid peer.
+      if (this.peer && !!s.hostSpeech !== !!this.peer.follow) {
+        this.peer.follow = s.hostSpeech ? { run: randomUUID(), seq: 0 } : undefined
+        this.post({ type: 'follow', id: this.peer.id, run: this.peer.follow?.run ?? null })
+      }
     }
     const current = this.producer.view()
+    const guided = this.guided.sync(s, current.agenda, action?.type === 'guided' ? action : undefined)
+    if (guided) current.guided = guided
     current.agendaPage = this.agendaPage.sync(s, current.agenda, action)
     if (!s.safe) return
+    current.agendaTemplates = this.templates.view
     const d = s.director && this.state().director
     if (d) current.director = { mode: d.mode, status: d.status, sources: d.sources, ready: this.readyToDirect() }
     return this.saveFailed ? { ...current, status: current.status + ' · Agenda edits could not be saved.' } : current
@@ -247,7 +289,7 @@ export class WindowsProducer {
       view.active &&
       peer.director?.signature === authorized?.signature &&
       peer.feeds === (authorized && peer.screen ? state.feeds : undefined) &&
-      peer.screen === (view.screen && ((!!state.picture && !this.unavailable) || !!(authorized && state.feeds)))
+      peer.screen === (view.screen && this.videoAvailable(state, authorized))
     )
   }
 
@@ -256,7 +298,9 @@ export class WindowsProducer {
   async reply(raw: unknown): Promise<string | null> {
     const peer = this.peer
     const r = raw as Partial<ProducerReply> | null
-    if (!peer || r?.id !== peer.id || !this.allowed(peer)) return null
+    if (!peer || r?.id !== peer.id) return null
+    const current = this.state()
+    if (!this.allowed(peer, current)) return null
     switch (r.type) {
       case 'offer': {
         if (peer.phase !== 'starting' || typeof r.sdp !== 'string' || r.sdp.length > 65_536 || !/^v=0\r?\n/.test(r.sdp))
@@ -300,6 +344,7 @@ export class WindowsProducer {
         }
         break
       }
+      case 'hostSpeech':
       case 'agenda':
       case 'direct': {
         const now = Date.now()
@@ -311,6 +356,26 @@ export class WindowsProducer {
           now - r.at > 1500
         )
           break
+        if (r.type === 'hostSpeech') {
+          const follow = peer.follow
+          if (
+            !follow ||
+            !current.hostSpeech ||
+            r.run !== follow.run ||
+            typeof r.seq !== 'number' ||
+            !Number.isSafeInteger(r.seq) ||
+            r.seq <= follow.seq ||
+            typeof r.text !== 'string' ||
+            !r.text ||
+            r.text.length > 4096 ||
+            typeof r.boundary !== 'boolean'
+          )
+            break
+          const boundary = r.boundary || !follow.seq || r.seq !== follow.seq + 1
+          follow.seq = r.seq
+          current.hostSpeech(r.text, boundary)
+          break
+        }
         if (r.type === 'agenda') {
           if (typeof r.visible === 'boolean') {
             this.sync({ type: 'agendaPage', visible: r.visible })
@@ -398,12 +463,12 @@ export class WindowsProducer {
         }
         return
       }
-      if (!s.picture) return
+      if (!s.picture || s.switching) return
       const { pout, masks } = s.picture
       const data = await producerFrame(s.rpc, pout, masks)
       if (this.peer !== peer) return
       const now = this.state()
-      if (!this.allowed(peer, now) || JSON.stringify(now.picture) !== JSON.stringify(s.picture)) return
+      if (now.switching || !this.allowed(peer, now) || JSON.stringify(now.picture) !== JSON.stringify(s.picture)) return
       if (data) {
         peer.missing = 0
         this.post({ id: peer.id, type: 'frame', data, at: Date.now() })
@@ -440,6 +505,7 @@ export class WindowsProducer {
 
   dispose(): void {
     this.closed = true
+    this.guided.dispose()
     this.stopPeer()
     this.agendaPage.dispose()
     this.producer.dispose()

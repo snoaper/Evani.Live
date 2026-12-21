@@ -24,6 +24,7 @@ export function connectCameraEffect(
     },
   })
   const { port1, port2 } = new MessageChannelMain()
+  if (settings.background === 'replace' && settings.backgroundVideo) win.webContents.setAudioMuted(true)
   let closed = false
   let ready = false
   let awaitingFrame = false
@@ -111,6 +112,7 @@ export function connectCameraEffect(
     port1.postMessage({
       background: settings.background,
       backgroundImage: settings.background === 'replace' ? settings.backgroundImage : undefined,
+      backgroundVideo: settings.background === 'replace' ? settings.backgroundVideo : undefined,
     })
   }).catch(failed)
 }

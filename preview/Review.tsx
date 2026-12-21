@@ -12,6 +12,7 @@ import type { StreamListing } from '../src/shared/liveSeo'
 import { PRIVACY_NAME, type LivePrivacy } from '../src/shared/liveStream'
 
 interface Props {
+  lineup?: string
   channel?: string
   discovery?: DiscoveryOptions
   scheduled?: CalendarEvent
@@ -190,6 +191,7 @@ function ReviewPanel(p: Props & { review?: ReturnType<typeof useListingReview> }
         {!review?.open && (
           <>
             <div className="ev-check-list">
+              {!!p.lineup && <div style={{ whiteSpace: 'normal' }}>{p.lineup}</div>}
               <div className="ev-review-source">
                 <span title={p.source}>{p.source}</span>
                 <span>Camera {p.camera ? 'on' : 'off'}</span>

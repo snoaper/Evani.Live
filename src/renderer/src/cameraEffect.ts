@@ -1,7 +1,8 @@
 import type { ImageSegmenter } from '@mediapipe/tasks-vision'
 import type { CamSettings } from '../../shared/phoneCam'
+import { openCameraVideo } from './cameraVideo'
 
-type Options = Pick<CamSettings, 'background' | 'backgroundImage'>
+type Options = Pick<CamSettings, 'background' | 'backgroundImage' | 'backgroundVideo'>
 export interface CameraEffect {
   paint(source: CanvasImageSource, canvas: HTMLCanvasElement): void
   close(): void
@@ -65,9 +66,9 @@ function loadSegmenter(): Promise<ImageSegmenter> {
 
 // The source is already upright. Both preview and broadcast crop the final composite,
 // so the replacement stays upright and follows the same zoom and corner radius.
-export async function createCameraEffect(settings: Options): Promise<CameraEffect> {
+export async function createCameraEffect(settings: Options, externalVideo?: HTMLVideoElement, signal?: AbortSignal): Promise<CameraEffect> {
   if (settings.background !== 'blur' && settings.background !== 'replace') throw Error('Select a camera background')
-  const picture = settings.background === 'replace' ? new Image() : null
+  const picture = settings.background === 'replace' && !externalVideo && !settings.backgroundVideo ? new Image() : null
   if (picture) {
     if (!settings.backgroundImage?.startsWith('data:image/jpeg;base64,')) throw Error('Choose a background image')
     picture.src = settings.backgroundImage
@@ -77,13 +78,25 @@ export async function createCameraEffect(settings: Options): Promise<CameraEffec
   const mask = layer(256, 256)
   const alpha = mask.createImageData(256, 256)
   const foreground = layer(1, 1)
-  const segmenter = await loadSegmenter()
+  // The local studio can bring its own decoded clip. Windows opens the
+  // selected silent asset here, once per preview or active program camera.
+  const clip = settings.background === 'replace' && !externalVideo && settings.backgroundVideo
+    ? await openCameraVideo(settings.backgroundVideo, signal) : undefined
+  const video = settings.background === 'replace' ? externalVideo ?? clip?.video : undefined
+  const segmenter = await loadSegmenter().catch(error => {
+    clip?.close()
+    throw error
+  })
   let timestamp = -1
   return {
     paint(source, canvas) {
       const { width, height } = canvas
       const out = canvas.getContext('2d')
       if (!out || !width || !height) throw Error('Camera picture unavailable')
+      if (video?.error) throw Error('Background media unavailable')
+      // At the loop boundary Chromium may seek before the next frame is
+      // ready. Retain the last complete composite, never an unmasked frame.
+      if (video && video.readyState < 2) return
       input.drawImage(source, 0, 0, 256, 256)
       timestamp = Math.max(timestamp + 1, Math.round(performance.now()))
       let ready = false
@@ -103,23 +116,30 @@ export async function createCameraEffect(settings: Options): Promise<CameraEffec
       foreground.drawImage(mask.canvas, 0, 0, width, height)
       foreground.globalCompositeOperation = 'source-in'
       foreground.drawImage(source, 0, 0, width, height)
-      out.save()
-      if (picture) {
-        const scale = Math.max(width / picture.naturalWidth, height / picture.naturalHeight)
-        const w = picture.naturalWidth * scale, h = picture.naturalHeight * scale
-        out.drawImage(picture, (width - w) / 2, (height - h) / 2, w, h)
+      const backdrop = video ?? picture
+      if (backdrop) {
+        const bw = video?.videoWidth ?? picture?.naturalWidth ?? 0
+        const bh = video?.videoHeight ?? picture?.naturalHeight ?? 0
+        if (!bw || !bh) throw Error('Background media unavailable')
+        const scale = Math.max(width / bw, height / bh)
+        const w = bw * scale, h = bh * scale
+        out.drawImage(backdrop, (width - w) / 2, (height - h) / 2, w, h)
       } else {
         // Blur the reduced picture, with overscan to avoid transparent borders.
+        out.save()
         const radius = Math.max(3, height / 40)
         const pad = 3 * radius
         out.fillStyle = '#171a20'
         out.fillRect(0, 0, width, height)
         out.filter = 'blur(' + radius + 'px)'
         out.drawImage(input.canvas, -pad, -pad, width + 2 * pad, height + 2 * pad)
+        out.restore()
       }
-      out.restore()
       out.drawImage(foreground.canvas, 0, 0)
     },
-    close: () => segmenter.close(),
+    close() {
+      clip?.close()
+      segmenter.close()
+    },
   }
 }

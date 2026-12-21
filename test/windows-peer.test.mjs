@@ -82,9 +82,32 @@ function fixture(t) {
     document,
   )
   const status = t.mock.fn()
-  const start = (screen, director = false) => module.exports.startWindowsPeer({ status }, screen, director)
-  return { start, audio, video, sources, images, drawing, calls, peer, context, document, canvas, status }
+  const hostSpeech = t.mock.fn()
+  const start = (screen, director = false) => module.exports.startWindowsPeer({ status, hostSpeech }, screen, director)
+  return { start, audio, video, sources, images, drawing, calls, peer, context, document, canvas, status, hostSpeech }
 }
+
+test('host speech is private to the running Windows audio graph and stops on close', (t) => {
+  const { start, calls, hostSpeech, context } = fixture(t)
+  const stream = start(false)
+  const speak = calls[2].hostSpeech
+  speak('Wel', true)
+  speak('come', false)
+  context.state = 'suspended'
+  speak(' muted', false)
+  context.state = 'running'
+  speak('again', false)
+  stream.close()
+  speak(' late', false)
+  assert.deepEqual(
+    hostSpeech.mock.calls.map((c) => c.arguments),
+    [
+      ['Wel', true],
+      ['come', false],
+      ['again', true],
+    ],
+  )
+})
 
 test('Windows relay emits signed LE mono PCM, caps backlog and releases sources on close', (t) => {
   const { start, audio, sources, calls, peer, document, context, status } = fixture(t)

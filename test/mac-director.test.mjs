@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { setImmediate as flush } from 'node:timers/promises'
 import { buildSync } from 'esbuild'
 import { Children, isValidElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -12,7 +13,7 @@ const code = buildSync({
   write: false,
   platform: 'node',
   format: 'cjs',
-  external: ['react'],
+  external: ['react', '../src/renderer/src/cameraEffect'],
   jsx: 'automatic',
 }).outputFiles[0].text
 
@@ -75,6 +76,9 @@ class Stream {
   getVideoTracks() {
     return this.tracks
   }
+  getTracks() {
+    return this.tracks
+  }
 }
 function source(id) {
   const track = Object.assign(new EventTarget(), {
@@ -85,13 +89,14 @@ function source(id) {
   })
   return { srcObject: new Stream([track]) }
 }
-function fixture(t) {
+function fixture(t, savedCamera) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 1_000_000 })
   const react = hooks(t)
   const program = Object.freeze({ width: 1080, height: 1920 })
   const track = { stop: t.mock.fn() }
   const board = {
     captureStream(fps) {
+      if (fps === 20) return new Stream([{ readyState: 'live', enabled: true, stop() {} }])
       assert.equal(fps, 2)
       return new Stream([track])
     },
@@ -141,13 +146,35 @@ function fixture(t) {
   }
   const mediaDevices = Object.assign(new EventTarget(), { enumerateDevices: async () => [] })
   const module = { exports: {} }
-  new Function('module', 'require', 'window', 'navigator', 'document', 'MediaStream', code)(
+  const indexedDB = {
+    open() {
+      const request = {
+        result: {
+          close() {},
+          transaction() {
+            const tx = {
+              objectStore: () => ({ get: (key) => ({ result: key === 'studio' ? savedCamera : undefined }) }),
+            }
+            queueMicrotask(() => tx.oncomplete())
+            return tx
+          },
+        },
+      }
+      queueMicrotask(() => request.onsuccess())
+      return request
+    },
+  }
+  new Function('module', 'require', 'window', 'navigator', 'document', 'MediaStream', 'indexedDB', code)(
     module,
-    (id) => (id === 'react' ? react : require(id)),
+    (id) => {
+      if (id.endsWith('/cameraEffect')) return { createCameraEffect: async () => ({ paint() {}, close() {} }) }
+      return id === 'react' ? react : require(id)
+    },
     new EventTarget(),
     { mediaDevices },
     document,
     Stream,
+    indexedDB,
   )
   const { useDirector, producerPicture } = module.exports
   const p = {
@@ -173,6 +200,8 @@ function fixture(t) {
     assert.equal(checkbox.props.disabled, false)
     checkbox.props.onChange({ currentTarget: { checked } })
     await Promise.resolve()
+    render()
+    await flush()
     return render()
   }
   function direct(shot, origin = 'auto', options = { slot: 1 }) {
@@ -233,6 +262,31 @@ test('private silent board fits portrait program, clears unchecked previews and 
   tick(500)
   assert.equal(images.length, 0)
   assert.equal(track.stop.mock.callCount(), 1)
+})
+
+test('a saved camera background applies to both the private board and directed shot, never to the screen', async (t) => {
+  const { choose, check, start, images, direct, videos } = fixture(t, { active: 'blur', presets: [] })
+  choose('Voice only')
+  await check(0)
+  await check(1)
+  const [approved, source, masked, screen] = videos
+  start()
+  assert.equal(images[1].image, masked)
+  assert.equal(images[2].image, screen)
+  assert.ok(!images.some((draw) => draw.image === source || draw.image === approved))
+  assert.equal(direct('host', 'voice', {}).shot.video, masked)
+  assert.equal(direct('screen', 'voice').shot.video, screen)
+})
+
+test('a missing saved camera asset leaves approved screen cuts usable without leaking raw camera pixels', async (t) => {
+  const { choose, check, start, labels, direct } = fixture(t, { active: 'missing', presets: [] })
+  choose('Voice only')
+  await check(0)
+  await check(1)
+  start()
+  assert.deepEqual(labels, ['PROGRAM', 'SCREEN 1'])
+  assert.equal(direct('host', 'voice', {}).shot, undefined)
+  assert.equal(direct('screen', 'voice').name, 'Screen 1')
 })
 
 test('off by default, per-screen privacy confirmation and voice without video', async (t) => {

@@ -24,6 +24,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 // listener, home directory and all non-intro services at build time. No login,
 // YouTube event, capture, or access to the user's real studio storage.
 const mocks = new Map([
+  ['./macProducerKey', 'export const createMacProducerKey = () => ({current:()=>undefined})'],
+  ['../src/main/codexScript', 'export const rewriteScript = async () => ""'],
   ['node:http', 'export let route; export const createServer = fn => ({listen(){route=fn}})'],
   ['../src/main/codexAgenda', 'export const designCodexAgenda = async brief => ({headline:brief.title})'],
   ['../src/main/codexThumbnails', 'export const generateThumbnails = async title => [title, "second", "third"]'],
@@ -32,6 +34,7 @@ const mocks = new Map([
     './youtube',
     [
       'let live=false; export const setLive = value => { live=value }',
+      'export const currentStyleAccount = () => false, studioSpeakingProfile = async () => ({cancelled:true})',
       'export const producerBroadcast = () => null, isBroadcasting = () => live',
       'export const youtube = async () => ({ accepted: true })',
       'export class StaleAccount extends Error {}',
@@ -411,4 +414,94 @@ test('only the current studio can ask the subscription designer for an agenda st
   const brief={title:'Microphone test',topics:['Warm-up']}
   assert.equal((await h.post(path,brief,{'x-evani-window':randomUUID()})).status,423)
   assert.deepEqual((await h.post(path,brief)).json(),{style:{headline:brief.title}})
+})
+
+test('named Mac intros reuse media, survive replacement and removal, and preserve the start switch', async t => {
+  const h = await fixture(t)
+  const template = data => h.post('/intro/template', data)
+  const original = (await h.save()).json().clip
+  await h.restart() // Open an existing single-clip store
+  const saved = (await template({ id: original.id, kind: 'saveTemplate', label: '  Friday   night  ' })).json()
+  const templateId = saved.templates[0].id
+  assert.deepEqual(saved, { clip: original, templates: [{ id: templateId, label: 'Friday night', current: true }] })
+  assert.equal(h.files().length, 1)
+  assert.equal((await h.media(templateId)).status, 404)
+  const other = (await h.save(original.id, webm, { 'content-type': 'video/webm', 'x-evani-name': 'Other.webm' })).json()
+  assert.equal(other.templates[0].current, false)
+  assert.equal(h.files().length, 2)
+  await h.restart()
+  assert.equal(h.files().length, 2)
+  assert.equal((await h.media(original.id)).status, 404)
+  const disabled = (await h.post('/intro/config', { id: other.clip.id, enabled: false })).json().clip
+  const use = id => template({ id, templateId, kind: 'useTemplate' })
+  assert.equal((await use(other.clip.id)).status, 409)
+  const selected = (await use(disabled.id)).json()
+  assert.equal(selected.clip.enabled, false)
+  assert.equal(selected.clip.name, original.name)
+  assert.notEqual(selected.clip.id, original.id)
+  assert.deepEqual((await h.media(selected.clip.id)).body, mp4)
+  assert.equal((await h.post('/youtube/start', { introId: original.id })).status, 412)
+  await h.post('/intro/remove', { id: selected.clip.id })
+  assert.equal(await h.state(), null)
+  await h.restart()
+  assert.equal(h.files().length, 1)
+  const restored = (await use('none')).json().clip
+  assert.equal(restored.enabled, false)
+  const removed = await template({ kind: 'removeTemplate', id: restored.id, templateId })
+  assert.deepEqual(removed.json(), { clip: restored })
+  assert.equal((await use(restored.id)).status, 409)
+  assert.deepEqual((await h.media(restored.id)).body, mp4)
+  await h.post('/intro/remove', { id: restored.id })
+  assert.equal(h.files().length, 0)
+})
+
+test('Mac intro templates reject live changes, broken media, duplicate names and arbitrary files', async t => {
+  const h = await fixture(t)
+  const clip = (await h.save()).json().clip
+  const template = data => h.post('/intro/template', { id: clip.id, ...data })
+  const save = label => template({ kind: 'saveTemplate', label, file: '../../not-a-template.mp4' })
+  const { templates } = (await save('My show')).json()
+  assert.deepEqual((await h.media(clip.id)).body, mp4)
+  for (const bad of ['my SHOW', '', 12, 'a'.repeat(61), 'hidden\nfields'])
+    assert.equal((await save(bad)).status, 400)
+  const templateId = templates[0].id
+  const use = { kind: 'useTemplate', templateId }
+  assert.equal((await template({ ...use, templateId: '../../outside' })).status, 409)
+  h.setLive(true)
+  for (const kind of ['useTemplate','removeTemplate','saveTemplate'])
+    assert.equal((await template({ kind, templateId, label: 'Live' })).status, 423)
+  h.setLive(false)
+  const next = (await h.save(clip.id)).json().clip
+  const stored = JSON.parse(readFileSync(join(h.root, 'intro.json'), 'utf8'))
+  rmSync(join(h.root, stored.templates[0].entry.asset + '.media'))
+  assert.equal((await template({ ...use, id: next.id })).status, 404)
+  assert.deepEqual(await h.state(), next)
+  assert.equal((await template({ kind: 'removeTemplate', templateId, id: next.id })).status, 200)
+  assert.deepEqual(await h.state(), next)
+})
+
+test('Mac validates stored template references before cleanup and never removes a retained asset', async t => {
+  const h = await fixture(t)
+  const { id } = (await h.save()).json().clip
+  for (const label of ['First', 'Second']) {
+    assert.equal((await h.post('/intro/template', { id, kind: 'saveTemplate', label })).status, 200)
+  }
+  await h.post('/intro/remove', { id })
+  assert.equal(h.files().length, 1)
+  const manifest = join(h.root, 'intro.json')
+  const original = readFileSync(manifest, 'utf8')
+  const stored = JSON.parse(original)
+  stored.templates[0].entry.asset = '../../outside'
+  writeFileSync(manifest, JSON.stringify(stored))
+  await h.restart()
+  assert.equal((await h.post('/intro/state')).status, 503)
+  assert.equal(h.files().length, 1)
+  writeFileSync(manifest, original)
+  await h.restart()
+  const { templates } = (await h.post('/intro/state')).json()
+  for (const [i, template] of templates.entries()) {
+    const removed = await h.post('/intro/template', { id: 'none', kind: 'removeTemplate', templateId: template.id })
+    assert.equal(removed.status, 200)
+    assert.equal(h.files().length, i === 0 ? 1 : 0)
+  }
 })

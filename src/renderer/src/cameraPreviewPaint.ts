@@ -12,7 +12,7 @@ export function cameraPreviewPaint(
   const context = canvas.getContext('2d', { alpha: false, desynchronized: true })
   const enabled = !!settings?.background && settings.background !== 'off'
   let closed = false
-  let started = false
+  let loading: AbortController | undefined
   let effect: Awaited<ReturnType<typeof createCameraEffect>> | undefined
   let source: HTMLCanvasElement | undefined
   let last = ''
@@ -26,6 +26,13 @@ export function cameraPreviewPaint(
     effect?.close()
     effect = undefined
   }
+  function releaseEffect() {
+    loading?.abort()
+    loading = undefined
+    effect?.close()
+    effect = undefined
+    source = undefined
+  }
   function paint(frame: VideoFrame | ImageBitmap, width: number, height: number, processed = false) {
     if (closed || !context) return
     // Drop a final composited packet from before an Off switch.
@@ -35,17 +42,20 @@ export function cameraPreviewPaint(
       canvas.height = height
     }
     if (!enabled || processed) {
+      // The program camera now provides the composite. Retire any local
+      // decoder and mask model that were active before the handoff.
+      if (loading) releaseEffect()
       context.drawImage(frame, 0, 0)
       status('')
       return
     }
-    if (!started) {
-      started = true
+    if (!loading) {
+      const request = loading = new AbortController()
       status('Preparing camera background…')
-      createCameraEffect(settings).then((model) => {
-        if (closed) model.close()
+      createCameraEffect(settings, undefined, request.signal).then((model) => {
+        if (closed || loading !== request) model.close()
         else effect = model
-      }, fail)
+      }, () => { if (loading === request) fail() })
     }
     if (!effect) return
     try {
@@ -69,9 +79,7 @@ export function cameraPreviewPaint(
   }
   function close() {
     closed = true
-    effect?.close()
-    effect = undefined
-    source = undefined
+    releaseEffect()
   }
   return { paint, close }
 }

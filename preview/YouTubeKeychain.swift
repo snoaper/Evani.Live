@@ -7,9 +7,14 @@ import Security
 @main
 struct YouTubeKeychain {
     private static let limit = 32 * 1024
+#if OPENAI_KEY
+    private static let service = "live.evani.studio.openai"
+#else
+    private static let service = "live.evani.studio.youtube"
+#endif
     private static let identity: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "live.evani.studio.youtube",
+        kSecAttrService as String: service,
         kSecAttrAccount as String: "desktop-v1",
         kSecAttrSynchronizable as String: false,
         kSecUseDataProtectionKeychain as String: false,
@@ -82,7 +87,11 @@ struct YouTubeKeychain {
             guard code == errSecItemNotFound else { return 1 }
             var item = identity
             item[kSecUseKeychain as String] = keychain
+#if OPENAI_KEY
+            item[kSecAttrLabel as String] = "Evani Live · OpenAI"
+#else
             item[kSecAttrLabel as String] = "Evani Live · YouTube"
+#endif
             item[kSecValueData as String] = payload
             return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? 0 : 1
         case "delete":

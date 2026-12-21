@@ -1,3 +1,4 @@
+import { readCodexJSON, textJobArgs } from './codexJSON'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -70,26 +71,7 @@ const style = z.strictObject({
 })
 
 function readStyle(output: string): AgendaStyle {
-  let message: string | undefined
-  let completed = false
-  for (const line of output.trim().split('\n')) {
-    if (!line.trim()) continue
-    const event = JSON.parse(line)
-    if (completed) throw Error()
-    if (event.type === 'thread.started' || event.type === 'turn.started') continue
-    if (event.type === 'turn.completed') {
-      completed = true
-      continue
-    }
-    if (event.type !== 'item.started' && event.type !== 'item.completed') throw Error()
-    if (event.item.type === 'reasoning') continue
-    if (event.item.type !== 'agent_message') throw Error()
-    if (event.type === 'item.started') continue
-    if (message !== undefined || typeof event.item.text !== 'string' || event.item.text.length > 1024) throw Error()
-    message = event.item.text
-  }
-  if (!completed || !message) throw Error()
-  const result = style.parse(JSON.parse(message))
+  const result = style.parse(readCodexJSON(output, 1024))
   if (
     (contrastRatio(result.background, '#ffffff') ?? 0) < 7 ||
     (contrastRatio(result.background, result.accent) ?? 0) < 4.5
@@ -114,19 +96,7 @@ ${JSON.stringify({ channel, title, topics })}`
   running = true
   try {
     const output = await subscriptionJob('agenda', async (cwd) => {
-      const flags = [
-        'features.apps=false',
-        'features.plugins=false',
-        'features.hooks=false',
-        'features.unified_exec=false',
-        'features.view_image=false',
-        'features.image_generation=false',
-        'features.multi_agent_v2=false',
-        'features.multi_agent=false',
-        'mcp_servers={}',
-        'project_doc_max_bytes=0',
-      ]
-      const args = flags.flatMap((flag) => ['-c', flag])
+      const args = textJobArgs()
       const options = { flag: 'wx', mode: 0o600 }
       for (const image of images) {
         await writeFile(join(cwd, image.file), image.bytes, options)

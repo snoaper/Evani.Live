@@ -270,5 +270,14 @@ export function useAgendaPage({ agenda, links, title, accountRevision, safe, ide
     </section>
   )
   const overlay = opened && <Preview html={html} onAir={!!poster} hide={hide} />
-  return { panel, overlay, voice, hide, poster }
+  // Loading even an identical template starts a private agenda. A matching
+  // cached layout can be reused, but the prior broadcast permission cannot.
+  function resetVoice() {
+    hide()
+    setConsent(undefined)
+    job.current?.abort()
+    job.current = undefined
+    setBuilding(false)
+  }
+  return { panel, overlay, voice, hide, resetVoice, poster }
 }

@@ -21,6 +21,7 @@ function fixture(t, { video = true, exchange, gathering = false } = {}) {
   const requests = [],
     statuses = [],
     cuts = [],
+    host = [],
     agendas = [],
     cues = [],
     sent = []
@@ -81,6 +82,7 @@ function fixture(t, { video = true, exchange, gathering = false } = {}) {
       return exchange ? exchange() : 'answer'
     },
     direct: (command) => cuts.push(command),
+    hostSpeech: (text, boundary) => host.push([text, boundary]),
     agenda: (visible) => agendas.push(visible),
     cue: (cue) => cues.push(cue),
     status: (state) => statuses.push(state),
@@ -108,11 +110,44 @@ function fixture(t, { video = true, exchange, gathering = false } = {}) {
     context,
     input,
     cuts,
+    host,
     agendas,
     audioTrack,
     videoTrack,
   }
 }
+
+test('only fresh host input reaches the reader, without waiting for the end of a sentence', async (t) => {
+  const x = fixture(t, { video: false })
+  await setImmediate()
+  x.input('before', 0, 0)
+  x.emit('session.started')
+  x.context('Show', [{ id: 'public', text: 'chat words' }])
+  x.delta('Check: Assistant words.', 0, 1)
+  x.input('Teles', 1, 200)
+  x.input('cope ', 200, 320)
+  x.input('late', 0, 100)
+  x.input('future', 6000, 6100)
+  x.input({}, 321, 322)
+  assert.deepEqual(x.host, [
+    ['Teles', true],
+    ['cope ', false],
+  ])
+  x.audioTrack.enabled = false
+  x.input('muted', 320, 500)
+  x.audioTrack.enabled = true
+  x.input('lenses', 510, 750)
+  x.input(' and mirrors', 2000, 2250)
+  t.mock.timers.tick(6000)
+  x.input('too old', 2250, 2350)
+  x.peer.close()
+  x.input('after', 6000, 6100)
+  assert.deepEqual(x.host.slice(2), [
+    ['lenses', true],
+    [' and mirrors', true],
+  ])
+  assert.doesNotMatch(JSON.stringify(x.sent), /Teles|mirrors/)
+})
 
 test('negotiates only local tracks, keeps assistant silent, waits for session.started and closes once', async (t) => {
   const x = fixture(t, { gathering: true })

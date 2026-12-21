@@ -1,7 +1,7 @@
 // Private video only. Device ids and source names stay in the studio process.
 // Host approvals are supplied by the studio, never by a model or the renderer.
 import { spawn, type ChildProcess } from 'node:child_process'
-import { isCameraSourceId, webcamNameOf, webcamSourceId, type CamSettings } from '../shared/phoneCam'
+import { cameraEffectChanged, cameraSettingsFor, isCameraSourceId, webcamNameOf, webcamSourceId, type CamSettings } from '../shared/phoneCam'
 import type { Rect } from '../shared/liveLayout'
 import type { LineRpc } from './desktopProbeCore'
 import { createJpegReader } from './cameraEffectCore'
@@ -96,8 +96,7 @@ function approved(inputs: DirectorInputs, ids: Set<string>) {
 function sameInput(a: DirectorSourceInput, b: DirectorSourceInput | undefined, previous: CamSettings, now: CamSettings) {
   return !!b && a.id === b.id && a.slot === b.slot && a.kind === b.kind &&
     JSON.stringify(a.relay) === JSON.stringify(b.relay) && JSON.stringify(a.screen) === JSON.stringify(b.screen) &&
-    (a.kind !== 'camera' || (previous.turn === now.turn && previous.background === now.background &&
-      (now.background !== 'replace' || previous.backgroundImage === now.backgroundImage)))
+    (a.kind !== 'camera' || !cameraEffectChanged(cameraSettingsFor(previous, a.id), cameraSettingsFor(now, a.id)))
 }
 
 // Each private grab lives for at most a few seconds without the next approved
@@ -174,11 +173,12 @@ export class DirectorFeeds {
   private start(source: DirectorSourceInput, input: DirectorInputs) {
     const id = source.id
     if (this.grabs.has(id) || this.closing.has(id) || (this.cooldown.get(id) ?? 0) > Date.now()) return
-    const args = directorGrabArgs(source, input.cam)
+    const cam = cameraSettingsFor(input.cam, id)
+    const args = directorGrabArgs(source, cam)
     if (!args || !input.ffmpeg) return
     try {
       const proc = this.deps.open(input.ffmpeg, args)
-      const grab: Grab = { proc, source: structuredClone(source), cam: { ...input.cam } }
+      const grab: Grab = { proc, source: structuredClone(source), cam: { ...cam } }
       this.grabs.set(id, grab)
       const failed = () => {
         if (this.grabs.get(id) !== grab) return
@@ -192,7 +192,7 @@ export class DirectorFeeds {
             jpeg[0] !== 255 || jpeg[1] !== 216 || jpeg[2] !== 255 || jpeg.at(-2) !== 255 || jpeg.at(-1) !== 217) return
         grab.frame = { jpeg, at: Date.now() }
       }
-      if (source.kind === 'camera' && input.cam.background && input.cam.background !== 'off') {
+      if (source.kind === 'camera' && cam.background && cam.background !== 'off') {
         // Only the compositor may publish pixels while an effect is requested.
         void this.deps.effect(proc, grab.cam, accept, failed).catch(failed)
       } else {

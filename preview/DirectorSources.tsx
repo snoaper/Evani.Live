@@ -1,4 +1,5 @@
-import { useLayoutEffect, useReducer, useState } from 'react'
+import { Fragment, useLayoutEffect, useReducer, useState } from 'react'
+import { useCameraBackgrounds } from './CameraBackground'
 
 type Screen = { id: string; name: string; video: HTMLVideoElement }
 type Inputs = { enabled: boolean; camera?: HTMLVideoElement; screens: Screen[] }
@@ -292,6 +293,20 @@ export function useDirectorSources({ enabled, camera, screens }: Inputs) {
     return () => clearInterval(safety)
   }, [session, enabled, camera, screens, devices])
 
+  const raw = enabled ? session.feeds : noFeeds
+  const background = useCameraBackgrounds(raw.filter((f) => f.kind === 'camera').map((f) => f.video))
+  const [pictures] = useState(() => new WeakMap<Feed, Feed>())
+  const feeds = raw.flatMap((feed) => {
+    if (feed.kind === 'screen') return [feed]
+    const video = background(feed.video).video
+    if (!video) return []
+    let presented = pictures.get(feed)
+    if (presented?.video !== video) {
+      presented = { ...feed, video }
+      pictures.set(feed, presented)
+    }
+    return [presented]
+  })
   const panel = enabled && (
     <section className="ep-sources" aria-label="Director sources">
       <b>Director sources</b>
@@ -303,25 +318,28 @@ export function useDirectorSources({ enabled, camera, screens }: Inputs) {
         const approval = session.approvals.get(choice.key)
         const camera = choice.kind === 'camera'
         return (
-          <label key={choice.key}>
-            <input
-              type="checkbox"
-              checked={!!approval}
-              disabled={!approval && !session.free(choice.kind)}
-              onChange={(e) => void session.toggle(choice, e.currentTarget.checked)}
-            />
-            {approval && (
-              <strong>
-                {camera ? 'Camera' : 'Screen'} {approval.slot}
-                {camera && approval.slot === 1 && ' · Host'}
-              </strong>
-            )}
-            <span>
-              {choice.name}
-              {!camera && ' · I confirm Evani and my private notes are outside this capture.'}
-            </span>
-            {approval && !approval.feed && ' · Opening…'}
-          </label>
+          <Fragment key={choice.key}>
+            <label>
+              <input
+                type="checkbox"
+                checked={!!approval}
+                disabled={!approval && !session.free(choice.kind)}
+                onChange={(e) => void session.toggle(choice, e.currentTarget.checked)}
+              />
+              {approval && (
+                <strong>
+                  {camera ? 'Camera' : 'Screen'} {approval.slot}
+                  {camera && approval.slot === 1 && ' · Host'}
+                </strong>
+              )}
+              <span>
+                {choice.name}
+                {!camera && ' · I confirm Evani and my private notes are outside this capture.'}
+              </span>
+              {approval && !approval.feed && ' · Opening…'}
+            </label>
+            {camera && approval?.feed && background(approval.feed.video).panel}
+          </Fragment>
         )
       })}
       {!session.options.some((o) => o.kind === 'camera') && <p>Turn on the studio camera to see available cameras.</p>}
@@ -329,5 +347,12 @@ export function useDirectorSources({ enabled, camera, screens }: Inputs) {
       {session.notice && <p role="status">{session.notice}</p>}
     </section>
   )
-  return { panel, feeds: enabled ? session.feeds : noFeeds }
+  return {
+    panel,
+    feeds,
+    changingBackground: (feed: Feed) =>
+      feed.kind === 'camera' &&
+      !feeds.includes(feed) &&
+      raw.some((source) => source.valid === feed.valid && source.valid()),
+  }
 }

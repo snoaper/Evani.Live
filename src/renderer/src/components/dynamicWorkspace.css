@@ -166,9 +166,23 @@ dialog.dw {
   background-size: cover;
   background-position: center;
 }
-.dw .dw-wrap > .dw-screen {
+.dw .dw-capture {
+  outline: none;
+}
+.dw .dw-capture > .dw-screen {
   border-radius: 14px;
   outline: 1px solid #ffffff24;
+}
+.dw[data-locked='true'] .dw-capture > .dw-screen {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.dw[data-locked='true'] .dw-focus {
+  font-weight: 650;
+  color: var(--mint);
+}
+.dw[data-locked='true'] :is(.dw-bar div, .tp-bar, .dw-controls) {
+  opacity: 0.6;
 }
 .dw .dw-app {
   width: 76%;

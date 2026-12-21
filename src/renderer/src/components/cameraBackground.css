@@ -13,23 +13,27 @@
 .ev-camera-background > strong {
   font-weight: 600;
 }
+.ev-camera-background .ev-background-row,
 .ev-camera-background .ev-background-modes,
 .ev-camera-background .ev-background-photo {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: 1fr 1fr 1.5fr 1.15fr;
   align-items: center;
   gap: 5px;
 }
 .ev-camera-background .ev-background-photo {
   grid-template-columns: 44px 1fr auto;
 }
-.ev-camera-background img {
+.ev-camera-background .ev-background-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.ev-camera-background :is(img, video) {
   width: 44px;
   height: 32px;
   object-fit: cover;
   border-radius: 6px;
 }
-.ev-camera-background :is(.ev-background-modes, .ev-background-photo) button[type='button'] {
+.ev-camera-background :is(select, input[type='text'], button[type='button']) {
   font:
     600 12px/1.35 system-ui,
     sans-serif;
@@ -40,6 +44,14 @@
   color: #e7edf5;
   background: #252e39;
   cursor: pointer;
+}
+.ev-camera-background :is(select, input[type='text']) {
+  width: 100%;
+  box-sizing: border-box;
+  text-overflow: ellipsis;
+}
+.ev-camera-background input[type='text'] {
+  cursor: text;
 }
 .ev-camera-background .ev-background-modes button[aria-pressed='true'][type='button'] {
   color: #6afad2;

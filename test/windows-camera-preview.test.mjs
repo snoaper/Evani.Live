@@ -37,8 +37,8 @@ async function load() {
           export { backgroundPhoto } from './src/renderer/src/components/CameraBackground'
           export { cameraPreviewPaint } from './src/renderer/src/cameraPreviewPaint'
           export { openPreview } from './src/renderer/src/phoneCamPreview'
-          export const render = (cam, phase = 'idle') => renderToStaticMarkup(
-            <CameraBackground view={{settings: {cam}, phase}} pid="p" busy={{}} />
+          export const render = (cam, phase = 'idle', cameraId) => renderToStaticMarkup(
+            <CameraBackground view={{settings: {cam, cameraId}, phase}} pid="p" busy={{}} />
           )
         `,
       },
@@ -65,6 +65,25 @@ test('background controls reflect settings, expose an image picker and flag imme
   assert.match(replace, /Change image/)
   assert.match(replace, /Remove saved background image/)
   assert.match(replace, /go on air immediately/)
+})
+
+test('named video template controls follow only the selected camera', () => {
+  const clip = 'f'.repeat(32) + '.mp4'
+  const cam = { backgroundLibrary: {
+    styles: [{ background: 'replace', backgroundVideo: clip }],
+    cameras: { 'webcam:61': 0 },
+    templates: [{ name: 'Moving lights', index: 0 }],
+  } }
+  const active = render(cam, 'idle', 'webcam:61')
+  assert.match(active, /aria-pressed="true">Video/)
+  assert.match(active, /Moving lights/)
+  assert.match(active, /Change video/)
+  assert.match(active, /Save as template/)
+  assert.match(active, /camera-video\//)
+  const fresh = render(cam, 'idle', 'webcam:62')
+  assert.match(fresh, /aria-pressed="true">Off/)
+  assert.match(fresh, /Moving lights/)
+  assert.ok(!fresh.includes(clip))
 })
 
 test('camera background files are type and size limited, resized and re-encoded before saving', async (t) => {

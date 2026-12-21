@@ -74,6 +74,12 @@ function environment(launcher: Launcher) {
 type Job = { prompt: string; args?: string[] }
 const messages = {
   thumbnails: { signIn, incomplete, timeout, duration: 405_000 },
+  script: {
+    signIn: 'Sign in to Codex with ChatGPT on this computer to rewrite scripts.',
+    incomplete: 'Codex could not rewrite this script. Check your Codex usage and try again.',
+    timeout: 'The rewrite timed out. Your original script is unchanged.',
+    duration: 90_000,
+  },
   agenda: {
     signIn: 'Sign in to Codex with ChatGPT on this computer to design the agenda.',
     incomplete: 'Codex could not design the agenda. Check your Codex usage and try again.',

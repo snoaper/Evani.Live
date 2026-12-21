@@ -7,8 +7,10 @@ type Bridge = Pick<Window['studio'], 'onProducerCommand' | 'producerReply'>
 export function attachWindowsProducer(bridge: Bridge) {
   let current = ''
   let peer: ReturnType<typeof startWindowsPeer> | undefined
+  let follow: { run: string; seq: number } | undefined
   const close = () => {
     current = ''
+    follow = undefined
     const previous = peer
     peer = undefined
     previous?.close()
@@ -36,6 +38,14 @@ export function attachWindowsProducer(bridge: Bridge) {
               },
               cue(cue) {
                 if (current === id) void bridge.producerReply({ id, type: 'cue', cue }).catch(() => reportFailure(id))
+              },
+              hostSpeech(text, boundary) {
+                if (current !== id || !follow) return
+                const { run } = follow
+                const seq = ++follow.seq
+                void bridge
+                  .producerReply({ id, type: 'hostSpeech', run, seq, text, boundary, at: Date.now() })
+                  .catch(() => reportFailure(id))
               },
               direct(command) {
                 if (current !== id || !message.context.director || message.context.director === 'off') return
@@ -65,6 +75,9 @@ export function attachWindowsProducer(bridge: Bridge) {
         }
         case 'context':
           return peer?.context(message.context)
+        case 'follow':
+          follow = message.run ? { run: message.run, seq: 0 } : undefined
+          return
         case 'audio':
           return Date.now() - message.at < 500 && peer?.audio(message.data)
         case 'frame':

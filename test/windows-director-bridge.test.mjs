@@ -171,6 +171,75 @@ function fixture(t) {
   return { engine, state, connect, start, make, requested, sent, replies, peers, pages, channels, reasons, commands }
 }
 
+test('only an active private reader receives fresh ordered host fragments over an existing connection', async (t) => {
+  const { engine, state, connect, peers, sent, replies, commands } = fixture(t)
+  const speech = []
+  const receive = (text, boundary) => speech.push([text, boundary])
+  engine.sync({ type: 'enable', on: true })
+  const p = await connect()
+  p.callbacks.hostSpeech('No subscription', false)
+  assert.ok(!replies.some((m) => m.type === 'hostSpeech'))
+  state.hostSpeech = receive
+  engine.sync()
+  assert.equal(peers.length, 1)
+  p.callbacks.hostSpeech('Spoken', false)
+  p.callbacks.hostSpeech(' text', false)
+  p.callbacks.hostSpeech(' next', true)
+  assert.deepEqual(speech, [
+    ['Spoken', true],
+    [' text', false],
+    [' next', true],
+  ])
+  const previous = replies.at(-1)
+  const next = { ...previous, seq: 4, boundary: false, text: 'after' }
+  for (const bad of [
+    { seq: 3 },
+    { seq: 4.1 },
+    { seq: NaN },
+    { run: 'other' },
+    { id: 'previous' },
+    { text: '' },
+    { text: 10 },
+    { text: 'x'.repeat(4097) },
+    { boundary: 'false' },
+    { at: NaN },
+    { at: Date.now() - 3000 },
+    { at: Date.now() + 3000 },
+  ])
+    await engine.reply({ ...next, ...bad })
+  assert.equal(speech.length, 3)
+  await engine.reply({ ...next, seq: 5 })
+  assert.deepEqual(speech.at(-1), ['after', true])
+  assert.doesNotMatch(JSON.stringify({ sent, view: engine.sync() }), /Spoken/)
+  state.hostSpeech = undefined
+  engine.sync()
+  p.callbacks.hostSpeech('Paused', true)
+  assert.equal(replies.at(-1), previous)
+  state.hostSpeech = receive
+  engine.sync()
+  await engine.reply({ ...next, seq: 6 })
+  assert.equal(speech.length, 4)
+  p.callbacks.hostSpeech('Resume', false)
+  assert.deepEqual(speech.at(-1), ['Resume', true])
+  assert.equal(peers.length, 1)
+  state.safe = false
+  p.callbacks.hostSpeech('No privacy', true)
+  state.safe = true
+  state.hold = 'On break'
+  p.callbacks.hostSpeech('On break', true)
+  state.hold = undefined
+  state.micPipe = null
+  p.callbacks.hostSpeech('Muted', true)
+  engine.sync()
+  state.micPipe = 'chosen'
+  engine.sync()
+  p.callbacks.hostSpeech('Replaced', true)
+  const replacement = await connect()
+  replacement.callbacks.hostSpeech('First', false)
+  assert.deepEqual(speech.slice(5), [['First', true]])
+  assert.deepEqual(commands, [])
+})
+
 test('voice mode needs no camera access and ignores stale, unapproved and automatic cuts', async (t) => {
   const { engine, state, start, requested, peers, channels, commands, sent, reasons } = fixture(t)
   const p = await start('voice')
@@ -338,4 +407,32 @@ test('only live connected peers can show a private agenda, and links stay local'
   const fresh = make()
   assert.deepEqual(fresh.sync().agenda, agenda)
   fresh.dispose()
+})
+
+test('a guided screen transition suppresses temporary frames without a second paid peer', async (t) => {
+  const { engine, state, connect, peers } = fixture(t)
+  const screen = { source: 'game', pout: 'cropped', masks: [] }
+  state.picture = screen
+  engine.sync({ type: 'screen', on: true })
+  engine.sync({ type: 'enable', on: true })
+  const p = await connect()
+  assert.ok(p.screen)
+  p.frame.mock.resetCalls()
+  state.switching = true
+  state.picture = null
+  assert.ok(engine.sync().listening)
+  await engine.sample(engine.peer)
+  assert.equal(p.frame.mock.callCount(), 0)
+  assert.equal(p.close.mock.callCount(), 0)
+  state.switching = false
+  state.picture = { ...screen, source: 'camera window' }
+  engine.sync()
+  await engine.sample(engine.peer)
+  assert.equal(p.frame.mock.callCount(), 1)
+  assert.equal(peers.length, 1)
+  state.switching = true
+  state.picture = null
+  engine.sync({ type: 'screen', on: false })
+  assert.equal(p.close.mock.callCount(), 1)
+  assert.equal(peers[1].screen, false)
 })

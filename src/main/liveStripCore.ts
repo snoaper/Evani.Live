@@ -24,6 +24,8 @@ import { presetById } from '../shared/liveQuality'
 import { DUCK_LIMITS, VOLUME_MAX, type LiveMixer } from '../shared/liveMixer'
 import { screenCropFor } from '../shared/liveScreenCrop'
 import { agendaTools } from '../shared/agendaLinks'
+import { createVoiceFollower } from '../shared/teleprompterVoice'
+import { unsafeScript } from '../shared/speakingProfile'
 import { producerActionOf, PRODUCER_LIMIT, TOPIC_LENGTH, TOPIC_LIMIT, type ProducerView, type ProducerAction } from '../shared/liveProducer'
 
 export const STRIP_EXE = 'evani-strip.exe'
@@ -369,8 +371,21 @@ export function stripSoundsOf(o: { mixer: LiveMixer; desktopOn: boolean; micOn: 
 
 // ---- What the panel may ask for (each checked; anything else is ignored) ----
 
+export type ReaderSettings = { mode: 'voice' | 'wpm'; anchor: number; wpm: number }
+// WebView2's native helper accepts at most 4 KiB for non-agenda messages.
+const scriptBytes = 3800
+export function readerSettingsOf(raw: unknown): ReaderSettings | null {
+  const { mode, anchor, wpm } = (raw || {}) as Partial<ReaderSettings>
+  if ((mode !== 'voice' && mode !== 'wpm') || typeof anchor !== 'number' || !Number.isFinite(anchor) || anchor < 0 || anchor > 1 ||
+      typeof wpm !== 'number' || !Number.isInteger(wpm) || wpm < 60 || wpm > 240 || wpm % 5) return null
+  return { mode, anchor, wpm }
+}
+
 export type StripAction =
   | { type: 'producer'; action: ProducerAction }
+  | { type: 'followVoice'; token: number } // 0 unsubscribes; no script or speech leaves the panel
+  | { type: 'readerSettings'; settings: ReaderSettings }
+  | { type: 'readerRewrite'; token: number; script: string }
   | { type: 'deck'; id: string }
   | { type: 'switch'; what: 'camera' | StripSoundId; on: boolean }
   | { type: 'volume'; id: StripSoundId; value: number }
@@ -394,6 +409,20 @@ export function stripActionOf(raw: unknown): StripAction | null {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
   if (!r || typeof r.type !== 'string') return null
   switch (r.type) {
+    case 'followVoice':
+      return typeof r.token === 'number' && Number.isSafeInteger(r.token) && r.token >= 0
+        ? { type: 'followVoice', token: r.token } : null
+    case 'readerSettings': {
+      const settings = readerSettingsOf(r.settings)
+      return settings ? { type: 'readerSettings', settings } : null
+    }
+    case 'readerRewrite': {
+      if (r.token === 0 && r.script === undefined) return { type: 'readerRewrite', token: 0, script: '' }
+      if (typeof r.token !== 'number' || !Number.isSafeInteger(r.token) || r.token <= 0 ||
+          typeof r.script !== 'string' || !r.script.trim() || r.script.length > scriptBytes ||
+          Buffer.byteLength(JSON.stringify(r.script)) > scriptBytes || unsafeScript(r.script)) return null
+      return { type: 'readerRewrite', token: r.token, script: r.script }
+    }
     case 'producer': {
       const action = producerActionOf(r.action)
       return action ? { type: 'producer', action } : null
@@ -600,7 +629,12 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 #teleprompter{--mint:#83ffd0;flex:none;margin-inline:-12px;border:0;border-radius:0;background:#080e15}
 @media (max-width:440px){#teleprompter{margin-inline:-6px}}
 #tEditor{padding:10px 12px;color:#b9c4d6;font-size:13px}
-#tText{display:block;resize:vertical;min-height:64px;max-height:28vh;margin:5px 0 7px}
+#tText,#tDraftPreview{display:block;resize:vertical;min-height:64px;max-height:28vh;margin:5px 0 7px}
+#tPersonalize{margin:8px 0 10px}
+#tDisclosure{flex:1;min-width:170px}
+#tRewriteNote:not(:empty){margin:5px 0;color:var(--mint)}
+#tCompare{margin:6px 0 10px}
+#tDraftPreview{border-color:#72edc2}
 #tTrack{overflow:hidden}
 #tRail{position:relative;height:22px;cursor:ew-resize;touch-action:none;user-select:none;outline-offset:-2px}
 #tRail:focus-visible{outline:2px solid var(--blue)}
@@ -612,9 +646,12 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 #producer.largeType+#teleprompter #tLine{font-size:36px}
 #tLine span{unicode-bidi:isolate}
 #tLine [aria-current=true]{color:var(--mint)}
+@media(prefers-reduced-motion:no-preference){#tLine.following{transition:transform 100ms ease-out}}
 #tControls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:9px 12px}
 #teleprompter button{font-size:13px;font-weight:650;border-radius:8px;padding:5px 10px}
 #tPlay{min-width:65px;background:var(--mint);color:#082119}
+#tMode{width:auto;max-width:100%;font-size:13px;font-weight:600;padding:5px 7px}
+#tVoiceStatus{flex:1;min-width:148px;font-size:13px;color:#c0ccda}
 #tControls label{display:flex;align-items:center;gap:7px;flex:1;min-width:155px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #tSpeed{min-width:70px;flex:1;accent-color:var(--mint)}
 #dStop{color:#ffd2b0;border-color:#ff7a1a88}
@@ -637,6 +674,18 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 #dHelp{border-top:1px solid var(--line);padding-top:7px}
 #aSummary{flex:1;min-width:75px;color:#b9c4d6;font-size:13px}
 #aPlan .p-head{position:sticky;top:-8px;background:var(--card);padding:4px 0}
+#gControls{display:flex;gap:6px;flex-wrap:wrap}
+#gGuide{font-size:13px;border-bottom:1px solid var(--line);padding:5px 0;color:#b9c4d6;overflow-wrap:anywhere}
+#gGuide summary{cursor:pointer;color:var(--text);font-weight:600}
+#gGuide select{min-width:0;max-width:100%;flex:1 1 124px;padding:5px 7px;font-size:13px}
+#gScript{resize:vertical;min-height:56px;max-height:22vh;display:block;margin:6px 0}
+#gNote{color:var(--text);margin:3px 0}
+#gGuide .line{padding:3px 0}
+#aTemplates{padding:5px 0;border-bottom:1px solid var(--line);font-size:13px;color:#b9c4d6;overflow-wrap:anywhere}
+#aTemplates summary{cursor:pointer;font-weight:600;color:var(--text)}
+#aTemplates .line{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0;color:var(--text)}
+#aTemplates select,#aTemplates input{flex:1 1 112px;min-width:0;max-width:100%;font-size:13px;padding:6px 8px}
+#aTemplates input{border-radius:8px;color:var(--text);border:1px solid var(--line);background:var(--bg)}
 #aPage{padding:6px 0 7px;border-bottom:1px solid var(--line);font-size:13px;color:#b9c4d6;overflow-wrap:anywhere}
 #aPage .line{padding:4px 0;gap:6px;color:var(--text)}
 #aPage select{width:auto;max-width:100%;font-size:13px;padding:5px 7px}
@@ -682,8 +731,22 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 </section>
 <section class="hide" id="teleprompter" aria-label="Private teleprompter">
 <div id="tEditor">
-<label for="tText">Private script · Kept in this panel only</label>
+<label for="tText">Private script · Only you see this</label>
 <textarea id="tText" rows="3" placeholder="Type or paste your script…" spellcheck="false" autocomplete="off"></textarea>
+<div class="p-head" id="tPersonalize">
+<button type="button" id="tRewrite" aria-describedby="tDisclosure" disabled>Speak like me</button>
+<span id="tDisclosure">Uses your Codex subscription. Sends this draft and your saved style guide. Transcripts stay on this computer.</span>
+</div>
+<div id="tRewriteNote" role="status"></div>
+<div class="hide" id="tCompare">
+<label for="tDraftPreview">Suggested wording</label>
+<textarea id="tDraftPreview" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+<div class="p-head">
+<button type="button" class="primary" id="tUseDraft">Use this draft</button>
+<button type="button" id="tKeepOriginal">Keep original</button>
+<span>Check product names, details and claims before saving.</span>
+</div>
+</div>
 <div class="p-head">
 <button type="button" class="primary" id="tSave">Save script</button>
 <button type="button" id="tCancel">Cancel</button>
@@ -698,8 +761,10 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <div id="tControls">
 <button type="button" id="tPlay">Play</button>
 <button type="button" id="tRestart">Restart</button>
+<select id="tMode" aria-label="Teleprompter pace"><option value="wpm">Words per minute</option><option value="voice">Follow my voice</option></select>
+<label id="tPace"><input id="tSpeed" type="range" min="60" max="240" step="5" value="150" aria-label="Words per minute"><span id="tRate">150 WPM</span></label>
+<span class="hide" id="tVoiceStatus" role="status"></span>
 <button type="button" id="tEdit">Edit</button>
-<label><input id="tSpeed" type="range" min="60" max="240" step="5" value="150" aria-label="Words per minute"><span id="tRate">150 WPM</span></label>
 </div>
 </div>
 </section>
@@ -755,7 +820,45 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <span id="aSummary"></span>
 <button type="button" id="aEdit">Edit</button>
 <button type="button" class="primary" id="aNext">Done &amp; next</button>
+<div class="hide" id="gControls">
+<button type="button" class="hide" id="gInteract">Use window</button>
+<button type="button" class="hide" id="gAway">Step away</button>
+<button type="button" class="primary" id="gNext">Start</button>
 </div>
+</div>
+<div id="gGuide" class="hide">
+<div id="gNote" role="status"></div>
+<details id="gSetup">
+<summary>Set up segments</summary>
+<div class="line"><select id="gTopic" aria-label="Segment"></select><select id="gTarget" aria-label="Full-screen shot"></select></div>
+<div id="gHint"></div>
+<textarea id="gScript" aria-label="Segment script" rows="2" placeholder="Optional private script for this segment"></textarea>
+<div>Script edits here last until you close the panel. Allow all sources in Director before assigning shots.</div>
+<div class="line"><button type="button" id="gCheck">Check setup</button><button type="button" id="gDone">Done</button></div>
+</details>
+</div>
+<details class="hide" id="aTemplates">
+<summary id="atSummary">Templates</summary>
+<div class="line" id="atPick">
+<select id="atSelect" aria-label="Agenda template"></select>
+<button type="button" id="atUse">Use</button>
+</div>
+<div class="line" id="atCreate">
+<input type="text" maxlength="60" id="atName" aria-label="Template name" placeholder="Template name" autocomplete="off" spellcheck="false">
+<button type="button" id="atSave">Save template</button>
+</div>
+<div class="line" id="atManage">
+<button type="button" id="atReplace">Update from agenda</button>
+<button type="button" id="atDelete">Delete</button>
+<button type="button" id="atNew">New</button>
+</div>
+<div class="line" id="atCheck">
+<span id="atQuestion"></span>
+<button type="button" id="atConfirm">Confirm</button>
+<button type="button" id="atCancel">Cancel</button>
+</div>
+<div id="atNote" role="status"></div>
+</details>
 <div class="hide" id="aPage">
 <div>Private agenda · Say “OK, agenda today”</div>
 <div class="line">
@@ -850,22 +953,70 @@ function drawCues(cues){
   // The host expires cues too. Never leave them pinned if the connection stalls.
   if(cues.length) cueTimeout = setTimeout(function(){ list.textContent = ''; boxesSoon() },15000);
 }
-// This script never leaves the private WebView. The host only needs the
-// rectangles of the editor and marker for native keyboard focus.
+// Matching stays inside the private WebView. Only the explicit rewrite
+// button sends any script text to the host. A draft never starts playback.
 var tOpen = false, tEditing = true, tScript = '', tDraft = '', tWords = [], tCenters = [];
 var tAnchor = .5, tMarker = 0, tProgress = 0, tHighlight = -1, tWpm = 150, tFrame = 0, tLast;
-// Keep only the lens alignment and pace, never the script or current word.
-try {
-  var prefs=JSON.parse(localStorage.getItem('evani-reader-settings') || '{}');
+var makeFollower = (${createVoiceFollower.toString()});
+var tVoice = false, tArmed = false, tFollower = null, tToken = 0;
+function restorePromptSettings(prefs){
+  if(tOpen || !prefs) return;
+  tVoice = prefs.mode === 'voice';
+  $('tMode').value = tVoice ? 'voice' : 'wpm';
   if(typeof prefs.anchor==='number' && prefs.anchor>=0 && prefs.anchor<=1) tAnchor=prefs.anchor;
   if(Number.isInteger(prefs.wpm) && prefs.wpm>=60 && prefs.wpm<=240) {
     tWpm=prefs.wpm;
     $('tSpeed').value=String(tWpm);
     $('tRate').textContent=tWpm+' WPM';
   }
-} catch {}
+}
+// Migrate the old browser setting where available. NavigateToString in the
+// native panel has no stable origin, so the host keeps these three values.
+try { restorePromptSettings(JSON.parse(localStorage.getItem('evani-reader-settings') || '{}')) } catch {}
+var tSaveTimer;
 function rememberPromptSettings(){
-  try { localStorage.setItem('evani-reader-settings',JSON.stringify({anchor:tAnchor,wpm:tWpm})) } catch {}
+  clearTimeout(tSaveTimer);
+  tSaveTimer = setTimeout(function(){
+    send({type:'readerSettings',settings:{anchor:tAnchor,wpm:tWpm,mode:tVoice?'voice':'wpm'}});
+  },150);
+}
+function canFollowVoice(){
+  var p = producer();
+  return !!(tVoice && tArmed && tOpen && !tEditing && !document.hidden && p && last.live && p.enabled && p.active && p.listening);
+}
+function stopFollowing(){
+  if(!tFollower) return;
+  tFollower = null;
+  send({type:'followVoice',token:0});
+}
+function syncVoice(){
+  var p = producer();
+  if(!canFollowVoice()) stopFollowing();
+  else if(!tFollower){
+    tFollower = makeFollower(tScript,Math.floor(tProgress));
+    send({type:'followVoice',token:++tToken});
+  }
+  $('tLine').classList.toggle('following',!!tFollower);
+  $('tPace').classList.toggle('hide',tVoice);
+  $('tVoiceStatus').classList.toggle('hide',!tVoice);
+  if(!tVoice || !tOpen || tEditing) return;
+  var hint = tFollower ? 'Following your voice' :
+    !last.live ? 'Waiting for the stream and Producer.' :
+    p && (!p.ready || p.cost >= ${PRODUCER_LIMIT}) ? 'Producer unavailable. Use words per minute.' :
+    !p || !p.enabled ? 'Waiting for Producer. Press Start above.' :
+    p.listening ? 'Ready to follow' :
+    'Waiting · '+p.status;
+  if($('tVoiceStatus').textContent !== hint) $('tVoiceStatus').textContent = hint;
+}
+function followSpeech(m){
+  if(!tFollower || !canFollowVoice() || m.token !== tToken ||
+     typeof m.text !== 'string' || !m.text.length || m.text.length > 4096 ||
+     typeof m.boundary !== 'boolean' || !Number.isSafeInteger(m.at) || Math.abs(Date.now()-m.at)>2500) return;
+  var next = tFollower.push(m.text,m.boundary);
+  if(next <= Math.floor(tProgress)) return;
+  tProgress = Math.min(tWords.length,next+.5);
+  paintPrompt();
+  if(tProgress >= tWords.length) pausePrompt();
 }
 function paintPrompt(){
   if(!tCenters.length) return;
@@ -908,6 +1059,8 @@ function pausePrompt(){
   }
   tFrame = 0;
   tLast = undefined;
+  tArmed = false;
+  syncVoice();
   $('tPlay').textContent = 'Play';
 }
 function movePrompt(now){
@@ -920,6 +1073,55 @@ function movePrompt(now){
   if(tProgress >= tWords.length) return pausePrompt();
   tFrame = requestAnimationFrame(movePrompt);
 }
+var tRewriteId = 0, tRequest = null, tTimeout;
+var unsafeDraft = (${unsafeScript.toString()});
+function editingPrivately(){
+  return tOpen && tEditing && producer() && !document.hidden && !last.fullscreen;
+}
+function clearRewrite(note){
+  if(tRequest) send({type:'readerRewrite',token:0});
+  tRequest = null;
+  clearTimeout(tTimeout);
+  $('tDraftPreview').value = '';
+  $('tCompare').classList.toggle('hide',true);
+  $('tPersonalize').classList.toggle('hide',false);
+  $('tRewriteNote').textContent = note || '';
+  $('tRewrite').disabled = !$('tText').value.trim();
+  $('tSave').disabled = false;
+  boxesSoon();
+}
+$('tText').addEventListener('input',function(){ clearRewrite() });
+$('tRewrite').addEventListener('click',function(){
+  if(!editingPrivately() || tRequest) return;
+  var script = $('tText').value;
+  if(!script.trim()) return;
+  if(new TextEncoder().encode(JSON.stringify(script)).length > ${scriptBytes})
+    return clearRewrite('Shorten the script for Codex. You can still save it as written.');
+  if(unsafeDraft(script)) return clearRewrite('Remove credentials or hidden characters before rewriting.');
+  tRequest = {type:'readerRewrite',token:++tRewriteId,script:script};
+  $('tRewrite').disabled = true;
+  $('tRewriteNote').textContent = 'Writing a draft with Codex…';
+  tTimeout = setTimeout(function(){ clearRewrite('No draft received. Your script is unchanged.') },150000);
+  send(tRequest);
+});
+function showRewrite(s){
+  if(!tRequest || s.token !== tRequest.token) return;
+  var current = tRequest.script === $('tText').value && editingPrivately();
+  tRequest = null;
+  clearRewrite(current && s.note);
+  if(!current || typeof s.draft !== 'string' || !s.draft.trim() || unsafeDraft(s.draft)) return;
+  $('tDraftPreview').value = s.draft;
+  $('tCompare').classList.toggle('hide',false);
+  $('tPersonalize').classList.toggle('hide',true);
+  $('tRewrite').disabled = true;
+  $('tSave').disabled = true;
+}
+$('tKeepOriginal').addEventListener('click',function(){ clearRewrite() });
+$('tUseDraft').addEventListener('click',function(){
+  if(!editingPrivately() || !$('tDraftPreview').value) return;
+  $('tText').value = $('tDraftPreview').value;
+  clearRewrite('Edit the draft or choose Save script to keep it.');
+});
 function showPrompt(open,edit){
   pausePrompt();
   if(tOpen && tEditing) tDraft = $('tText').value;
@@ -930,6 +1132,7 @@ function showPrompt(open,edit){
   $('tReader').classList.toggle('hide',tEditing || !tOpen);
   $('tEditor').classList.toggle('hide',!tEditing || !tOpen);
   $('tText').value = tOpen && edit ? tDraft : '';
+  clearRewrite();
   $('tLine').textContent = '';
   tWords = [];
   tCenters = [];
@@ -941,6 +1144,7 @@ function showPrompt(open,edit){
       tWords.push(span);
     });
     measurePrompt();
+    syncVoice();
   }
   boxesSoon();
 }
@@ -949,18 +1153,39 @@ $('tEdit').addEventListener('click',function(){ tDraft = tScript; showPrompt(tru
 $('tCancel').addEventListener('click',function(){ $('tText').value = tScript; showPrompt(!!tScript,!tScript) });
 $('tSave').addEventListener('click',function(){
   tScript = $('tText').value.trim();
+  if(gReader && gIndex >= 0){
+    gScripts[gIndex] = tScript;
+    if(gTopic === gIndex) $('gScript').value = tScript;
+  }
   tProgress = 0;
   showPrompt(!!tScript,!tScript);
 });
 $('tPlay').addEventListener('click',function(){
-  if(tFrame) return pausePrompt();
+  if(tFrame || tArmed) return pausePrompt();
   if(!tOpen || tEditing || !producer()) return;
   if(tProgress >= tWords.length) tProgress = 0;
   paintPrompt();
   $('tPlay').textContent = 'Pause';
+  if(tVoice){
+    tArmed = true;
+    return syncVoice();
+  }
   tFrame = requestAnimationFrame(movePrompt);
 });
-$('tRestart').addEventListener('click',function(){ tProgress = 0; tLast = undefined; paintPrompt() });
+$('tRestart').addEventListener('click',function(){
+  stopFollowing();
+  tProgress = 0;
+  tLast = undefined;
+  paintPrompt();
+  syncVoice();
+});
+$('tMode').addEventListener('change',function(){
+  pausePrompt();
+  tVoice = $('tMode').value === 'voice';
+  rememberPromptSettings();
+  syncVoice();
+  boxesSoon();
+});
 $('tSpeed').addEventListener('input',function(){
   tWpm = Number($('tSpeed').value);
   rememberPromptSettings();
@@ -989,7 +1214,9 @@ $('tRail').addEventListener('keydown',function(e){
   e.preventDefault();
   placePrompt(x);
 });
-document.addEventListener('visibilitychange',function(){ if(document.hidden) pausePrompt() });
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden){ pausePrompt(); clearRewrite() }
+});
 window.addEventListener('resize',measurePrompt);
 if(window.ResizeObserver) new ResizeObserver(measurePrompt).observe($('tTrack'));
 // Read consent from the current host feed. Never check a new source by
@@ -1041,10 +1268,10 @@ function drawDirector(p){
     $('dCameras').textContent = $('dScreens').textContent = $('dStatus').textContent = '';
     return;
   }
-  var canAdd = !!(last.live && p.ready && p.cost < ${PRODUCER_LIMIT});
+  var canAdd = !!(p.guided || (last.live && p.ready && p.cost < ${PRODUCER_LIMIT}));
   var selected = d.sources.some(function(s){ return !!s.slot });
   var offline = d.sources.some(function(s){ return s.slot && s.ready === false });
-  var connected = canAdd && p.enabled && p.active && d.ready;
+  var connected = last.live && p.ready && p.cost < ${PRODUCER_LIMIT} && p.enabled && p.active && d.ready;
   $('dOff').setAttribute('aria-pressed',String(!armed));
   $('dVoice').setAttribute('aria-pressed',String(d.mode === 'voice'));
   $('dAuto').setAttribute('aria-pressed',String(d.mode === 'auto'));
@@ -1065,6 +1292,9 @@ function drawDirector(p){
 function drawProducer(p){
   $('pPrompt').classList.toggle('hide',!p);
   if(!p && tOpen) showPrompt(false,tEditing);
+  if(last.fullscreen && tArmed) pausePrompt();
+  if(last.fullscreen && (tRequest || $('tDraftPreview').value)) clearRewrite();
+  if(tOpen) syncVoice();
   drawDirector(p);
   drawAgendaPage(p);
   $('aTab').disabled = !p;
@@ -1092,10 +1322,12 @@ function drawProducer(p){
   var current = p.agenda.topics[p.agenda.current];
   $('pCues').setAttribute('data-idle', current ? 'Now · '+current : 'Cues appear here when there’s something to add.');
   drawAgenda(p.agenda);
+  drawGuided(p);
 }
 // The isolated WebView never navigates. The main process owns the private
 // page, its link permissions and the file chooser for exports.
 function drawAgendaPage(p){
+  drawAgendaTemplates(p);
   var page = p && p.agendaPage;
   $('aPage').classList.toggle('hide',!page);
   if(!page){ $('aPageNote').textContent = ''; return }
@@ -1119,6 +1351,86 @@ $('aExport').addEventListener('click',function(){
   var page = producer() && producer().agendaPage;
   if(page && !$('aExport').disabled) askProducer({type:'saveAgenda',style:page.style});
 });
+// Only names cross the template control channel. The native host stores
+// each template and applies it to the private agenda with fresh progress.
+var atKey = '', atConfirming = '', atPending, atTimer, atNote = '';
+function drawAgendaTemplates(p){
+  var t = p && p.agendaTemplates;
+  $('aTemplates').classList.toggle('hide',!t);
+  if(!t){
+    clearTimeout(atTimer);
+    atKey = atConfirming = atNote = $('atName').value = $('atSelect').textContent = '';
+    atPending = undefined;
+    $('aTemplates').open = false;
+    return;
+  }
+  var key = JSON.stringify(t.names), list = $('atSelect');
+  if(key !== atKey){
+    var before = list.value;
+    list.textContent = '';
+    var first = el('option','','Choose a template');
+    first.value = '';
+    list.appendChild(first);
+    t.names.forEach(function(name){
+      var option = el('option','',name);
+      option.value = name;
+      list.appendChild(option);
+    });
+    list.value = t.names.includes(before) ? before : '';
+    $('atSummary').textContent = 'Templates'+(t.names.length ? ' · '+t.names.length : '');
+    atKey = key;
+  }
+  if(atPending && atPending.request === t.request){
+    clearTimeout(atTimer);
+    if(t.ok && atPending.op === 'save'){ list.value = atPending.name; $('atName').value = '' }
+    if(t.ok && atPending.op === 'delete') list.value = '';
+    atNote = t.note;
+    atPending = undefined;
+  }
+  var busy = !!(atPending || pendingAgenda), selected = list.value, canSave = !!p.agenda.topics.length;
+  $('atPick').classList.toggle('hide',!t.names.length);
+  $('atManage').classList.toggle('hide',!selected || !!atConfirming);
+  $('atCreate').classList.toggle('hide',!!selected || !canSave);
+  $('atCheck').classList.toggle('hide',!atConfirming);
+  $('atQuestion').textContent = atConfirming ? (atConfirming === 'delete' ? 'Delete' : 'Replace')+' “'+selected+'”?' : '';
+  list.disabled = $('atName').disabled = $('atDelete').disabled = $('atNew').disabled = busy;
+  $('atUse').disabled = busy || !selected || !!atConfirming;
+  $('atReplace').disabled = busy || !canSave;
+  $('atSave').disabled = busy || !$('atName').value.trim();
+  $('atNote').textContent = atNote || (!t.request && t.note) || (selected ? 'Use replaces the agenda and resets progress.' :
+    canSave ? 'Save topics and links in this project.' : 'Save your agenda to make a template.');
+}
+function chooseTemplate(confirm){
+  atNote = '';
+  atConfirming = confirm || '';
+  drawAgendaTemplates(producer());
+  boxesSoon();
+}
+function requestTemplate(op){
+  var p = producer(), name = op === 'save' ? $('atName').value.trim() : $('atSelect').value;
+  if(!op || !p || !p.agendaTemplates || atPending || pendingAgenda || !name || tab !== 'agenda') return;
+  var request = Math.max(Date.now(), (p.agendaTemplates.request || 0) + 1);
+  atPending = {type:'agendaTemplate',op:op,name:name,request:request};
+  atConfirming = '';
+  atNote = 'Updating…';
+  drawAgendaTemplates(p);
+  atTimer = setTimeout(function(){
+    atPending = undefined;
+    atNote = 'Update not confirmed. Check the template list.';
+    drawAgendaTemplates(producer());
+  },4000);
+  askProducer(atPending);
+}
+$('aTemplates').addEventListener('toggle',function(){ chooseTemplate() });
+$('atSelect').addEventListener('change',function(){ chooseTemplate() });
+$('atName').addEventListener('input',function(){ chooseTemplate() });
+$('atNew').addEventListener('click',function(){ $('atSelect').value = ''; chooseTemplate() });
+$('atUse').addEventListener('click',function(){ requestTemplate('use') });
+$('atSave').addEventListener('click',function(){ requestTemplate('save') });
+$('atDelete').addEventListener('click',function(){ chooseTemplate('delete') });
+$('atReplace').addEventListener('click',function(){ chooseTemplate('replace') });
+$('atConfirm').addEventListener('click',function(){ requestTemplate(atConfirming) });
+$('atCancel').addEventListener('click',function(){ chooseTemplate() });
 // Save edits only after the host acknowledges them. Older strip helpers drop messages over 4 KiB.
 var agendaKey = '', pendingAgenda = '', agendaTimeout;
 function agendaNote(text){
@@ -1135,7 +1447,7 @@ function editor(open){
 var parseAgendaLines = (${agendaTools.toString()})().parseAgendaLines;
 function agendaId(a){ return JSON.stringify([a.topics,a.done,a.current,a.links]) }
 function saveAgenda(a){
-  if(!producer() || pendingAgenda) return;
+  if(!producer() || pendingAgenda || atPending) return;
   if(agendaId(a) === agendaKey){ editor(false); return }
   var action = {type:'agenda',agenda:a};
   if(new TextEncoder().encode(JSON.stringify({type:'producer',action:action})).length > 32*1024)
@@ -1189,6 +1501,162 @@ function revealCurrent(){
   if(row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom + 5;
   else if(row.top < header.bottom) panel.scrollTop -= header.bottom - row.top + 5;
 }
+// The reader never sends a script, URL or unapproved window name in a cue
+// command. Only the host owns shot assignments and advances the saved place.
+var gPlan = '', gChoice = '', gPhase = '', gIndex = -1;
+var gScripts = [], gReader = null, gResume = false, gTopic = 0;
+function guidedAction(op,extra){
+  var p = producer(), g = p && p.guided;
+  if(!g || g.busy || tab !== 'agenda' || pendingAgenda || atPending) return;
+  if(op === 'away' || op === 'next' || op === 'finish'){
+    if(g.phase !== 'away') gResume = !!(tFrame || tArmed);
+    pausePrompt();
+  }
+  askProducer(Object.assign({type:'guided',op:op,revision:g.revision},extra));
+}
+function guidedReader(g,a){
+  if(g.busy || (gPhase === g.phase && gIndex === a.current)) return;
+  var changed = gIndex !== a.current || !gPhase || gPhase === 'ready';
+  if(g.phase === 'away'){
+    if(tFrame || tArmed) gResume = true;
+    pausePrompt();
+  } else if(g.phase === 'running'){
+    if(changed){
+      var script = (gScripts[a.current] || '').trim();
+      if(script){
+        if(!gReader) gReader = {text:tScript,draft:tOpen && tEditing ? $('tText').value : tDraft,
+          progress:tProgress,open:tOpen,editing:tEditing};
+        showPrompt(false,false);
+        tScript = tDraft = script;
+        tProgress = 0;
+        showPrompt(true,false);
+        if(!document.hidden && !last.fullscreen) $('tPlay').click();
+      } else if(gReader){
+        showPrompt(false,true);
+        tScript = tDraft = '';
+        tProgress = 0;
+      }
+    }
+    if((!changed || !gReader) && gResume && tOpen && !tEditing && !tFrame && !tArmed &&
+       !document.hidden && !last.fullscreen && tProgress < tWords.length) $('tPlay').click();
+    gResume = false;
+  } else if(gReader){
+    showPrompt(false,false);
+    tScript = gReader.text;
+    tDraft = gReader.draft;
+    tProgress = gReader.progress;
+    showPrompt(gReader.open,gReader.editing);
+    gReader = null;
+  }
+  gIndex = a.current;
+  gPhase = g.phase;
+}
+function gOption(list,value,label,disabled){
+  var opt = el('option','',label);
+  opt.value = value;
+  opt.disabled = !!disabled;
+  list.appendChild(opt);
+}
+function shotLabel(g,id){
+  var found = g.sources.find(function(s){ return s.id === id });
+  if(found) return (found.kind === 'camera' ? 'Camera · ' : 'Screen · ')+found.label;
+  if(id === '@link') return 'Open link full screen';
+  if(id === '@original') return 'Original view';
+  if(id === '@keep') return 'Keep current view';
+  return id === '@camera' ? 'Choose camera' : id === '@screen' ? 'Choose screen' : 'Reassign shot';
+}
+function guidedSetup(g,a){
+  var target = g.targets[gTopic], url = a.links && a.links[gTopic];
+  var key = JSON.stringify([gTopic,g.sources,g.linksReady,target,url]);
+  if(gChoice === key) return;
+  gChoice = key;
+  var list = $('gTarget');
+  list.textContent = '';
+  if(target === '@missing' || target === '@camera' || target === '@screen')
+    gOption(list,target,shotLabel(g,target),true);
+  gOption(list,'@keep','Keep current view');
+  gOption(list,'@original','Original view');
+  if(url) gOption(list,'@link','Open link full screen',!g.linksReady);
+  g.sources.forEach(function(s){ gOption(list,s.id,shotLabel(g,s.id)) });
+  list.value = target;
+  $('gHint').textContent = url ? (g.linksReady ? 'Link · '+url : 'Allow the prepared show window in Director for this link.') : '';
+  $('gScript').value = gScripts[gTopic] || '';
+}
+function drawGuided(p){
+  var g = p.guided, a = p.agenda, n = a.topics.length;
+  $('gGuide').classList.toggle('hide',!g || !n);
+  $('gControls').classList.toggle('hide',!g || !n || a.current === n);
+  if(!g || !n){
+    gPlan = gChoice = '';
+    gScripts = [];
+    $('gScript').value = '';
+    return;
+  }
+  var plan = JSON.stringify([a.topics,a.links]);
+  if(gPlan !== plan){
+    var before = gPlan ? JSON.parse(gPlan) : [[],[]];
+    var old = before[0].map(function(t,i){return [t,before[1] && before[1][i],gScripts[i]]});
+    gPlan = plan;
+    gChoice = gPhase = '';
+    gIndex = -1;
+    gScripts = a.topics.map(function(t,i){
+      var index = old.findIndex(function(r){return r[0] === t && (r[1] || '') === ((a.links && a.links[i]) || '')});
+      var script = index < 0 ? undefined : old.splice(index,1)[0][2];
+      return script === undefined ? (g.scripts && g.scripts[i]) || '' : script;
+    });
+    gTopic = Math.min(n-1,a.current);
+    $('gTopic').textContent = '';
+    a.topics.forEach(function(t,i){ gOption($('gTopic'),String(i),(i+1)+' · '+t) });
+    $('gTopic').value = String(gTopic);
+  }
+  guidedReader(g,a);
+  var active = g.phase === 'running' || g.phase === 'away', away = g.phase === 'away';
+  var blocked = !!(g.busy || pendingAgenda || atPending);
+  var lastTopic = a.done.filter(function(d){return !d}).length === 1;
+  $('aNext').className = active || a.current === n ? 'hide' : '';
+  $('aNext').textContent = 'Mark done';
+  $('aEdit').disabled = !!(active || blocked);
+  $('aNext').disabled = blocked;
+  $('atUse').disabled = !!(active || blocked || !$('atSelect').value);
+  Array.prototype.forEach.call($('aTopics').children,function(li){
+    li.children[0].disabled = li.children[1].disabled = active || blocked;
+  });
+  $('gNext').textContent = active ? (lastTopic ? 'Finish' : 'Next') : 'Start';
+  $('gAway').textContent = away ? 'Resume' : 'Step away';
+  $('gAway').classList.toggle('hide',!active);
+  $('gInteract').classList.toggle('hide',!g.interactive);
+  $('gNext').disabled = $('gAway').disabled = $('gInteract').disabled = !last.live || blocked;
+  $('gCheck').disabled = $('gTarget').disabled = blocked;
+  var upcoming = active ? nextOpen(a.done,a.current) : a.current;
+  var hint = active && lastTopic ? 'Finish returns to the original view.' :
+    (active ? 'Next · ' : 'Start · ')+a.topics[upcoming]+' · '+shotLabel(g,g.targets[upcoming]);
+  $('gNote').textContent = g.note || (a.current === n ? 'Agenda complete.' : hint);
+  guidedSetup(g,a);
+}
+$('gTopic').addEventListener('change',function(){
+  var p = producer();
+  if(!p || !p.guided) return;
+  gTopic = Number($('gTopic').value);
+  guidedSetup(p.guided,p.agenda);
+});
+$('gTarget').addEventListener('change',function(){
+  gChoice = '';
+  guidedAction('assign',{index:gTopic,target:$('gTarget').value});
+});
+$('gScript').addEventListener('input',function(){ gScripts[gTopic] = $('gScript').value });
+$('gDone').addEventListener('click',function(){ $('gSetup').open = false; boxesSoon() });
+$('gInteract').addEventListener('click',function(){ guidedAction('interact') });
+$('gCheck').addEventListener('click',function(){ guidedAction('check') });
+$('gAway').addEventListener('click',function(){
+  var g = producer() && producer().guided;
+  if(g) guidedAction(g.phase === 'away' ? 'resume' : 'away');
+});
+$('gNext').addEventListener('click',function(){
+  var p = producer(), g = p && p.guided;
+  if(!g) return;
+  $('gSetup').open = false;
+  guidedAction(g.phase === 'ready' ? 'start' : p.agenda.done.filter(function(d){return !d}).length === 1 ? 'finish' : 'next');
+});
 function drawAgenda(a){
   var key = agendaId(a);
   if(pendingAgenda === key) finishSave(true);
@@ -1219,7 +1687,8 @@ function drawAgenda(a){
 }
 $('aNext').addEventListener('click',function(){ if(producer()) visitTopic(producer().agenda.current,true) });
 $('aEdit').addEventListener('click',function(){
-  if(!producer()) return;
+  if(!producer() || atPending) return;
+  $('aTemplates').open = false;
   var a = producer().agenda;
   $('aText').value = a.topics.map(function(t,i){ return a.links && a.links[i] ? t+' | '+a.links[i] : t }).join('\\n');
   editor(true);
@@ -1345,7 +1814,7 @@ function reportBoxes(){
   boxesDue = false;
   var dpr = window.devicePixelRatio || 1, list = [];
   var replyOpen = !$('cText').disabled;
-  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #tRail, #ml, #cl'), function(e){
+  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #tRail, #tMode, #gTopic, #gTarget, #ml, #cl'), function(e){
     if(e.disabled || ((e.id === 'ml' || e.id === 'cl') && !replyOpen)) return;
     var r = e.getBoundingClientRect(); if(!r.width || !r.height) return;
     r = clipTo(clipTo(clipTo({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.closest('.pane')), e.closest('section')), document.documentElement);
@@ -1363,7 +1832,16 @@ document.addEventListener('scroll', boxesSoon, true);
 document.addEventListener('click', boxesSoon, true);
 boxesSoon();
 setInterval(function(){ if(last) { var w = document.querySelectorAll('.m .w'); last.mentions.forEach(function(m,i){ if(w[i]) w[i].textContent = ago(m.at) }) } }, 15000);
-if(wv){ wv.addEventListener('message', function(e){ var s = e.data; if(s && s.type === 'state') draw(s) }); wv.postMessage({type:'ready'}) }
+if(wv){
+  wv.addEventListener('message', function(e){
+    var s = e.data;
+    if(s && s.type === 'state') draw(s);
+    if(s && s.type === 'hostSpeech') followSpeech(s);
+    if(s && s.type === 'readerSettings') restorePromptSettings(s.settings);
+    if(s && s.type === 'readerRewrite') showRewrite(s);
+  });
+  wv.postMessage({type:'ready'});
+}
 window.__draw = draw;
 })();
 </script></body></html>`

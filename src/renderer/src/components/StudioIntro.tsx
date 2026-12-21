@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { introSetting } from '../../../shared/liveOpening'
 import type { LiveView } from '../../../shared/liveStream'
 import { api } from '../util'
-import { introCall, type IntroView } from './LiveIntroVideo'
+import { introCall, type IntroView, WindowsIntroTemplates } from './LiveIntroVideo'
 import type { Act } from './LiveStudio'
 import './studioIntro.css'
 
@@ -43,12 +43,15 @@ export function StudioIntro({ view, pid, intro, act, busy, locked }: Props) {
     })
   if (!intro?.file && !enabled) {
     return (
-      <div className="ev-native-intro ev-line">
-        <strong>Intro video</strong>
-        <button type="button" disabled={disabled} onClick={choose}>
-          + Add video
-        </button>
-      </div>
+      <section className="ev-native-intro" aria-label="Intro video">
+        <div className="ev-line">
+          <strong>Intro video</strong>
+          <button type="button" disabled={disabled} onClick={choose}>
+            + Add video
+          </button>
+        </div>
+        {!locked && <WindowsIntroTemplates intro={intro} disabled={disabled} />}
+      </section>
     )
   }
   return (
@@ -129,6 +132,7 @@ export function StudioIntro({ view, pid, intro, act, busy, locked }: Props) {
           )}
         </>
       )}
+      {!locked && <WindowsIntroTemplates intro={intro} disabled={disabled} />}
       {!locked && planned && (
         <small>The loaded plan starts with {planned === 'intro' ? 'the intro' : 'its own scene'}.</small>
       )}

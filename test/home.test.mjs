@@ -18,6 +18,7 @@ await build({
  export * from './src/renderer/src/components/homeControls'
  export * from './src/main/liveStream'
  export {selectProject} from './src/main/store'
+ export {configureWindowsSpeakingProfile, windowsSpeakingProfile} from './src/main/windowsSpeakingProfile'
 `,
   },
   outfile,
@@ -28,6 +29,17 @@ await build({
     {
       name: 'headless',
       setup(b) {
+        // Drive the real private live:answer handler without registering any
+        // native shortcuts or performing Electron startup recovery.
+        b.onLoad({ filter: /[\\/]main[\\/]liveStream\.ts$/ }, (a) => ({
+          loader: 'ts',
+          contents:
+            fs.readFileSync(a.path, 'utf8') +
+            `
+            export { answer as testAnswer }
+            export function testRecording(pid: string | null) { testProjectId = pid }
+          `,
+        }))
         b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
         b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
           contents:
@@ -137,4 +149,89 @@ test('live_inspect reports the camera effect without sending the local backgroun
   assert.equal(cam.background, 'replace')
   assert.ok(!('backgroundImage' in cam))
   assert.ok(!result.content[0].text.includes(backgroundImage))
+  const backgroundVideo = 'a'.repeat(32) + '.mp4'
+  await studio.setOptions(p, { cam: { backgroundLibrary: {
+    styles: [{ background: 'replace', backgroundImage }, { background: 'replace', backgroundVideo }],
+    cameras: { 'webcam:61': 0 },
+    templates: [{ name: 'Local video', index: 1 }],
+  } } })
+  const updated = (await inspect.call({ section: 'settings' })).content[0].text
+  for (const hidden of [backgroundImage, backgroundVideo, 'backgroundLibrary', 'Local video'])
+    assert.ok(!updated.includes(hidden))
+})
+
+test('live_script speakingProfile waits for a current studio review and never discloses the guide to MCP', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evani-reviewed-guide-'))
+  t.after(() => {
+    studio.testRecording(null)
+    fs.rmSync(root, { force: true, recursive: true })
+  })
+  const p = studio.selectProject(dir)
+  const updates = []
+  studio.setLiveUi({
+    isDestroyed: () => false,
+    webContents: {
+      send: (event, view) => {
+        if (event === 'live:update') updates.push(view)
+      },
+    },
+  })
+  // The actual desktop also creates the tools before activating the host.
+  const tools = studio.studioTools(p)
+  const script = tools.find((t) => t.name === 'live_script')
+  const inspect = tools.find((t) => t.name === 'live_inspect')
+  const query = async (section = 'speakingProfile') => JSON.parse((await inspect.call({ section })).content[0].text)
+  const notes = 'Use the private opening greeting.\nMake the next line a question.'
+  const propose = (text = notes) => script.call({ action: { op: 'speakingProfile', notes: text } })
+  const review = () => studio.liveView(p.id).confirm
+  const decide = async (yes) => assert.deepEqual(await studio.testAnswer(p.id, review().id, yes), { ok: true })
+  const action = script.inputSchema.properties.action.oneOf.find((s) => s.properties.op.const === 'speakingProfile')
+  assert.deepEqual(action.required, ['op', 'notes'])
+  assert.equal(action.additionalProperties, false)
+  assert.equal(action.properties.notes.maxLength, 1600)
+  assert.ok(inspect.inputSchema.properties.section.enum.includes('speakingProfile'))
+  assert.deepEqual(await query(), { available: false, configured: false })
+  assert.equal((await propose()).isError, true)
+  assert.equal(review(), null)
+  const settings = studio.configureWindowsSpeakingProfile(root, async () => {
+    throw Error('Unexpected picker')
+  })
+  assert.deepEqual(await query(), { available: true, configured: false })
+  await assert.rejects(propose('x'.repeat(1601)))
+  await assert.rejects(script.call({ action: { op: 'speakingProfile', notes, path: 'elsewhere' } }))
+  assert.equal((await propose('password: privatecredential')).isError, true)
+  assert.equal(review(), null)
+  const queued = await propose()
+  assert.match(queued.content[0].text, /awaiting your review/i)
+  assert.equal(studio.windowsSpeakingProfile(), undefined)
+  assert.equal((await propose()).isError, true)
+  await wait(100)
+  const card = updates.at(-1).confirm
+  assert.equal(card.kind, 'studioAction')
+  assert.equal(card.yes, 'Apply')
+  assert.equal(card.no, 'Cancel')
+  assert.deepEqual(card.detail, notes.split('\n'))
+  assert.deepEqual(await query(), { available: false, configured: false })
+  assert.deepEqual((await query('review')).pending.detail, [])
+  await decide(false)
+  assert.equal(studio.windowsSpeakingProfile(), undefined)
+  assert.doesNotMatch(JSON.stringify(await query('review')), /private opening/)
+  await propose()
+  await decide(true)
+  assert.deepEqual(studio.windowsSpeakingProfile(), { notes })
+  assert.deepEqual(await query(), { available: true, configured: true })
+  assert.doesNotMatch(JSON.stringify(await query('review')), /private opening/)
+  assert.equal((await studio.testAnswer(p.id, card.id, true)).ok, false)
+  await propose('This stale review must not override local edits.')
+  const local = { notes: 'Keep my newer edits.' }
+  await settings({ action: 'save', ...local })
+  await decide(true)
+  assert.deepEqual(studio.windowsSpeakingProfile(), local)
+  await propose()
+  studio.testRecording(p.id)
+  await decide(true)
+  assert.deepEqual(studio.windowsSpeakingProfile(), local)
+  assert.deepEqual(await query(), { available: false, configured: true })
+  assert.equal((await propose()).isError, true)
+  assert.equal(review(), null)
 })

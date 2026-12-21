@@ -6,11 +6,13 @@ window.addEventListener('message', (event) => {
   if (event.source !== window || event.data !== 'evani:camera-port' || !event.ports[0]) return
   const port = event.ports[0]
   const canvas = document.createElement('canvas')
+  const lifetime = new AbortController()
   let effect: CameraEffect | undefined
   port.onmessage = async ({ data }) => {
     try {
       if (!effect) {
-        effect = await createCameraEffect(data)
+        effect = await createCameraEffect(data, undefined, lifetime.signal)
+        if (lifetime.signal.aborted) return effect.close()
         port.postMessage('ready')
         return
       }
@@ -32,5 +34,8 @@ window.addEventListener('message', (event) => {
       port.postMessage('failed')
     }
   }
-  window.addEventListener('pagehide', () => effect?.close(), { once: true })
+  window.addEventListener('pagehide', () => {
+    lifetime.abort()
+    effect?.close()
+  }, { once: true })
 }, { once: true })

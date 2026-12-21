@@ -1,4 +1,7 @@
 import { createReplayQueue } from './replayQueue'
+import { speakingStore } from './speakingStore'
+import { speakingStyle, type SpeakingStyle } from '../src/shared/speakingStyle'
+import { cleanSpeakingProfile, type SpeakingRequest, type SpeakingResponse } from '../src/shared/speakingProfile'
 import { agendaBrand } from '../src/main/agendaBrand'
 import { createCalendar } from './calendar'
 import { startCalendarBridge } from './calendarBridge'
@@ -201,6 +204,70 @@ const replays = createReplayQueue(() => ({
   allowed: !!account.view().captionsGranted,
   busy: !!session || calendar.writing() || account.view().pending,
 }))
+
+export function currentStyleAccount(revision: string): boolean {
+  const view = account.view()
+  return (
+    !!revision &&
+    view.accountRevision === revision &&
+    view.connection === 'connected' &&
+    !view.pending &&
+    !!channelId &&
+    !!client?.token &&
+    !client.apiKey
+  )
+}
+
+export async function replaySpeakingStyle(revision: string): Promise<SpeakingStyle | undefined> {
+  if (!currentStyleAccount(revision)) return
+  const owner = client,
+    id = channelId
+  const samples = await replays.sampleForStyle()
+  if (client !== owner || channelId !== id || !currentStyleAccount(revision) || !samples.length) return
+  return speakingStyle(samples)
+}
+
+export async function studioSpeakingProfile(
+  input: SpeakingRequest,
+  stillOwns: () => boolean,
+): Promise<SpeakingResponse> {
+  const revision = input?.revision ?? ''
+  const owner = client,
+    id = channelId
+  const current = () => client === owner && channelId === id && currentStyleAccount(revision) && stillOwns()
+  const cancelled = { cancelled: true }
+  if (!current()) return cancelled
+  try {
+    const store = speakingStore(id)
+    switch (input.action) {
+      case 'status': {
+        const profile = store.read()
+        return current() ? (profile ? { profile } : {}) : cancelled
+      }
+      case 'build': {
+        const style = await replaySpeakingStyle(revision)
+        if (!current()) return cancelled
+        if (!style) return { error: 'No usable saved transcripts for this channel. Add notes or check Replays.' }
+        return { profile: { style, notes: store.read()?.notes ?? '' } }
+      }
+      case 'save': {
+        const profile = cleanSpeakingProfile({ notes: input.notes, style: input.style })
+        if (!profile)
+          return { error: 'Use a valid speaking style or up to 1,600 characters of notes without private credentials.' }
+        return store.save(profile, current) ? { profile } : cancelled
+      }
+      case 'remove':
+        return store.remove(current) ? {} : cancelled
+      default:
+        return { error: 'Unknown speaking profile request.' }
+    }
+  } catch {
+    return current()
+      ? { error: 'Could not access the speaking profile on this Mac. Check the local file and its permissions.' }
+      : cancelled
+  }
+}
+
 export function startYouTube() {
   // The job list survives a restart. No caption requests while encoding.
   setInterval(() => void replays.tick().catch(() => {}), 5000).unref()

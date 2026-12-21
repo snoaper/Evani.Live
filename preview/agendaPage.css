@@ -93,3 +93,34 @@
     font-size: 12px;
   }
 }
+.ev-monitor .ev-producer .eap-templates {
+  border-block: 1px solid var(--line);
+  padding-block: 7px;
+  min-width: 0;
+}
+.eap-templates summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #c8d6e5;
+}
+.eap-templates > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.ev-monitor .ev-producer .eap-templates :is(input, select) {
+  flex: 1 1 110px;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  background: #10151b;
+  border: 1px solid #425164;
+  border-radius: 7px;
+  padding: 7px 8px;
+  font: inherit;
+}
+.ev-monitor .ev-producer .eap-templates p {
+  margin-top: 7px;
+}

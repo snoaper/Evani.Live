@@ -1,15 +1,20 @@
 import { createPlannerBridge } from './plannerBridge'
+import { configureWindowsProducerKey, windowsProducerKey } from './windowsProducerKey'
+import { configureWindowsSpeakingProfile } from './windowsSpeakingProfile'
+import type { SpeakingRequest } from '../shared/speakingProfile'
 import { generateThumbnails } from './codexThumbnails'
 import { createThumbnailPicker } from './windowsPlanThumbnails'
 import { thumbCrop, PLAN_THUMB_W, PLAN_THUMB_H } from '../shared/liveShow'
 import type { PlannerRequest } from '../shared/plannerIPC'
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, protocol, safeStorage, screen, session, type DesktopCapturerSource } from 'electron'
+import { segmentWindow } from './segmentWindow'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, applyProducerThumbnail, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
+import { registerLive, studioLineup, applyProducerThumbnail, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -152,7 +157,65 @@ async function start() {
   }
   const grants = { camera: 0, microphone: 0 }
   const planningAllowed = () => !headless && voicePlanningAvailable() && !room.state()?.room
-  const planning = createPlannerBridge(planningAllowed)
+  const keySettings = !headless && process.platform === 'win32'
+    ? configureWindowsProducerKey(process.env.LOCALAPPDATA, safeStorage)
+    : null
+  const studioURL = pathToFileURL(path.join(__dirname, 'index.html')).href
+  const canPrepare = () => !headless && process.platform === 'win32' && !exiting && !win.isDestroyed() &&
+    win.webContents.getURL() === studioURL && !liveStreamOnAir()
+  if (!headless && process.platform === 'win32') {
+    segmentWindow.configure({
+      studio: win,
+      create: options => new BrowserWindow(options),
+      display: () => {
+        const here = screen.getDisplayMatching(win.getBounds())
+        return screen.getAllDisplays().find(d => d.id !== here.id) ?? here
+      },
+    })
+    screen.on('display-metrics-changed', () => segmentWindow.fit())
+    screen.on('display-removed', () => segmentWindow.fit())
+  }
+  handle('studio:lineup', studioLineup(project, canPrepare))
+  handle('studio:segmentWindow', async (action: unknown, url?: unknown) => {
+    const status = (error?:string) => ({ open: segmentWindow.opened(), ready: segmentWindow.ready(), id: segmentWindow.sourceId(), error })
+    if (headless || process.platform !== 'win32' || win.webContents.getURL() !== studioURL)
+      return { open:false, ready:false, error:'Use the Windows studio to prepare a show window.' }
+    if (action === 'status') return status()
+    if (!canPrepare()) return status('Prepare links before starting the stream.')
+    try {
+      if (action === 'close') segmentWindow.close()
+      else if (action === 'show') {
+        if (!segmentWindow.bringForward()) return status('Prepare a show window first.')
+      } else if (action === 'prepare' || (action === 'preview' && typeof url === 'string')) {
+        await segmentWindow.prepare()
+        if (action === 'preview' && typeof url === 'string') await segmentWindow.navigate(url, canPrepare)
+      } else return status('Choose an HTTPS link to preview.')
+      return status()
+    } catch {
+      return status('Could not prepare the show window. Check the public HTTPS link and try again.')
+    }
+  })
+  handle('studio:openAIKey', (action: unknown, value?: unknown) => {
+    if (!keySettings || win.webContents.getURL() !== studioURL)
+      return { configured: false, saved: false, error: 'Open Producer settings in the Windows studio.' }
+    return keySettings(action, value)
+  })
+  const speakingSettings = !headless && process.platform === 'win32'
+    ? configureWindowsSpeakingProfile(process.env.LOCALAPPDATA, async () => {
+        const result = await dialog.showOpenDialog(win, {
+          title: 'Choose past stream transcripts',
+          properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+          filters: [{ name: 'Stream transcripts', extensions: ['txt', 'srt', 'vtt'] }],
+        })
+        return result.canceled ? undefined : result.filePaths
+      })
+    : null
+  handle('studio:speakingProfile', (request: SpeakingRequest) => {
+    if (!speakingSettings || win.webContents.getURL() !== studioURL)
+      return { error: 'Open Speak like me in the Windows studio.' }
+    return speakingSettings(request)
+  })
+  const planning = createPlannerBridge(planningAllowed, windowsProducerKey)
   const thumbnails = createThumbnailPicker(
     planningAllowed,
     async (title) => {
@@ -383,6 +446,7 @@ async function start() {
 }
 app.on('before-quit', () => {
   exiting = true
+  segmentWindow.close()
   listener?.close()
   if (locked && readEndpoint()?.id === address.id) fs.rmSync(endpoint, { force: true })
   if (locked) stopLive()

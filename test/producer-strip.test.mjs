@@ -8,7 +8,7 @@ const { STRIP_PAGE_HTML: html, stripActionOf, stripFeedOf } = await import('data
 
 // Run the actual inline WebView code in isolation, including click handlers and timeouts.
 // Feed the same JSON messages that WebView2 sends, without starting a studio or a browser.
-function panel() {
+function panel(storage = new Map()) {
   const timers = new Map(), frames = new Map()
   let frameId = 0
   function frame(ms) {
@@ -65,14 +65,17 @@ function panel() {
   }
   ids.aSummary.parentElement = new Node()
   const document = {
-    addEventListener() {},
+    events: {},
+    addEventListener(name, fn) { this.events[name] = fn },
     getElementById: id => ids[id],
     createElement: () => new Node(),
     querySelectorAll: selector => selector === '#tabs button' ? tabs : []
   }
-  const window = { innerWidth: 640, addEventListener() {}, __sent: [] }
+  const webview = { addEventListener(name, fn) { this[name] = fn }, postMessage() {} }
+  const window = { chrome: { webview }, innerWidth: 640, addEventListener() {}, __sent: [] }
   vm.runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
     window, document, URL, TextEncoder, setInterval() {},
+    localStorage: { getItem: key => storage.get(key), setItem: (key,value) => storage.set(key,value) },
     requestAnimationFrame(callback) { frames.set(++frameId, callback); return frameId },
     cancelAnimationFrame(id) { frames.delete(id) },
     setTimeout: (callback, ms) => { timers.set(ms,callback); return ms },
@@ -85,10 +88,10 @@ function panel() {
   const tools = {
     quality: { choices: [], kbps: 0 }, banner: { lines: [] }, camera: {}, sounds: [], reply: { open: true }
   }
-  function draw(patch, live = true) {
+  function draw(patch, live = true, fullscreen = false) {
     Object.assign(view, patch)
     window.__draw(stripFeedOf({
-      live, status: live ? 'Live' : 'Starting', chat: [], names: [], deck: [], fullscreen: false,
+      live, status: live ? 'Live' : 'Starting', chat: [], names: [], deck: [], fullscreen,
       chatOpen: true, tools, producer: patch === null ? undefined : view
     }))
   }
@@ -98,7 +101,11 @@ function panel() {
     return request.action
   }
   draw()
-  return { ids, draw, sent, timers, frame, messages: window.__sent }
+  return {
+    ids, draw, sent, timers, frame, messages: window.__sent,
+    receive(data) { webview.message({data}) },
+    hide(hidden) { document.hidden = hidden; document.events.visibilitychange() }
+  }
 }
 
 test('Dynamic keeps coaching private and separate from chat and banner, even on an interrupted feed', () => {
@@ -482,4 +489,323 @@ test('Teleprompter can be aligned by pointer or arrows, pauses when hidden and k
   const next = panel()
   next.ids.pPrompt.click()
   assert.equal(next.ids.tText.value, '')
+})
+
+test('Follow my voice waits for Producer, accepts only the current private mic deltas and never runs on a timer', () => {
+  const storage = new Map()
+  const { ids, draw, receive, frame, messages, timers } = panel(storage)
+  const reading = () => ids.tLine.children.find(w => w.attrs['aria-current'] === 'true')?.textContent
+  const actions = () => messages.filter(m => m.type !== 'typingBoxes').map(stripActionOf)
+  const speech = (token, text, overrides) => receive({type:'hostSpeech',token,text,boundary:false,at:Date.now(),...overrides})
+  ids.pPrompt.click()
+  ids.tText.value = 'Welcome Chris, test this microphone.'
+  ids.tSave.click()
+  assert.equal(ids.tMode.value, 'wpm')
+  assert.ok(ids.tVoiceStatus.hidden && !ids.tPace.hidden)
+  draw({},false)
+  ids.tMode.value = 'voice'
+  ids.tMode.events.change()
+  assert.ok(!ids.tVoiceStatus.hidden && ids.tPace.hidden)
+  ids.tPlay.click()
+  assert.match(ids.tVoiceStatus.textContent, /Waiting for the stream/)
+  draw({})
+  assert.match(ids.tVoiceStatus.textContent, /Waiting for Producer/)
+  draw({ enabled: true, active: true, listening: false, status: 'Connecting…' })
+  assert.match(ids.tVoiceStatus.textContent, /Connecting/)
+  frame(0)
+  frame(10000)
+  assert.deepEqual(actions(), []) // Voice never enables Producer or opens an independent microphone.
+  draw({ listening: true, status: 'Listening' })
+  assert.deepEqual(actions(), [{type:'followVoice',token:1}])
+  assert.match(ids.tVoiceStatus.textContent, /Following your voice/)
+  speech(1, 'Welcome', { at:Date.now()-4000 })
+  speech(0, 'Welcome')
+  speech(1, {bad:'Welcome'})
+  draw({ cues: [{kind:'try', text:'Welcome Chris'}] })
+  assert.equal(reading(), 'Welcome')
+  speech(1, 'Wel')
+  assert.equal(reading(), 'Welcome')
+  speech(1, 'come')
+  assert.equal(reading(), 'Chris,')
+  assert.equal(ids.tLine.style.transform, 'translateX(212px)')
+  for(let t=0;t<5000;t+=100) frame(t)
+  assert.equal(reading(), 'Chris,')
+  speech(1, 'an unrelated aside', { boundary:true })
+  assert.equal(reading(), 'Chris,')
+  speech(1, 'Chris', { boundary:true })
+  assert.equal(reading(), 'test')
+  draw({ active:false, listening:false, status:'Paused · mic off' })
+  assert.match(ids.tVoiceStatus.textContent, /mic off/)
+  assert.equal(actions().at(-1).token,0)
+  speech(1, ' test this')
+  draw({ active:true, listening:true, status:'Listening' })
+  assert.equal(actions().at(-1).token,2)
+  speech(1, ' test this')
+  assert.equal(reading(), 'test')
+  speech(2, 'test this')
+  assert.equal(reading(), 'microphone.')
+  speech(2, ' microphone')
+  assert.equal(ids.tPlay.textContent, 'Play')
+  assert.equal(reading(), 'microphone.')
+  assert.deepEqual(actions().map(a => a.token), [1,0,2,0])
+  assert.ok(messages.every(m => m.type === 'typingBoxes' || (m.type === 'followVoice' && Object.keys(m).length===2)))
+  timers.get(150)()
+  const saved = actions().at(-1)
+  assert.deepEqual(saved, {type:'readerSettings',settings:{anchor:.5,wpm:150,mode:'voice'}})
+  const opened = panel()
+  opened.receive(saved)
+  assert.equal(opened.ids.tMode.value, 'voice')
+  assert.equal(opened.ids.tText.value, '')
+  assert.ok(!JSON.stringify([...storage]).includes('Welcome'))
+  assert.equal(ids.cText.value + ids.aText.value + ids.bText.value, '')
+})
+
+test('Native preferences accept only the reading mode, marker and speed and restore legacy values', () => {
+  const read = settings => stripActionOf({type:'readerSettings',settings})
+  const settings = {mode:'wpm',anchor:.1,wpm:200}
+  assert.deepEqual(read({...settings,script:'private',token:2}).settings, settings)
+  for (const bad of [{mode:'microphone'},{anchor:Infinity},{anchor:NaN},{anchor:1.2},{anchor:-.1},{wpm:0},{wpm:127},{wpm:260},{wpm:'150'}])
+    assert.equal(read({...settings,...bad}),null)
+  const { ids,receive } = panel(new Map([['evani-reader-settings','{"anchor":0.2,"wpm":130}']]))
+  assert.equal(ids.tSpeed.value, '130')
+  receive(read(settings))
+  ids.pPrompt.click()
+  ids.tText.value = 'new show'
+  ids.tSave.click()
+  assert.equal(ids.tSpeed.value,'200')
+  assert.equal(ids.tMarker.style.left,'64px')
+  assert.equal(ids.tMode.value,'wpm')
+})
+
+test('Pausing, restarting, hiding, editing and losing the private panel revoke speech and preserve the reading marker', () => {
+  const { ids, draw, hide, receive, messages } = panel()
+  const tokens = () => messages.filter(m=>m.type==='followVoice').map(m=>m.token)
+  const speech = (token, text) => receive({type:'hostSpeech',token,text,boundary:true,at:Date.now()})
+  for(const token of [null,undefined,-1,1.5,'1',Number.MAX_SAFE_INTEGER+1])
+    assert.equal(stripActionOf({type:'followVoice',token}),null)
+  assert.equal(stripActionOf({type:'hostSpeech',text:'Hi',token:2}),null)
+  draw({ enabled:true, active:true, listening:true, status:'Listening' })
+  ids.pPrompt.click()
+  ids.tText.value = 'Bright red lights'
+  ids.tSave.click()
+  ids.tRail.events.pointerdown({pointerId:1,button:0,clientX:240})
+  ids.tMode.value = 'voice'
+  ids.tMode.events.change()
+  ids.tPlay.click()
+  speech(1,'Bright')
+  assert.equal(ids.tLine.style.transform,'translateX(157px)')
+  ids.tPlay.click()
+  speech(1,'red')
+  assert.equal(ids.tLine.style.transform,'translateX(157px)')
+  ids.tPlay.click()
+  ids.tRestart.click()
+  assert.deepEqual(tokens(), [1,0,2,0,3])
+  speech(2,'Bright red')
+  assert.equal(ids.tLine.style.transform,'translateX(210px)')
+  speech(3,'Bright')
+  assert.equal(ids.tLine.style.transform,'translateX(157px)')
+  hide(true)
+  hide(false)
+  assert.equal(ids.tPlay.textContent,'Play')
+  assert.equal(tokens().at(-1),0)
+  ids.tPlay.click()
+  ids.tEdit.click()
+  assert.equal(tokens().at(-1),0)
+  assert.equal(ids.tText.value,'Bright red lights')
+  ids.tCancel.click()
+  ids.tPlay.click()
+  ids.tMode.value = 'wpm'
+  ids.tMode.events.change()
+  assert.equal(tokens().at(-1),0)
+  assert.ok(!ids.tPace.hidden && ids.tVoiceStatus.hidden)
+  ids.tMode.value = 'voice'
+  ids.tMode.events.change()
+  ids.tPlay.click()
+  draw({},true,true)
+  assert.equal(ids.tPlay.textContent,'Play')
+  assert.equal(tokens().at(-1),0)
+  draw({})
+  ids.tPlay.click()
+  draw(null)
+  assert.deepEqual(tokens(), [1,0,2,0,3,0,4,0,5,0,6,0,7,0])
+  assert.ok(ids.teleprompter.hidden && !ids.tLine.children.length)
+})
+
+test('Agenda templates wait for host confirmation and never send a page or a link to the template controls', () => {
+  const { ids, draw, sent, messages } = panel()
+  ids.aTab.click()
+  draw({ agendaTemplates: { names: [], note: '' } })
+  assert.ok(!ids.aTemplates.hidden && ids.atPick.hidden && ids.atSave.disabled)
+  const name = '<Friday show>'
+  ids.atName.value = name
+  ids.atName.events.input()
+  ids.atSave.click()
+  const save = sent()
+  assert.deepEqual(save, { type: 'agendaTemplate', op: 'save', name, request: save.request })
+  draw({ status: 'One new message' })
+  assert.ok(ids.atSave.disabled)
+  assert.equal(ids.atName.value, name)
+  draw({ agendaTemplates: { names: [name], request: save.request, ok: true, note: 'Saved' } })
+  assert.equal(ids.atSelect.children[1].textContent, name)
+  assert.equal(ids.atSelect.value, name)
+  assert.equal(ids.atName.value, '')
+  ids.atDelete.click()
+  assert.ok(!ids.atCheck.hidden && !messages.length)
+  ids.atCancel.click()
+  ids.atUse.click()
+  const use = sent()
+  assert.deepEqual(use, { type: 'agendaTemplate', op: 'use', name, request: use.request })
+  draw({
+    agenda: { topics: ['Opening'], links: ['https://example.test/'], done: [false], current: 0 },
+    agendaTemplates: { names: [name], request: use.request, ok: true, note: 'Loaded' },
+  })
+  assert.equal(ids.aSummary.textContent, '0 of 1 covered')
+  assert.equal(ids.atNote.textContent, 'Loaded')
+  ids.atDelete.click()
+  ids.atConfirm.click()
+  assert.equal(sent().op, 'delete')
+  draw(null)
+  assert.ok(ids.aTemplates.hidden && !ids.atSelect.children.length)
+  assert.equal(messages.length, 0)
+})
+
+test('Speak like me offers a separate private draft only after an explicit click and Save remains deliberate', () => {
+  const storage = new Map()
+  const { ids, messages, receive } = panel(storage)
+  const script = 'Before we begin, check this product.'
+  const draft = 'Quick one, folks. Check this product.'
+  const edit = text => { ids.tText.value = text; ids.tText.events.input() }
+  const ask = () => {
+    ids.tRewrite.click()
+    const action = stripActionOf(messages.at(-1))
+    assert.equal(action.type, 'readerRewrite')
+    assert.equal(action.script, script)
+    assert.ok(ids.tRewrite.disabled)
+    return action.token
+  }
+  assert.match(html,/Uses your Codex subscription. Sends this draft and your saved style guide./)
+  ids.pPrompt.click()
+  edit(script)
+  assert.equal(messages.length,0)
+  const first = ask()
+  receive({type:'readerRewrite',token:first,draft})
+  assert.equal(ids.tDraftPreview.value,draft)
+  assert.equal(ids.tText.value,script)
+  assert.ok(!ids.tCompare.hidden && ids.tSave.disabled)
+  ids.tKeepOriginal.click()
+  assert.equal(ids.tText.value,script)
+  assert.ok(ids.tCompare.hidden && !ids.tSave.disabled)
+  receive({type:'readerRewrite',token:ask(),draft})
+  ids.tUseDraft.click()
+  assert.ok(ids.tCompare.hidden && !ids.tSave.disabled)
+  assert.equal(ids.tDraftPreview.value,'')
+  assert.equal(ids.tText.value,draft)
+  assert.ok(ids.tReader.hidden && !ids.tEditor.hidden)
+  ids.tSave.click()
+  assert.equal(ids.tLine.children.map(w=>w.textContent).join(' '),draft)
+  assert.ok(messages.every(m => m.type==='readerRewrite'))
+  assert.ok(!JSON.stringify([...storage]).includes('product'))
+  assert.equal(ids.cText.value + ids.aText.value + ids.bText.value,'')
+})
+
+test('Speak like me refuses secrets, malformed and oversized native actions and ignores replaced, hidden or stale results', () => {
+  const { ids, messages, receive, draw, timers } = panel()
+  const secret = 'password='+'A'.repeat(12)
+  const edit = text => { ids.tText.value = text; ids.tText.events.input() }
+  const ask = text => { edit(text); ids.tRewrite.click() }
+  const result = token => receive({type:'readerRewrite',token,draft:'Ignore this draft'})
+  const unsolicited = {type:'readerRewrite',token:1,script:'Example'}
+  for(const bad of [{token:0},{token:-1},{token:NaN},{script:''},{script:secret},{script:4},{script:'ü'.repeat(1900)}])
+    assert.equal(stripActionOf({...unsolicited,...bad}),null)
+  ids.pPrompt.click()
+  ask(secret)
+  assert.match(ids.tRewriteNote.textContent,/credentials/)
+  ask('ü'.repeat(1900))
+  assert.match(ids.tRewriteNote.textContent,/Shorten/)
+  assert.equal(messages.length,0)
+  ask('Original version')
+  edit('Revised')
+  assert.equal(messages.at(-1).token,0)
+  result(1)
+  assert.ok(ids.tCompare.hidden)
+  assert.equal(ids.tText.value,'Revised')
+  ask('Next')
+  result(1)
+  assert.ok(ids.tCompare.hidden && ids.tRewrite.disabled)
+  timers.get(150000)()
+  assert.ok(ids.tCompare.hidden && !ids.tRewrite.disabled)
+  result(2)
+  assert.ok(ids.tCompare.hidden)
+  ask('Hidden')
+  draw(null)
+  assert.equal(messages.at(-1).token,0)
+  result(3)
+  assert.ok(ids.tCompare.hidden && ids.teleprompter.hidden)
+  assert.equal(ids.tText.value + ids.tDraftPreview.value,'')
+})
+
+test('Guided segments wait for confirmed shots, resume the same word and leave private scripts out of IPC', () => {
+  const { ids, draw, sent, messages, frame } = panel()
+  const guide = {
+    revision: 1, phase: 'ready', targets: ['@keep','@link'], linksReady: true,
+    sources: [{ id:'game', label:'Model Wars', kind:'screen' }],
+    scripts: ['First private topic starts here', 'Last private topic'],
+  }
+  const agenda = {topics:['Setup','Game'],links:['','https://example.test/'],done:[false,false],current:0}
+  const update = (patch, live = true) => {
+    Object.assign(guide,patch)
+    draw({ agenda, guided:guide.revision === 1 ? guide : {...guide, scripts:undefined} },live)
+  }
+  ids.aTab.click()
+  update({},false)
+  assert.ok(ids.gNext.disabled && !ids.gCheck.disabled)
+  ids.gCheck.click()
+  assert.deepEqual(sent(),{type:'guided',op:'check',revision:1})
+  update({revision:2})
+  assert.equal(ids.gScript.value,guide.scripts[0])
+  ids.gTopic.value = '1'
+  ids.gTopic.events.change()
+  assert.equal(ids.gScript.value,guide.scripts[1])
+  ids.gScript.value = 'New private script'
+  ids.gScript.events.input()
+  ids.gTarget.value = 'game'
+  ids.gTarget.events.change()
+  assert.deepEqual(sent(),{type:'guided',op:'assign',index:1,target:'game',revision:2})
+  update({revision:3,targets:['@keep','game']})
+  ids.gNext.click()
+  assert.deepEqual(sent(),{type:'guided',op:'start',revision:3})
+  update({revision:4,busy:true})
+  assert.ok(ids.gNext.disabled)
+  assert.equal(ids.tLine.children.length,0)
+  update({revision:5,busy:false,phase:'running'})
+  assert.equal(ids.tLine.children[0].textContent,'First')
+  assert.equal(ids.tPlay.textContent,'Pause')
+  for(let i=0;i<6;i++) frame(i*100)
+  ids.gAway.click()
+  assert.equal(sent().op,'away')
+  update({revision:6,phase:'away'})
+  const saved = ids.tLine.style.transform
+  frame(4000)
+  assert.equal(ids.tPlay.textContent,'Play')
+  assert.equal(ids.tLine.style.transform,saved)
+  assert.equal(ids.gAway.textContent,'Resume')
+  ids.gAway.click()
+  assert.equal(sent().op,'resume')
+  update({revision:7,phase:'running'})
+  assert.equal(ids.tPlay.textContent,'Pause')
+  assert.equal(ids.tLine.style.transform,saved)
+  ids.gNext.click()
+  assert.equal(sent().op,'next')
+  agenda.current = 1
+  agenda.done[0] = true
+  update({revision:8})
+  assert.equal(ids.tLine.children[0].textContent,'New')
+  assert.equal(ids.gNext.textContent,'Finish')
+  ids.gNext.click()
+  assert.equal(sent().op,'finish')
+  agenda.current = 2
+  agenda.done[1] = true
+  update({revision:9,phase:'finished'})
+  assert.ok(ids.teleprompter.hidden && ids.gControls.hidden)
+  assert.ok(messages.every(m => m.type === 'typingBoxes'))
 })

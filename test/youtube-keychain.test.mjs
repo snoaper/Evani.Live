@@ -30,9 +30,13 @@ test(
     const isolated = source
       .replace('SecKeychainCopyDomainDefault(.user, &keychain)', 'isolatedKeychain(&keychain)')
       .replace('"live.evani.studio.youtube"', '"qa.' + basename(dir) + '"')
+      .replace('"live.evani.studio.openai"', '"qa.producer.' + basename(dir) + '"')
       .replace('"desktop-v1"', '"fixture-only"')
     assert.doesNotMatch(isolated, /SecKeychainCopy|SecKeychainOpen|live\.evani\.studio\.youtube|desktop-v1/)
-    assert.ok(isolated.includes('kSecAttrService as String: "qa.' + basename(dir) + '"'))
+    assert.doesNotMatch(isolated, /live\.evani\.studio\.openai/)
+    assert.ok(isolated.includes('service = "qa.' + basename(dir) + '"'))
+    assert.ok(isolated.includes('service = "qa.producer.' + basename(dir) + '"'))
+    assert.ok(isolated.includes('kSecAttrService as String: service'))
     assert.ok(isolated.includes('kSecAttrAccount as String: "fixture-only"'))
     assert.ok(isolated.includes('isolatedKeychain(&keychain)'))
     assert.ok(isolated.includes('kSecMatchSearchList as String] = [keychain]'))
@@ -74,6 +78,34 @@ test(
     check(['read'], 2)
     check(['write'], 0, original)
     check(['read'], 0, '', original)
+    await t.test('the OpenAI helper stores a separate item in the isolated keychain', () => {
+      const binary = join(dir, 'evani-openai-keychain')
+      execFileSync(
+        xcrun,
+        [
+          'swiftc',
+          '-D',
+          'OPENAI_KEY',
+          '-parse-as-library',
+          '-O',
+          '-suppress-warnings',
+          '-framework',
+          'Security',
+          script,
+          '-o',
+          binary,
+        ],
+        { timeout: 60000 },
+      )
+      const invoke = (op, input = '') => spawnSync(binary, [op], { input, env: {}, encoding: 'utf8', timeout: 5000 })
+      assert.equal(invoke('read').status, 2)
+      assert.equal(invoke('write', replacement).status, 0)
+      assert.equal(invoke('read').stdout, replacement)
+      check(['read'], 0, '', original)
+      assert.equal(invoke('delete').status, 0)
+      assert.equal(invoke('read').status, 2)
+      check(['read'], 0, '', original)
+    })
     check(['write'], 0, replacement)
     check(['read'], 0, '', replacement)
     for (const bad of ['', 'not-json', '[]', Buffer.from([0xff]), largest + ' ']) check(['write'], 64, bad)

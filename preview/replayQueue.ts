@@ -71,10 +71,14 @@ const missing = 'Select a saved replay on the connected channel.'
 const permission = 'Allow caption access for the connected YouTube channel, then try again.'
 const quota = 'YouTube’s request limit was reached. Try again tomorrow.'
 
-async function privateDir(dir: string) {
-  await mkdir(dir, { recursive: true, mode: 0o700 })
+async function checkPrivateDir(dir: string) {
   const info = await lstat(dir)
   if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || info.mode & 0o077))) throw Error()
+}
+
+async function privateDir(dir: string) {
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await checkPrivateDir(dir)
 }
 
 async function readFile(path: string, limit: number) {
@@ -180,8 +184,13 @@ function summary(job: Job, index: Index, allowed: boolean): ReplayItem {
 const loadFilter = async (dir: string) => exclusions(await readFile(join(dir, 'exclusions.json'), 64 * 1024))
 const save = (dir: string, index: Index) => writeFile(join(dir, 'index.json'), index, indexBytes)
 
-async function cached(dir: string, index: Index, job: Job): Promise<ReplayDetail | undefined> {
-  const doc = await readFile(join(dir, key(job.videoId) + '.json'), replayBytes)
+async function replayDocument(
+  dir: string,
+  index: Index,
+  job: Job,
+  limit: number,
+): Promise<Pick<ReplayDetail, 'title' | 'createdAt' | 'cues' | 'ideas'> | undefined> {
+  const doc = await readFile(join(dir, key(job.videoId) + '.json'), limit)
   if (!doc) return
   if (
     doc.channelId !== index.channelId ||
@@ -193,8 +202,12 @@ async function cached(dir: string, index: Index, job: Job): Promise<ReplayDetail
     !Array.isArray(doc.ideas)
   )
     throw Error()
-  const cues = doc.cues.map(cue),
-    ideas = doc.ideas.map(idea)
+  return { title: doc.title, createdAt: doc.createdAt, cues: doc.cues.map(cue), ideas: doc.ideas.map(idea) }
+}
+
+async function cached(dir: string, index: Index, job: Job): Promise<ReplayDetail | undefined> {
+  const doc = await replayDocument(dir, index, job, replayBytes)
+  if (!doc) return
   // The transcript is committed first. If the studio closed before the
   // second rename, recover that complete file without paying for a download.
   if (job.status !== 'ready') {
@@ -205,7 +218,24 @@ async function cached(dir: string, index: Index, job: Job): Promise<ReplayDetail
     if (!index.jobs.includes(job)) index.jobs.unshift(job)
     await save(dir, index)
   }
-  return { ...summary(job, index, true), cues, ideas }
+  return { ...summary(job, index, true), cues: doc.cues, ideas: doc.ideas }
+}
+
+// Sample the beginning, middle and end of long shows instead of teaching the
+// prompt only the introduction. Keep captions separate from titles and ideas.
+function sample(cues: Cue[]) {
+  const text = cues
+    .map((c) => c.text)
+    .join(' ')
+    .trim()
+  if (text.length <= 12_000) return text
+  const width = Math.floor((12_000 - 3 * '. '.length) / 4)
+  return [0, 1, 2, 3]
+    .map((section) => {
+      const offset = Math.floor(((text.length - width) * section) / 3)
+      return text.slice(offset, offset + width).trim()
+    })
+    .join('. ')
 }
 
 function makeJob(videoId: string, title: string): Job {
@@ -552,5 +582,44 @@ export function createReplayQueue(
       }
     }
   }
-  return { note, tick, run }
+  // Read only. In particular do not go through access(), which can create
+  // folders and commit pending replay jobs, or cached(), which recovers jobs.
+  // This method is internal to the studio and has no ReplayRequest action.
+  async function sampleForStyle(): Promise<string[]> {
+    const ctx = { ...context() }
+    if (!ctx.client || !validId(ctx.channelId)) return []
+    try {
+      const dir = join(root, key(ctx.channelId))
+      await checkPrivateDir(root)
+      await checkPrivateDir(dir)
+      const index = await readIndex(dir, ctx.channelId)
+      const omit = await loadFilter(dir)
+      const recent = index.jobs.filter((job) => job.status === 'ready').sort((a, b) => b.createdAt - a.createdAt)
+      const samples: { id: string; title: string; text: string }[] = []
+      let reads = 0
+      for (const job of recent) {
+        if (samples.length >= 16 || reads >= 24) break
+        if (omit(job.videoId, job.title)) continue
+        current(ctx)
+        reads++
+        const doc = await replayDocument(dir, index, job, 2 * 1024 * 1024).catch(() => undefined)
+        if (!doc || omit(job.videoId, doc.title)) continue
+        const text = sample(doc.cues)
+        if (text) samples.push({ id: job.videoId, title: doc.title, text })
+      }
+      if (!samples.length) return []
+      // Replays and exclusions can change while files are read. Only retain
+      // still-indexed, ready shows allowed by the latest rules on both titles.
+      const latest = await readIndex(dir, ctx.channelId)
+      const excluded = await loadFilter(dir)
+      current(ctx)
+      return samples.flatMap(({ id, title, text }) => {
+        const job = latest.jobs.find((j) => j.videoId === id)
+        return job?.status === 'ready' && !excluded(id, job.title) && !excluded(id, title) ? [text] : []
+      })
+    } catch {
+      return []
+    }
+  }
+  return { note, tick, run, sampleForStyle }
 }

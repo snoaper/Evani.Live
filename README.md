@@ -10,6 +10,14 @@ Run a YouTube Live studio from a Codex conversation on Windows. Set up scenes, m
 
 The main preview uses the existing studio renderer. Click **Screen** to choose a source, **Scenes** to switch, **Layout** to arrange layers, or **Guests** to open Group Studio. Check the thumbnail, description, visibility, output quality and mic input beside the picture. Use voice or text in your Codex chat to control the studio. [Controls and examples](plugins/evani-live/README.md#controls-and-voice).
 
+### Set up Producer on this computer
+
+While off air, open **Computer settings → OpenAI API key → Add key**. Paste a key for a project with GPT-Live 1.2 access and click **Save key**. Mac uses a separate Keychain item. Windows stores an encrypted copy under your Windows account. **Configured** means a key is available. You can **Change key** or **Remove** it without displaying the saved value.
+
+Voice planning and live cues use this API key. The agenda and timed teleprompter work without it. You can also set `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY` in the host environment. The Mac server also checks `OPENAI_API_KEY` in a private `.env.local` in its launch directory. Removing a saved key leaves external settings intact. Keep keys out of chat, projects, templates and release packages.
+
+When deploying the Mac studio, keep `evani-openai-keychain` beside `evani-server.cjs` so Settings can save and retrieve the key.
+
 ### Talk to Producer before going live
 
 Open **Schedules → Producer** on Mac or **Planner → Producer** on Windows. Choose **Talk to Producer** to start a private microphone conversation. Ask for a few ideas, refine them, then choose **Draft my shows**. Wait for the readback and select **End conversation**. Review up to three drafts. Each has an editable title, private agenda and local start time. Check the suggested times, especially if you spoke a relative date. **Save draft** keeps the plan local. Scheduling on YouTube is a separate confirmation.
@@ -26,9 +34,21 @@ During the private conversation, say **“Make three thumbnails”** after Produ
 
 Evani gives only the show title to a local Codex image job. Sign into a current Codex CLI with ChatGPT on the computer running Evani. On Mac the bundled CLI is also detected. Requests use Codex subscription limits. There is no Images API fallback. The GPT-Live voice call continues to use the API while you talk or wait. The studio runs one image job at a time, up to eight sets per hour.
 
-### Windows camera backgrounds
+### Camera backgrounds
 
-In **Layout → Camera background**, choose **Blur** or **Replace** and select a local JPG, PNG or WebP. The app saves a resized copy locally. **Off** restores the original view. Effects run on the Windows PC for webcams and USB phone cameras, up to 720p at 30 fps before placement. Check the edges of your hair and hands before going live. Segmentation can miss details.
+Choose a background for each camera. **Off** restores the original view. **Blur** softens the room. Photos and silent looping videos run locally. Preview every camera before going live. Changes to a live camera appear immediately, and the cutout can miss details.
+
+- **Mac** — Turn on the camera and open **Camera background → Add image or video**. Name the preset and click **Save and use**. Choose JPG, PNG or WebP up to 20 MB or a playable MP4, MOV or WebM up to 150 MB. **This session only** means the preset will need to be added again.
+- **Windows** — In **Layout → Camera background**, select the camera. Use **Replace** for a photo or **Video** for a clip. Video import needs the streaming tool. Click **Save as template**, name it and click **Save**. Choose a camera and use **Templates → Apply** to reuse it. Camera assignments persist across projects. Webcam and USB phone effects run at up to 720p at 30 fps before placement. Test clips include the effect.
+
+### Intro and banner templates
+
+Under **Intro video**, choose **Save as template**, name the clip and click **Save**. Later, open **Intro templates**, select one and click **Use**. Check the opening switch separately. Mac keeps a local copy. Windows remembers the original file and volume, so keep that file in place.
+
+For banners, enter a template name and click **Save template**. **Load a template** fills the editor. Review it before changing the output.
+
+- **Mac** — In **Banners**, edit the headline, optional second line, style, placement and accent. **Show in preview** clears when streaming or recording starts. Use **Show on output**, **Update on output** or **Hide banner** during the show. Templates are local to the channel.
+- **Windows** — Open **Studio tools → Project setup → Edit branding → Banner templates**. Loading keeps the project logo and locks. Enable branding and save to apply it across scenes. During a stream, **Save and show on stream** changes the live picture.
 
 ### Dual output on Windows
 
@@ -47,18 +67,31 @@ Keep the studio, your notes and any browser opened from the agenda outside every
 
 Open **Agenda** in the Dynamic panel. Enter one topic per line. To attach a private link, use `Camera comparison | https://example.com`. Save, then use **Done & next** or click a topic to jump to it. The studio saves the list and links locally and resets progress each show. Windows starts from the planned show's playlist when available. The list works offline.
 
+Open **Templates**, enter a name and click **Save template**. To reuse it, select the name and click **Use**. This replaces the current agenda, keeps the saved links, resets progress and leaves the page private. Choose **Update from agenda** to replace a template. Templates are available across shows in this Mac browser or the current Windows project.
+
 Choose **Producer** to match channel colors locally or **Codex** to use your ChatGPT subscription through the signed-in Codex CLI. Codex receives the channel name, available banner and logo, stream title and topics. Links stay out of the design request and live cues. **Exported HTML includes your links.** Check where your browser will open before following one.
 
 - **Windows** — Choose **Open page** or **Save HTML**. The protected agenda window stays private, including when you say **“Okay, agenda today”** while Producer is listening.
 - **Mac** — Choose **Build page** and review the private preview. **Download HTML** saves a copy. To show viewers the topics, enable **On air with voice** and say **“Okay, agenda today”** while Producer listens. Both video formats show the agenda without links. Say **“Hide the agenda”** or click **Take off air** to return. Review the page again after changing topics.
+
+#### Rehearse a show and run it with Next
+
+1. Off air, open **Agenda → Show lineup** on Mac or **Project Setup → Planner → Lineup** on Windows. Give each segment a topic, a shot and an optional private script or HTTPS link. Use the up and down arrows to move everything together.
+2. Choose **Rehearse** to walk through the order and **Edit segment** to make changes. On Mac, **Check show** checks local pictures, output dimensions and mic state. Stream review rechecks the assigned sources. On Windows, **Preview link** loads a page muted. Check the game, its controls and audio before going live. Site login, gameplay, audio quality and delivery to YouTube need a real rehearsal.
+3. Choose **Save lineup**. Rehearsal does not advance your live agenda. On Windows, a saved lineup is independent of later playlist edits. For a scheduled plan choose **Load today’s plan** in Live Studio. Keep the studio out of the capture.
+4. In the private Agenda, choose **Start lineup** on Mac (**Try lineup** off air) or **Start** on Windows. **Next** switches to the selected view and advances the topic and script. Live cues use the updated topic if Producer is enabled. You play the game yourself. There is no timer. Leave automatic Director switching off while using guided shots.
+5. **Step away** pauses the prompter while you improvise. Your mic and picture stay on. **Resume** returns to the current segment and reading position. **Next** can move on directly. **Finish** ends the guide and returns to the studio view. It never ends a broadcast.
+
+For a game, use a camera introduction, a full-screen game segment and a return to the camera for the verdict.
+
+- **Mac** — Choose **Show window · link**, paste a link, click **Open show window**, then choose **Full screen** in that tab. In the lineup choose **Share window** and approve only that tab with its sound. Evani can reuse the tab for subsequent links. A browser may block embedding or focus. Open those games separately and assign their already shared windows. A game view fills the program frame while keeping its aspect ratio. Custom portrait framing still applies. Select the intended screen again after reloading the studio.
+- **Windows** — Leave the muted show window prepared, approve the required sources with **+ Allow** in Director, and open **Agenda → Set up segments**. Assign approved shots and choose **Check setup**. The private panel verifies sources again on Start. **Use window** brings the game forward for play. Windows keeps the panel accessible and uses a separate 16:9 window for the program. A new broadcast needs fresh approvals.
 
 #### Live cues
 
 **Producer** starts only when enabled during a live stream. It sends the studio microphone, title, current and next topics, and recent viewer chat to OpenAI’s GPT-Live 1.2. **Check**, **Chat** and **Try this** cues appear at the top of the private panel for up to 15 seconds. Set the text to **22**, **28** or **36** pixels. On Windows, click **Aa** to cycle sizes. On Mac, try **Sample cues** before the show. The model's voice stays out of the show. Mute, take a break or press **Pause** to stop monitoring.
 
 Video is optional. Windows uses a PC mic and can share the on-air screen at about one frame per second. It runs independently of the Mac. On Mac, **Include outgoing video** shares the program picture. While Director is active, video sharing also sends approved previews to OpenAI, including shots viewers cannot see.
-
-The host reads `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY`. The Mac server also checks `OPENAI_API_KEY` in a private `.env.local` in its launch directory. Keep credentials out of the agenda, source tree and release packages. Use a project with GPT-Live 1.2 access.
 
 At [GPT-Live 1.2 rates](https://developers.openai.com/api/docs/models/gpt-live-1.2), three active hours cost about $9 for audio or $12.60 including video. Evani stops Producer as the estimated cost approaches $20 per stream and leaves the broadcast running. The estimate includes reconnects within that broadcast. Check actual charges in your OpenAI project.
 
@@ -73,13 +106,29 @@ Director starts **Off**. It switches pictures while Producer keeps listening to 
 
 To stop all Director cuts immediately, click **Turn director off** on Windows or **Director off** on Mac. Check the program picture and choose a scene manually if needed. **Pause** also stops Producer listening.
 
+#### Speak like me
+
+Open **Computer settings → Speak like me** while off air. Write a few lines about your rhythm, how you talk to chat and what you’d skip. Or ask Codex “Set up my Evani Live speaking profile.” On Windows, review the proposed wording and choose **Apply**. Reopen Settings to see it.
+
+- **Mac** — **Build from replays** samples up to 16 recent, ready transcripts on this Mac for the connected channel. Save a separate profile for each channel.
+- **Windows** — **Choose transcripts** accepts up to 16 local UTF-8 TXT, SRT or VTT files, up to 2 MB each and 8 MB total. The guide belongs to this Windows account across shows.
+
+Use solo shows when possible. The analyzer counts patterns in English captions and cannot reliably separate guests. **Save profile** keeps your guide and summary locally. You can edit or remove it at any time. Removing it leaves your replays alone.
+
+In **Teleprompter → Edit script**, click **Speak like me** to send just the draft and saved profile to subscription Codex. Raw replay transcripts stay local. Review names, claims and prices, then choose **Use this draft → Save script** or **Keep original**. The rewrite limit is 12,000 characters on Mac or 3,800 JSON-encoded bytes on Windows. Longer scripts can be read without rewriting.
+
 #### Teleprompter and off-air demo
 
-Open **Teleprompter** in the private panel. Enter one script, choose **Save script** and press **Play**. Set the speed from 60 to 240 words per minute. Drag the reading marker under your camera or focus it and use the arrow keys. Pause, restart or edit the script whenever you need. The teleprompter works without Producer.
+Open **Teleprompter** in the private panel. Enter one script and choose **Save script**. Drag the reading marker under your camera or focus it and use the arrow keys. Choose a pace, then press **Play**.
 
-On Windows, hiding the teleprompter pauses it. Keep a separate copy of the script because closing the Dynamic panel clears it. On Mac, the browser keeps a script for each show and remembers speed and alignment across shows.
+- **Words per minute** is the default. It starts at 150 and adjusts from 60 to 240. This mode works offline.
+- **Follow my voice** uses the live Producer microphone transcript. Start Producer separately. The reader matches nearby words locally and waits through pauses, mute or a lost connection. It never starts another microphone or sends the saved script. If you skip ahead or improvise, read a few words near the marker or switch to timed reading.
 
-While off air, choose **Studio tools → Dynamic demo** to try the interactive prototype. The working app inside the demo is simulated. Clicks stay in the demo and never reach a live source. Trying the controls does not start a broadcast.
+Both studios remember the pace, speed and marker position. On Windows, hiding the teleprompter pauses it. Keep a separate copy because closing the Dynamic panel clears the script. On Mac, the browser keeps a script for each show.
+
+While off air, choose **Studio tools → Dynamic demo**. In **Teleprompter**, choose **Follow my voice**, press **Play** and click **Simulate phrase** to rehearse with the mic off. The desktop is simulated. Clicks never reach a live source or start a broadcast.
+
+Click inside the simulated desktop to lock focus there. Double-tap **Esc** within 700 ms to unlock the studio controls. Holding the key counts as one tap. Switching applications still works.
 
 ### Local studio in Codex
 

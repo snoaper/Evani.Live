@@ -8,9 +8,17 @@ function listen(channel:string, callback:Function) {
 export const bridge = {
   project: () => invoke('studio:project'),
   guide: () => invoke('studio:guide'),
+  lineup: (request: import('./shared/windowsLineup').LineupRequest): Promise<import('./shared/windowsLineup').LineupResult> =>
+    invoke('studio:lineup', request),
   onRequests: (fn:Function) => listen('studio:requests',fn),
   onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
   onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),
+  openAIKey: (action: 'status' | 'save' | 'remove', value?: string): Promise<{ configured: boolean; saved: boolean; error?: string }> =>
+    invoke('studio:openAIKey', action, action === 'save' ? value : undefined),
+  speakingProfile: (request: import('./shared/speakingProfile').SpeakingRequest): Promise<import('./shared/speakingProfile').SpeakingResponse> =>
+    invoke('studio:speakingProfile', request),
+  segmentWindow: (action: 'status' | 'prepare' | 'preview' | 'show' | 'close', url?: string): Promise<{open:boolean;ready:boolean;id?:string;error?:string}> =>
+    invoke('studio:segmentWindow', action, action === 'preview' ? url : undefined),
   planVoice: (request: import('./shared/plannerIPC').PlannerRequest): Promise<import('./shared/plannerIPC').PlannerResponse> => invoke('studio:planVoice', request),
   makeThumbnails: (title: string): Promise<string[]> => invoke('studio:makeThumbnails', title),
   chooseThumbnail: (target: import('./shared/producerThumbnails').ThumbnailTarget, image: string): Promise<void> => invoke('studio:chooseThumbnail', target, image),
@@ -53,6 +61,7 @@ export const bridge = {
   liveSetMeta: (projectId: string, meta: { title?: string; description?: string; tagline?: string }): Promise<import('./shared/liveStream').LiveResult> =>
     invoke('live:meta', projectId, meta),
   liveIntro: (op: Record<string, unknown>): Promise<unknown> => invoke('live:intro', op),
+  liveBackgroundVideo: (): Promise<{ id: string } | null> => invoke('live:backgroundVideo'),
   // "Save as default" / "Reset to defaults" (the Live tab's top right; src/main/liveStudioCore.ts LiveDefaults)
   liveDefaults: (projectId: string, op: 'save' | 'reset' | 'restoreSettings'): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:defaults', projectId, op),
   // Live Studio's music player (src/shared/liveMusicPlayer.ts): its playlist (op.kind get, pick, remove,

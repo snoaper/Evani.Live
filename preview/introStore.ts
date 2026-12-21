@@ -19,6 +19,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { duplicateTemplate, templateLabel, TEMPLATE_LIMIT, type IntroTemplate } from '../src/shared/introTemplates'
 
 export type IntroClip = {
   id: string
@@ -29,9 +30,10 @@ export type IntroClip = {
   unavailable?: true
 }
 
-// The public revision changes on every edit. A toggle needs no video copy.
+// The public revision changes on every playback edit. Templates share the private file.
 // Never treat the user's original filename or any request value as a path.
 type Entry = Omit<IntroClip, 'unavailable'> & { asset: string; type: string }
+type StoredTemplate = IntroTemplate & { entry: Entry }
 const revision = () => randomBytes(16).toString('hex')
 const validId = (id: unknown) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
 const validName = (name: unknown) =>
@@ -58,25 +60,39 @@ function fileDescriptor(path: string) {
   }
 }
 
-function readManifest(path: string): Entry | null {
-  if (!lstatSync(path, { throwIfNoEntry: false })) return null
+function checkedEntry(value: Entry): Entry {
+  if (
+    !validId(value.id) ||
+    !validId(value.asset) ||
+    !validName(value.name) ||
+    !types.includes(value.type) ||
+    !validDuration(value.duration) ||
+    typeof value.enabled !== 'boolean' ||
+    !Number.isSafeInteger(value.size) ||
+    value.size < 12
+  )
+    throw Error()
+  const { id, asset, name, type, duration, enabled, size } = value
+  return { id, asset, name, type, duration, enabled, size }
+}
+
+function readManifest(path: string): { clip: Entry | null; templates: StoredTemplate[] } {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return { clip: null, templates: [] }
   const { fd, size } = fileDescriptor(path)
   try {
-    if (size > maxMetadata) throw Error()
+    if (size > maxMetadata * (TEMPLATE_LIMIT + 1)) throw Error()
     const value = JSON.parse(readFileSync(fd, 'utf8'))
-    if (value === null) return null
-    if (
-      !validId(value.id) ||
-      !validId(value.asset) ||
-      !validName(value.name) ||
-      !types.includes(value.type) ||
-      !validDuration(value.duration) ||
-      typeof value.enabled !== 'boolean' ||
-      !Number.isSafeInteger(value.size) ||
-      value.size < 12
-    )
-      throw Error()
-    return value
+    // An existing single-clip store needs no migration until a template is saved.
+    if (value?.version !== 2) return { clip: value === null ? null : checkedEntry(value), templates: [] }
+    if (!Array.isArray(value.templates) || value.templates.length > TEMPLATE_LIMIT) throw Error()
+    const templates: StoredTemplate[] = []
+    for (const t of value.templates) {
+      const label = templateLabel(t.label)
+      if (!label || !validId(t.id) || duplicateTemplate(templates, label) || templates.some(x => x.id === t.id))
+        throw Error()
+      templates.push({ id: t.id, label, entry: checkedEntry(t.entry) })
+    }
+    return { clip: value.clip === null ? null : checkedEntry(value.clip), templates }
   } finally {
     closeSync(fd)
   }
@@ -131,7 +147,7 @@ async function readEdit(req: IncomingMessage) {
   }
   try {
     const value = JSON.parse(Buffer.concat(buffers).toString('utf8'))
-    if (!validId(value?.id)) throw Error()
+    if (!validId(value?.id) && !(req.url === '/intro/template' && value?.id === 'none')) throw Error()
     return value
   } catch {
     throw new IntroProblem(400)
@@ -189,6 +205,7 @@ export function createIntroStore({
   const manifest = join(root, 'intro.json')
   const media = (entry: Entry) => join(root, entry.asset + '.media')
   let saved: Entry | null | undefined
+  let templates: StoredTemplate[] = []
   let editing = false
 
   function load() {
@@ -196,17 +213,20 @@ export function createIntroStore({
     mkdirSync(root, { mode: 0o700, recursive: true })
     const dir = lstatSync(root)
     if (!dir.isDirectory() || (process.getuid && (dir.uid !== process.getuid() || dir.mode & 0o077))) throw Error()
-    saved = readManifest(manifest)
+    const store = readManifest(manifest)
+    saved = store.clip
+    templates = store.templates
+    const referenced = new Set(templates.map(t => t.entry.asset + '.media'))
+    if (saved) referenced.add(saved.asset + '.media')
     // Only delete our own staged or superseded files, never a user path.
     for (const name of readdirSync(root)) {
-      if (/^[a-f0-9]{32}\.(media|tmp)$/.test(name) && (!saved || name !== saved.asset + '.media'))
+      if (/^[a-f0-9]{32}\.(media|tmp)$/.test(name) && !referenced.has(name))
         cleanup(join(root, name))
     }
     return saved
   }
 
-  function current(): IntroClip | null {
-    const entry = load()
+  function current(entry = load()): IntroClip | null {
     if (!entry) return null
     const { id, name, duration, enabled, size } = entry
     const clip = { id, name, duration, enabled, size }
@@ -220,13 +240,14 @@ export function createIntroStore({
     return { ...clip, unavailable: true }
   }
 
-  function commit(next: Entry | null) {
+  function commit(next: Entry | null, library = templates) {
     const previous = load()
+    const before = templates
     const temporary = join(root, revision() + '.tmp')
     const fd = openSync(temporary, 'wx', 0o600)
     try {
       try {
-        writeFileSync(fd, JSON.stringify(next))
+        writeFileSync(fd, JSON.stringify(library.length ? { version: 2, clip: next, templates: library } : next))
         fsyncSync(fd)
       } finally {
         closeSync(fd)
@@ -240,7 +261,13 @@ export function createIntroStore({
       throw error
     }
     saved = next
-    if (previous && previous.asset !== next?.asset) cleanup(media(previous))
+    templates = library
+    // Do not unlink a clip still in use by another name or the active intro.
+    const retained = new Set(library.map(t => t.entry.asset))
+    if (next) retained.add(next.asset)
+    for (const entry of [previous, ...before.map(t => t.entry)]) {
+      if (entry && !retained.has(entry.asset)) cleanup(media(entry))
+    }
   }
 
   async function edit(req: IncomingMessage) {
@@ -266,6 +293,23 @@ export function createIntroStore({
       return
     }
     const change = await readEdit(req)
+    if (req.url === '/intro/template') {
+      if (change.id !== (previous?.id ?? 'none')) throw new IntroProblem(409)
+      if (change.kind === 'saveTemplate') {
+        const label = templateLabel(change.label)
+        if (!label || templates.length >= TEMPLATE_LIMIT || duplicateTemplate(templates, label))
+          throw new IntroProblem(400)
+        if (!previous || current(previous)?.unavailable) throw new IntroProblem(404)
+        return commit(previous, [...templates, { id: revision(), label, entry: previous }])
+      }
+      const selected = templates.find(t => t.id === change.templateId)
+      if (!selected) throw new IntroProblem(409)
+      if (change.kind === 'removeTemplate') return commit(previous, templates.filter(t => t !== selected))
+      if (change.kind !== 'useTemplate') throw new IntroProblem(400)
+      if (current(selected.entry)?.unavailable) throw new IntroProblem(404)
+      // A template changes the video only, never the start-with-intro setting.
+      return commit({ ...selected.entry, id: revision(), enabled: previous?.enabled ?? false })
+    }
     if (!previous || change.id !== previous.id) throw new IntroProblem(409)
     if (req.url === '/intro/remove') return commit(null)
     if (typeof change.enabled !== 'boolean') throw new IntroProblem(400)
@@ -289,7 +333,7 @@ export function createIntroStore({
       if (req.method !== 'POST') throw new IntroProblem(405)
       if (req.url === '/intro/state') req.resume()
       else {
-        if (!['/intro/save', '/intro/remove', '/intro/config'].includes(req.url ?? '')) throw new IntroProblem(404)
+        if (!['/intro/save', '/intro/remove', '/intro/config', '/intro/template'].includes(req.url ?? '')) throw new IntroProblem(404)
         if (editing || isBroadcasting()) throw new IntroProblem(423)
         editing = true
         try {
@@ -298,7 +342,9 @@ export function createIntroStore({
           editing = false
         }
       }
-      const response = JSON.stringify({ clip: current() })
+      const clip = current()
+      const list = templates.map(({ id, label, entry }) => ({ id, label, current: entry.asset === saved?.asset }))
+      const response = JSON.stringify({ clip, ...(list.length && { templates: list }) })
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(response)
     } catch (error) {
       req.resume()

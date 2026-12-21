@@ -20,6 +20,7 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean, dire
   let cancelBoard: (() => void) | undefined
   let peer: ProducerPeer | undefined
   let closed = false
+  let speechGap = false
 
   function flush() {
     for (const node of queue) {
@@ -67,7 +68,19 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean, dire
       video.contentHint = 'detail'
     }
     void ctx.resume().catch(() => status('error'))
-    peer = startProducerPeer(track, video, { ...callbacks, status })
+    peer = startProducerPeer(track, video, {
+      ...callbacks,
+      status,
+      hostSpeech(text, boundary) {
+        if (closed) return
+        if (ctx.state !== 'running') {
+          speechGap = true
+          return
+        }
+        callbacks.hostSpeech?.(text, boundary || speechGap)
+        speechGap = false
+      },
+    })
     if (closed) peer.close()
   } catch (error) {
     close()

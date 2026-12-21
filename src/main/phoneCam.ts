@@ -30,6 +30,7 @@ import {
   OFFLINE_NOTE,
   OLD_ANDROID_NOTE,
   UNAUTHORIZED_NOTE,
+  cameraSettingsFor,
   kbpsFor,
   phoneMicId,
   phoneMicSerial,
@@ -992,7 +993,7 @@ export function previewCamera(sourceId: string | null, settings: CamSettings, on
     .then(() => {
       // The panel may have closed or Director may now own this webcam.
       if (revision !== previewRevision) return
-      const s = sessionFor(sourceId, settings, 'preview')
+      const s = sessionFor(sourceId, cameraSettingsFor(settings, sourceId), 'preview')
       if (s) use(s, 'preview', true)
     })
     .catch((e) => log(`preview: ${errText(e)}`))
@@ -1029,6 +1030,7 @@ export interface CameraCapture {
 export function cameraCapture(sourceId: string, o: { width: number; height: number; settings: CamSettings; output: string; canvas?: import('./phoneCamCore').CamCanvas | null; onEffectFailure?: () => void }): CameraCapture | null {
   const ff = hooks.ffmpeg()
   if (!ff || headless) return null
+  o = { ...o, settings: cameraSettingsFor(o.settings, sourceId) }
   const webcam = webcamNameOf(sourceId)
   const capture = (args: string[], stdin: boolean) => {
     const plan = cameraEffectPlan(args, o.settings)
@@ -1240,6 +1242,7 @@ function until<T>(ms: number, why: string, start: (done: (v: T) => void, fail: (
 const clipStamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-').toLowerCase()
 
 export async function recordTest(o: { sourceId: string | null; settings: CamSettings; seconds: number; micId: string | null; mic: boolean; pcMicName: string | null }): Promise<{ ok: true } | { ok: false; error: string }> {
+  o = { ...o, settings: cameraSettingsFor(o.settings, o.sourceId) }
   if (headless) return { ok: false, error: 'A test copy of Evani.App never opens a camera.' }
   if (test.state === 'recording') return { ok: false, error: 'A test video is already recording.' }
   const ff = hooks.ffmpeg()
@@ -1535,6 +1538,7 @@ export function cameraTitle(sourceId: string): string | null {
 export function cameraSettingsChanged(sourceId: string | null, before: CamSettings, next: CamSettings): void {
   const s = session
   if (!s || s.ended || !sourceId || s.sourceId !== sourceId) return
+  next = cameraSettingsFor(next, sourceId)
   if (!sameStream(before, next)) {
     // (only the project holding the cameras changes them while live: liveStream.ts)
     const claimed = [...claims].filter((c) => c.sourceId === sourceId)

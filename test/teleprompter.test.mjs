@@ -89,6 +89,7 @@ function fixture(props = {}, storage = new Map()) {
       cursor = 0
       nodes = []
       const reader = mod.exports.Teleprompter({ identity: 'A', initial, ...props })
+      api.key = reader.key
       const markup = reader.type(reader.props)
       function visit(el) {
         if (Array.isArray(el)) return el.forEach(visit)
@@ -168,6 +169,10 @@ function fixture(props = {}, storage = new Map()) {
     },
     speed(n) {
       api.find('Reading speed').onChange({ target: { value: String(n), valueAsNumber: n } })
+      api.render()
+    },
+    pace(value) {
+      api.find('Teleprompter pace').onChange({ target: { value } })
       api.render()
     },
     unmount() {
@@ -296,6 +301,73 @@ test('scripts are scoped to a show, speed and alignment are shared, demo changes
   assert.deepEqual(storage, before)
 })
 
+test('voice mode follows the host, freezes on silence and resumes at the same camera position', () => {
+  const host = { current: null }
+  const options = { host, listening: false, initial: 'Welcome to my studio today' }
+  const f = fixture(options)
+  f.pace('voice')
+  f.click('Play')
+  assert.equal(host.current, null)
+  assert.match(f.render(), /Waiting for Producer/)
+  options.listening = true
+  f.render()
+  const receive = host.current
+  receive('Wel', true)
+  f.check('Welcome', 1720)
+  receive('come to', false)
+  f.check('my', 1720)
+  f.frame(90000)
+  receive(' a quick detour', false)
+  f.check('my', 1720)
+  f.click('Pause')
+  receive(' my studio', false)
+  f.check('my', 1720)
+  f.click('Play')
+  host.current('my', true)
+  f.check('studio', 1720)
+  options.listening = false
+  f.render()
+  assert.equal(host.current, null)
+  options.listening = true
+  f.render()
+  host.current('studio', true)
+  f.check('today', 1720)
+  f.click('Restart')
+  host.current('Welcome', true)
+  f.check('to', 1720)
+  f.pace('wpm')
+  assert.equal(host.current, null)
+  f.check('to', 1720)
+  assert.equal(f.find('Reading speed').value, 150)
+  assert.ok(!JSON.stringify([...f.saved]).includes('detour'))
+})
+
+test('voice reaches the final word, replays, and leaves no subscription on edit or close', () => {
+  const host = { current: null }
+  const f = fixture({ host, listening: true })
+  f.pace('voice')
+  f.click('Play')
+  host.current('Hi teleprompter world', true)
+  f.render()
+  f.check('world!', 1720)
+  assert.equal(host.current, null)
+  f.click('Play')
+  f.check('Hi', 1720)
+  f.edit('First second')
+  assert.equal(host.current, null)
+  f.click('Play')
+  host.current('First', true)
+  f.check('second', 1720)
+  f.unmount()
+  assert.equal(host.current, null)
+  const demo = fixture({ identity: 'demo', initial: 'One two three four' })
+  demo.pace('voice')
+  demo.click('Play')
+  demo.click('Simulate phrase')
+  demo.check('four', 1720)
+  assert.equal(demo.saved.size, 0)
+})
+
 test('empty scripts disable playback and unavailable storage keeps changes in memory', () => {
   const blocked = () => {
     throw Error('Storage disabled')
@@ -305,4 +377,127 @@ test('empty scripts disable playback and unavailable storage keeps changes in me
   assert.match(f.edit('Private only'), /Storage unavailable/)
   f.check('Private', 1720)
   assert.equal(f.find('tp-play').disabled, false)
+})
+
+test('guided segments own their text, share user settings and never replace the standalone script', () => {
+  const storage = new Map()
+  const manual = fixture({}, storage)
+  manual.edit('Private standalone text')
+  manual.speed(110)
+  manual.unmount()
+  const edits = []
+  const guided = { title: 'Opening <demo>', paused: false, autoPlay: false }
+  const f = fixture({ guided, initial: 'Prepared intro', onSave: (text) => edits.push(text) }, storage)
+  assert.notEqual(f.key, manual.key)
+  assert.match(f.render(), /Opening &lt;demo&gt;/)
+  assert.doesNotMatch(f.render(), /standalone/)
+  assert.equal(f.find('Reading speed').value, 110)
+  assert.equal(f.frames.size, 0)
+  f.check('Prepared', 1720)
+  f.edit('Edited introduction')
+  f.check('Edited', 1720)
+  assert.deepEqual(edits, ['Edited introduction'])
+  assert.doesNotMatch(JSON.stringify([...storage]), /Edited|Prepared/)
+  f.speed(165)
+  f.unmount()
+  const next = fixture({ identity: 'B', guided, initial: 'Another topic' }, storage)
+  assert.notEqual(next.key, f.key)
+  next.check('Another', 1720)
+  const reopened = fixture({}, storage)
+  reopened.check('Private', 1720)
+  assert.equal(reopened.find('Reading speed').value, 165)
+})
+
+test('guided edits reject oversized text and private credentials without replacing the saved words', () => {
+  const saved = []
+  const guided = { title: 'Intro', paused: false, autoPlay: false }
+  const f = fixture({ guided, onSave: s => saved.push(s) })
+  f.click('Edit script')
+  for (const value of ['x'.repeat(12001), 'password: FakeValue1234']) {
+    f.editor.value = value
+    f.find('form').onSubmit({ preventDefault() {} })
+    assert.match(f.render(), /remove credentials/)
+    assert.ok(f.dialog.open)
+  }
+  assert.deepEqual(saved, [])
+  f.click('Cancel')
+  f.check('Hi', 1720)
+})
+
+test('a guided hold preserves fractional WPM progress and respects manual pause and completion', () => {
+  const guided = { title: 'Intro', paused: false, autoPlay: true }
+  const f = fixture({ guided })
+  assert.equal(f.frames.size, 1)
+  for (let t = 0; t <= 400; t += 100) f.frame(t)
+  const midway = f.row.style.transform
+  guided.paused = true
+  assert.match(f.render(), /hidden=""/)
+  assert.equal(f.frames.size, 0)
+  f.frame(30_000)
+  guided.paused = false
+  f.render()
+  assert.equal(f.find('Private teleprompter').hidden, false)
+  f.frame(60_000)
+  assert.equal(f.row.style.transform, midway)
+  f.frame(60_100)
+  f.check('teleprompter', 1720)
+  f.click('Pause')
+  guided.paused = true
+  f.render()
+  guided.paused = false
+  f.render()
+  assert.equal(f.frames.size, 0)
+  f.click('Play')
+  for (let t = 0; t <= 700; t += 100) f.frame(t)
+  f.render()
+  f.check('world!', 1720)
+  guided.paused = true
+  f.render()
+  guided.paused = false
+  f.render()
+  assert.equal(f.frames.size, 0)
+  const empty = fixture({ guided, initial: '   ' })
+  assert.equal(empty.frames.size, 0)
+  assert.equal(empty.find('tp-play').disabled, true)
+})
+
+test('voice following starts only when a guided segment is visible and ignores stale callbacks', () => {
+  const guided = { title: 'Demo', paused: true, autoPlay: true }
+  const host = { current: null }
+  const f = fixture({ guided, host, listening: true }, new Map([['evani-teleprompter-v1:pace', 'voice']]))
+  assert.equal(host.current, null)
+  guided.paused = false
+  f.render()
+  const old = host.current
+  old('Hi', true)
+  f.check('teleprompter', 1720)
+  guided.paused = true
+  f.render()
+  assert.equal(host.current, null)
+  old(' teleprompter world', false)
+  guided.paused = false
+  f.render()
+  old(' teleprompter world', false)
+  f.check('teleprompter', 1720)
+  host.current('teleprompter', true)
+  f.check('world!', 1720)
+  f.unmount()
+  assert.equal(host.current, null)
+})
+
+test('holding a guided segment releases the modal and restores the unsaved draft on return', () => {
+  const guided = { title: 'Intro', paused: false, autoPlay: true }
+  const f = fixture({ guided })
+  f.click('Edit script')
+  f.editor.value = 'Still editing'
+  guided.paused = true
+  f.render()
+  assert.equal(f.dialog.open, false)
+  guided.paused = false
+  f.render()
+  assert.equal(f.dialog.open, true)
+  assert.equal(f.editor.value, 'Still editing')
+  f.click('Cancel')
+  assert.equal(f.frames.size, 0)
+  f.check('Hi', 1720)
 })

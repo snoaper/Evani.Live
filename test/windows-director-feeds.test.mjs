@@ -270,3 +270,34 @@ test('native smoothed camera relay can sample a cropped spot but never disconnec
   for (let i=0; i<30 && await sample(); i++) await wait(50)
   assert.equal(await sample(), null)
 })
+
+test('alternate cameras use only their own styles and discard unfiltered frames when protection changes', async t => {
+  const b = { id: webcamSourceId('Camera B'), slot:2, kind:'camera' }
+  const {feeds,captures,effects,state,ids} = session(t,[webcam,b])
+  const video = 'a'.repeat(32)+'.mp4'
+  const first = state.input.cam.backgroundLibrary = {
+    styles:[{background:'replace', backgroundVideo:video}], cameras:{[b.id]:0}, templates:[],
+  }
+  await feeds.sample(ids)
+  assert.equal(effects.length,1)
+  assert.equal(effects[0].proc,captures[1])
+  assert.equal(effects[0].settings.backgroundVideo,video)
+  assert.equal(effects[0].settings.backgroundLibrary,undefined)
+  captures[0].stdout.write(packet)
+  captures[1].stdout.write(packet)
+  assert.deepEqual(await feeds.sample(ids),[{kind:'camera',slot:1,data:picture}])
+  state.input.cam.backgroundLibrary = {
+    ...first, styles:[...first.styles,{background:'blur'}], cameras:{[b.id]:0,[webcam.id]:1},
+  }
+  assert.deepEqual(await feeds.sample(ids),[])
+  assert.equal(captures[0].killed,true)
+  assert.equal(captures[1].killed,false)
+  await feeds.sample(ids)
+  assert.equal(effects.length,2)
+  assert.equal(effects[1].settings.background,'blur')
+  captures[0].stdout.write(packet)
+  captures[2].stdout.write(packet)
+  assert.deepEqual(await feeds.sample(ids),[])
+  effects[0].accept(jpeg)
+  assert.deepEqual(await feeds.sample(ids),[{kind:'camera',slot:2,data:picture}])
+})

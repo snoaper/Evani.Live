@@ -78,5 +78,5 @@ export function createPlannerBridge(
       return { error: error instanceof ProducerModelError ? error.message : 'Could not start voice planning.' }
     }
   }
-  return { receive, stop }
+  return { receive, stop, busy: () => !!active }
 }

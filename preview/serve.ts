@@ -1,7 +1,12 @@
 import { designCodexAgenda } from '../src/main/codexAgenda'
+import { rewriteScript } from '../src/main/codexScript'
+import { currentStyleAccount, studioSpeakingProfile } from './youtube'
 import { generateThumbnails } from '../src/main/codexThumbnails'
 import { createPlannerBridge } from '../src/main/plannerBridge'
 import { createProducerBridge, producerKey } from './producerBridge'
+import { createMacProducerKey } from './macProducerKey'
+import { serveCameraAsset } from './cameraAssets'
+import { serveShowWindow } from './showWindow'
 import { screenRequest } from './screens'
 import { createIntroStore } from './introStore'
 import { createStudioOwner } from './studioOwner'
@@ -15,8 +20,9 @@ import { join } from 'node:path'
 const host = '127.0.0.1:41783'
 const html = join(__dirname, 'Evani-Studio.html')
 const owner = createStudioOwner(isBroadcasting)
-const producer = createProducerBridge()
-const planner = createPlannerBridge(() => !isBroadcasting(), producerKey)
+const keys = createMacProducerKey(producerKey)
+const producer = createProducerBridge(undefined, keys.current)
+const planner = createPlannerBridge(() => !isBroadcasting(), keys.current)
 // The store checks this guard again immediately before committing an upload.
 // A former window cannot replace the new owner's intro with a late write.
 const introRequest = new AsyncLocalStorage<IncomingMessage>()
@@ -53,6 +59,8 @@ createServer(async (req, res) => {
         })
         .end(page)
     }
+    if (serveShowWindow(req, res)) return
+    if (serveCameraAsset(req, res, html)) return
     if (req.url?.startsWith('/intro/media/') && (req.method === 'GET' || req.method === 'HEAD'))
       return await intro.request(req, res)
     // Restrict the loopback bridge to this studio.
@@ -69,16 +77,40 @@ createServer(async (req, res) => {
     }
     if (req.url?.startsWith('/producer/')) {
       const op = req.url.slice('/producer/'.length)
-      const limit = op === 'agenda-style' ? 6*1024*1024 : op === 'offer' || op === 'plan' ? 100000 : 32768
+      const limit = op === 'key' ? 1024 : op === 'agenda-style' ? 6*1024*1024 : op === 'offer' || op === 'plan' || op === 'rewrite' ? 100000 : 32768
       const chunks: Buffer[] = []
       let size = 0
       for await (const chunk of req) {
         if ((size += chunk.length) > limit) return res.writeHead(413).end()
         chunks.push(chunk)
       }
+      await keys.ready
       if (!owner.owns(req)) return res.writeHead(423).end()
       const ownerId = String(req.headers['x-evani-window'])
       const body = Buffer.concat(chunks)
+      if (op === 'speaking-profile' || op === 'rewrite') {
+        const input = JSON.parse(body.toString())
+        const owns = () => !res.destroyed && owner.owns(req)
+        const send = (data: unknown) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
+        if (op === 'speaking-profile') {
+          if (input?.action !== 'status' && isBroadcasting()) return send({error:'Edit your profile off air.'})
+          return send(await studioSpeakingProfile(input, () => owns() && (input?.action === 'status' || !isBroadcasting())))
+        }
+        const revision = input?.revision
+        if (!currentStyleAccount(revision)) return send({error:'Connect the channel and set up Speak like me in Computer settings.'})
+        const result = await studioSpeakingProfile({action:'status',revision}, owns)
+        if (!owns() || !currentStyleAccount(revision)) return res.writeHead(409).end()
+        if (!result.profile) return send({error: result.error || 'Set up Speak like me in Computer settings first.'})
+        const response = await rewriteScript(input.script, result.profile)
+          .then(script => ({script}))
+          .catch(e => ({error:e instanceof Error ? e.message : 'Could not rewrite this script.'}))
+        if (!owns() || !currentStyleAccount(revision)) return res.writeHead(409).end()
+        return send(response)
+      }
+      if (op === 'key') {
+        const result = await keys.request(JSON.parse(body.toString()), () => owner.owns(req) && !isBroadcasting() && !planner.busy())
+        return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+      }
       if(op === 'agenda-style') {
         const result = await designCodexAgenda(JSON.parse(body.toString()))
           .then(style=>({style}))

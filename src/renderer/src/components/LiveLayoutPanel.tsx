@@ -18,7 +18,7 @@ import { createPortal } from 'react-dom'
 import type { LiveResult, LiveSceneView, LiveView } from '../../../shared/liveStream'
 import { BANNER_DOCKS, BANNER_SIZE_MAX, BANNER_SIZE_MIN, DOCK_LABEL, LAYER_LABEL, LAYOUT_PRESETS, PRESET_LABEL, TILT_MAX, TILT_MIN, cleanBox, cleanOrder, layoutPixels, moveInList, presetOf, quadMatrix3d, screenBounds, type LayerId, type LayoutBox, type LayoutPixels, type LiveLayout, type Rect } from '../../../shared/liveLayout'
 import { isStreamingPhase, stageFps } from '../../../shared/liveStagePreview'
-import { comboOfKey, isCameraSourceId } from '../../../shared/phoneCam'
+import { cameraSettingsFor, comboOfKey, isCameraSourceId } from '../../../shared/phoneCam'
 import { openPreview, type PreviewStats } from '../phoneCamPreview'
 import { openScreenFeed } from '../liveScreenFeed'
 import { api, errorText } from '../util'
@@ -231,7 +231,7 @@ export default function LiveLayoutPanel({ view, pid, visible = true, busy, act, 
     startDrag,
     feedUrl: running ? feedUrl : null,
     camUrl: running ? camUrl : null,
-    camSettings: view.settings.cam,
+    camSettings: cameraSettingsFor(view.settings.cam, camId),
     mainCam,
     camTitle,
     camWords,
@@ -646,7 +646,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
 
   // The camera's own decoded video, fitted with black bars as the stream fits it.
   const cam = p.live ? p.camUrl : null
-  const { background, backgroundImage, turn } = p.camSettings
+  const { background, backgroundImage, backgroundVideo, turn } = p.camSettings
   const effect = !!background && background !== 'off'
   useLayoutEffect(() => {
     const c = camCanvas.current
@@ -661,7 +661,7 @@ function Stage(p: StageProps & { live: boolean; big?: boolean; note: string | nu
       effectNote: setEffectNote
     })
     return () => h.close()
-  }, [cam, sc.layout.camera.sourceId, background, backgroundImage, turn])
+  }, [cam, sc.layout.camera.sourceId, background, backgroundImage, backgroundVideo, turn])
 
   const scale = size.w / W
   const scaleY = size.h / H // the stage has a border, so its inside is a hair off the stream's shape: each way scaled by its own size

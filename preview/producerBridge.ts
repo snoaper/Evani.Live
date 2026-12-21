@@ -90,7 +90,7 @@ export function createProducerBridge(broadcast = producerBroadcast, getKey = pro
           stop(session)
           session.engine.dispose()
         }
-        session = { id: b.id, heartbeat: 0, engine: new LiveProducer(cleanAgenda({}), () => {}, { key: getKey() }) }
+        session = { id: b.id, heartbeat: 0, engine: new LiveProducer(cleanAgenda({}), () => {}, { keyGetter: getKey }) }
       }
       const s = session
       if (sequence !== serial) {

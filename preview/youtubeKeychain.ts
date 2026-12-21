@@ -41,16 +41,16 @@ export function parseSavedYouTube(text: string): SavedYouTube {
 // Keep credentials out of argv, the environment, browser storage and files.
 // The helper owns one item in this user's local (non-iCloud) Keychain.
 const helper = join(__dirname, 'evani-youtube-keychain')
-function checkHelper() {
-  const stat = lstatSync(helper)
+function checkHelper(path = helper) {
+  const stat = lstatSync(path)
   if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o022 || !(stat.mode & 0o100)) throw Error()
 }
 
-function run(op: 'read' | 'write' | 'delete', input?: string): Promise<string | null> {
+export function runKeychain(path: string, op: 'read' | 'write' | 'delete', input?: string): Promise<string | null> {
   return new Promise((resolve, reject) => {
-    checkHelper()
+    checkHelper(path)
     const job = execFile(
-      helper,
+      path,
       [op],
       { encoding: 'utf8', env: {}, timeout: 8000, maxBuffer: limit },
       (err, output) => {
@@ -65,6 +65,7 @@ function run(op: 'read' | 'write' | 'delete', input?: string): Promise<string | 
     job.stdin?.end(input)
   })
 }
+const run = runKeychain.bind(null, helper)
 
 export function macYouTubeStore(): YouTubeStore | undefined {
   if (process.platform !== 'darwin') return

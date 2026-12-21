@@ -14,6 +14,7 @@ export type ProducerCommand = { id: string } & (
   | { type: 'audio' | 'frame'; data: string; at: number }
   | { type: 'board'; board: DirectorBoard; at: number }
   | { type: 'context'; context: PeerContext }
+  | { type: 'follow'; run: string | null }
   | { type: 'close' }
 )
 
@@ -23,4 +24,5 @@ export type ProducerReply = { id: string } & (
   | { type: 'cue'; cue: ProducerCue }
   | { type: 'direct'; command: DirectorCommand; at: number }
   | { type: 'agenda'; visible: boolean; at: number }
+  | { type: 'hostSpeech'; run: string; seq: number; text: string; boundary: boolean; at: number }
 )

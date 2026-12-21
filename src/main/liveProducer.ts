@@ -21,7 +21,7 @@ type Context = {
   director?: DirectorMode
   chat: { id: string; author: string; text: string; at: number; mine?: boolean }[]
 }
-type Options = { key?: string; exchange?: typeof exchangeProducer; now?: () => number }
+type Options = { key?: string; keyGetter?: () => string; exchange?: typeof exchangeProducer; now?: () => number }
 type Connection = { at: number; video: boolean; abort: AbortController; connected: boolean }
 const kinds = ['check', 'chat', 'try']
 const normalize = (s: string) =>
@@ -50,7 +50,10 @@ export class LiveProducer {
   private cues: (ProducerCue & { at: number })[] = []
   private recent: { at: number; text: string }[] = []
   private attempts: number[] = []
-  private readonly key: string
+  private readonly keyGetter: () => string
+  private get key() {
+    return this.keyGetter()
+  }
   private readonly negotiate: typeof exchangeProducer
   private readonly now: () => number
 
@@ -60,7 +63,7 @@ export class LiveProducer {
     opts: Options = {},
   ) {
     this.agenda = cleanAgenda(agenda)
-    this.key = (opts.key ?? process.env.EVANI_OPENAI_API_KEY ?? process.env.OPENAI_API_KEY ?? '').trim()
+    this.keyGetter = opts.keyGetter ?? (() => (opts.key ?? process.env.EVANI_OPENAI_API_KEY ?? process.env.OPENAI_API_KEY ?? '').trim())
     this.negotiate = opts.exchange ?? exchangeProducer
     this.now = opts.now ?? Date.now
   }
@@ -84,6 +87,7 @@ export class LiveProducer {
     return {
       enabled: this.enabled,
       active: !blocked,
+      listening: !blocked && !!this.connection?.connected,
       ready: !!this.key,
       screen: this.screen,
       screenAvailable: this.env.screenAvailable,

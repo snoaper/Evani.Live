@@ -1,0 +1,420 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { TOPIC_LENGTH, TOPIC_LIMIT, type ProducerAgenda } from '../src/shared/liveProducer'
+import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
+import {
+  compileLineup,
+  checkSegments,
+  lineupProblem,
+  reorder,
+  segmentShot,
+  type Row,
+  type Segment,
+  type RunSources,
+  type Shot,
+} from './showPlan'
+import type { createShowWindow } from './showWindow'
+
+type Props = {
+  initial: Row[]
+  sources: RunSources
+  showWindow: ReturnType<typeof createShowWindow>
+  bind: (id: string) => void
+  shareWindow: () => Promise<string | undefined>
+  program: RefObject<HTMLCanvasElement | null>
+  portrait?: RefObject<HTMLCanvasElement | null>
+  mic: boolean
+  preview: (shot: Shot | undefined) => void
+  save: (agenda: ProducerAgenda, segments: Segment[]) => void
+  cancel: () => void
+  rewrite: (text: string) => Promise<string>
+}
+const empty = (): Row => ({
+  topic: '',
+  target: 'studio',
+  script: '',
+  link: '',
+})
+const number = (i: number) => String(i + 1).padStart(2, '0')
+
+function Monitor({ source, vertical = false }: { source: Props['program']; vertical?: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const canvas = ref.current!
+    const ctx = canvas.getContext('2d')
+    const paint = () => {
+      if (ctx && source.current?.width) ctx.drawImage(source.current, 0, 0, canvas.width, canvas.height)
+    }
+    paint()
+    const task = setInterval(paint, 50)
+    return () => clearInterval(task)
+  }, [source])
+  return (
+    <canvas
+      aria-label={vertical ? 'Portrait preview' : 'Landscape preview'}
+      ref={ref}
+      width={vertical ? 540 : 960}
+      height={vertical ? 960 : 540}
+    />
+  )
+}
+
+export function Lineup(p: Props) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const drag = useRef(-1)
+  const [rows, set] = useState<Row[]>(() => (p.initial.length ? p.initial : [empty()]))
+  const [index, select] = useState(0)
+  const [playing, play] = useState(false)
+  const [msg, note] = useState('')
+  const [report, check] = useState<string[]>([])
+  const [picking, pick] = useState(false)
+  const [discard, ask] = useState(false)
+  const row = rows[index]
+  const choices = [
+    ['studio', 'Studio layout'],
+    ['camera', 'Camera only'],
+    ['link', 'Show window · link'],
+    ...p.sources.screens.map((s) => [s.id, s.name]),
+  ]
+  const label = (target: string) => choices.find(([id]) => id === target)?.[1] || 'Choose a screen'
+  useLayoutEffect(() => {
+    const el = dialog.current!
+    el.showModal()
+    return () => {
+      el.close()
+      p.preview(undefined)
+    }
+  }, [])
+  const [unavailable, missing] = useState('')
+  useLayoutEffect(() => {
+    try {
+      const shot = segmentShot(row.target, p.sources)
+      p.preview(shot)
+      missing('')
+    } catch (e) {
+      p.preview(undefined)
+      missing((e as Error).message)
+    }
+  }, [index, row.target, p.sources.camera, p.sources.screens, p.sources.stage])
+  function change(patch: Partial<Row>) {
+    set(rows.map((item, i) => (i === index ? { ...item, ...patch } : item)))
+    check([])
+    note('')
+    ask(false)
+  }
+  function move(from: number, to: number) {
+    if (playing || from < 0 || to < 0 || to >= rows.length) return
+    set(reorder(rows, from, to))
+    select(to)
+    check([])
+    note('')
+  }
+  function remove() {
+    if (rows.length === 1) return
+    set(rows.filter((_, i) => i !== index))
+    select(Math.min(index, rows.length - 2))
+    check([])
+    note('')
+  }
+  function cancel() {
+    if (!discard && JSON.stringify(rows) !== JSON.stringify(p.initial.length ? p.initial : [empty()])) return ask(true)
+    p.cancel()
+  }
+  function commit() {
+    try {
+      const { agenda, segments } = compileLineup(rows)
+      p.save(agenda, segments)
+    } catch (e) {
+      note((e as Error).message)
+    }
+  }
+  function test() {
+    const checks: string[] = []
+    const canvas = p.program.current
+    if (!canvas?.width || !canvas.height || !canvas.getContext('2d')) checks.push('Check studio output.')
+    else checks.push('Output · ' + canvas.width + ' × ' + canvas.height + (p.portrait?.current ? ' + portrait' : ''))
+    checks.push(p.mic ? 'Mic enabled · check your meter' : 'Mic off · enable it before speaking.')
+    const issues = checkSegments(rows, p.sources)
+    checks.push(...issues)
+    const ready = rows.length - issues.length
+    checks.push(
+      ready + ' of ' + rows.length + ' segments ready · ' + rows.filter((r) => r.script.trim()).length + ' scripted',
+    )
+    if (rows.some((r) => r.target === 'link'))
+      checks.push('Open each game in rehearsal to check loading, controls and audio.')
+    check(checks)
+    note('')
+  }
+  function prepare() {
+    try {
+      p.showWindow.prepare(row.link)
+      note('Share the Evani show window once, then return here. Check that the game is visible.')
+    } catch (e) {
+      note((e as Error).message)
+    }
+  }
+  async function share() {
+    if (!p.showWindow.ready()) return note('Open the show window first.')
+    pick(true)
+    try {
+      const id = await p.shareWindow()
+      if (!dialog.current?.open) return
+      if (id) p.bind(id)
+      note(id ? 'Verify the preview shows only your game.' : 'No new screen selected.')
+      check([])
+    } catch (e) {
+      note(e instanceof Error ? e.message : 'Could not share the show window.')
+    } finally {
+      pick(false)
+    }
+  }
+  function rehearse(i: number) {
+    check([])
+    if (i === rows.length) {
+      play(false)
+      note('Rehearsal complete. Save when you’re happy with the order.')
+      return
+    }
+    const current = rows[i]
+    try {
+      const problem = lineupProblem(current)
+      if (problem) throw Error(problem)
+      segmentShot(current.target, p.sources)
+      if (current.target === 'link') p.showWindow.show(current.link)
+      select(i)
+      note('')
+      play(true)
+    } catch (e) {
+      play(false)
+      select(i)
+      note((e as Error).message)
+    }
+  }
+  return createPortal(
+    <dialog
+      className="el-lineup"
+      ref={dialog}
+      aria-label="Show lineup"
+      onCancel={(e) => {
+        e.preventDefault()
+        cancel()
+      }}
+    >
+      <header>
+        <h1>Show lineup</h1>
+        <span>Off air</span>
+        <div>
+          {discard && <button onClick={() => ask(false)}>Keep editing</button>}
+          <button onClick={cancel}>{discard ? 'Discard changes' : 'Cancel'}</button>
+          <button className="el-main" onClick={commit}>
+            Save lineup
+          </button>
+        </div>
+      </header>
+      <div className="el-body">
+        <aside>
+          <h2>
+            Running order <span>{rows.length}</span>
+          </h2>
+          <ol>
+            {rows.map((r, i) => (
+              <li
+                key={i}
+                data-chosen={i === index}
+                draggable={!playing}
+                onDragStart={() => {
+                  drag.current = i
+                }}
+                onDragEnd={() => {
+                  drag.current = -1
+                }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  move(drag.current, i)
+                }}
+              >
+                <button
+                  className="el-pick"
+                  aria-current={index === i ? 'step' : undefined}
+                  onClick={() => {
+                    if (playing) return rehearse(i)
+                    select(i)
+                    note('')
+                  }}
+                >
+                  <b>{number(i)}</b>
+                  <div>
+                    <strong>{r.topic || 'New segment'}</strong>
+                    <small>
+                      {label(r.target)}
+                      {r.script.trim() ? ' · Script' : ''}
+                    </small>
+                  </div>
+                </button>
+                {!playing && (
+                  <div>
+                    <button disabled={!i} aria-label={'Move segment ' + (i + 1) + ' up'} onClick={() => move(i, i - 1)}>
+                      ↑
+                    </button>
+                    <button
+                      disabled={i === rows.length - 1}
+                      aria-label={'Move segment ' + (i + 1) + ' down'}
+                      onClick={() => move(i, i + 1)}
+                    >
+                      ↓
+                    </button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+          {!playing && (
+            <button
+              disabled={rows.length >= TOPIC_LIMIT}
+              className="el-add"
+              onClick={() => {
+                set([...rows, empty()])
+                select(rows.length)
+                note('')
+                check([])
+              }}
+            >
+              + Add segment
+            </button>
+          )}
+        </aside>
+        <div className="el-work">
+          <section>
+            <div className="el-tools">
+              <h2>
+                {playing ? 'Rehearsal' : 'Preview'} · {number(index)}
+              </h2>
+              <div>
+                {playing ? (
+                  <>
+                    <button onClick={() => play(false)}>Edit segment</button>
+                    <button disabled={!index} onClick={() => rehearse(index - 1)}>
+                      Back
+                    </button>
+                    <button className="el-main" onClick={() => rehearse(index + 1)}>
+                      {index === rows.length - 1 ? 'Finish rehearsal' : 'Next'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button onClick={test}>Check show</button>
+                    <button className="el-main" onClick={() => rehearse(0)}>
+                      ▶ Rehearse
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="el-monitor">
+              {unavailable ? (
+                <p>{unavailable}</p>
+              ) : (
+                <>
+                  <Monitor source={p.program} />
+                  {p.portrait && <Monitor source={p.portrait} vertical />}
+                </>
+              )}
+            </div>
+            {playing && <h2>{row.topic}</h2>}
+            {playing && !!row.script.trim() && (
+              <Teleprompter
+                identity={'rehearsal:' + index}
+                initial={row.script}
+                guided={{ paused: false, autoPlay: true, title: row.topic }}
+                waiting="Voice following needs a live Producer"
+                rewrite={p.rewrite}
+                onSave={(script) => change({ script })}
+              />
+            )}
+            {(!!msg || !!report.length) && (
+              <div className="el-report" role="status">
+                {msg}
+                {report.map((text, i) => (
+                  <div key={i}>{text}</div>
+                ))}
+              </div>
+            )}
+          </section>
+          {!playing && (
+            <section className="el-details">
+              <div className="el-tools">
+                <h2>Segment {number(index)}</h2>
+                <button disabled={rows.length === 1} onClick={remove}>
+                  Remove
+                </button>
+              </div>
+              <label>
+                Topic
+                <input
+                  maxLength={TOPIC_LENGTH}
+                  value={row.topic}
+                  onChange={(e) => change({ topic: e.target.value })}
+                  placeholder="What are we doing?"
+                />
+              </label>
+              <label>
+                Show on screen
+                <select value={row.target} onChange={(e) => change({ target: e.target.value })}>
+                  {!choices.some(([id]) => id === row.target) && <option value={row.target}>Choose a screen</option>}
+                  {choices.map(([id, text]) => (
+                    <option key={id} value={id}>
+                      {text}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Web link
+                <input
+                  type="url"
+                  maxLength={2048}
+                  value={row.link}
+                  placeholder="https://"
+                  onChange={(e) => {
+                    const link = e.target.value
+                    change({
+                      link,
+                      target: !row.link && link && row.target === 'studio' ? 'link' : row.target,
+                    })
+                  }}
+                />
+              </label>
+              {row.target === 'link' && (
+                <div className="el-link">
+                  <div>
+                    <button onClick={prepare}>Open show window</button>
+                    <button disabled={picking} onClick={() => void share()}>
+                      Share window
+                    </button>
+                  </div>
+                  <p>
+                    Use Full screen in the show window once. Share just that window. If a site blocks embedding, open it
+                    separately and choose its shared screen above.
+                  </p>
+                </div>
+              )}
+              <label>
+                Private script
+                <textarea
+                  rows={6}
+                  maxLength={12000}
+                  value={row.script}
+                  onChange={(e) => change({ script: e.target.value })}
+                  placeholder="What do you want to say?"
+                />
+              </label>
+              <p>Scripts stay off screen. Rehearsal leaves live progress untouched.</p>
+            </section>
+          )}
+        </div>
+      </div>
+    </dialog>,
+    document.body,
+  )
+}

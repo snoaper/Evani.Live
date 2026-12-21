@@ -115,7 +115,12 @@ export function useDirector(
     wasLive.current = p.onAir
   }, [p.onAir, p.safe, p.hold, p.frames, mode])
   useLayoutEffect(() => {
-    if (selected && !shot) change('off')
+    if (selected && !shot) {
+      // Editing a camera's backdrop hides its previous pixels. Leave the
+      // camera approved for a fresh voice cut once the new effect is ready.
+      if (allowed && sources.changingBackground(selected.feed)) change('voice')
+      else change('off')
+    }
     if (!allowed || !p.frames) seen.clear()
     for (const feed of seen.keys()) if (!sources.feeds.includes(feed)) seen.delete(feed)
   }, [selected, shot, sources.feeds, seen, allowed, p.frames])

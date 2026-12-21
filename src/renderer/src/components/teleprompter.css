@@ -17,6 +17,15 @@
 .ev-prompter * {
   box-sizing: border-box;
 }
+.ev-prompter[hidden] {
+  display: none;
+}
+.ev-prompter .tp-segment {
+  max-width: min(22cqw, 300px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .ev-prompter .tp-track {
   position: relative;
   height: 17px;
@@ -64,6 +73,36 @@
   font-size: 18px;
   line-height: 43px;
   color: #c2cedb;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ev-prompter[data-follow='true'] .tp-line {
+    transition: transform 95ms ease-out;
+  }
+}
+.ev-prompter .tp-pace {
+  padding: 5px 8px;
+  min-height: 30px;
+  width: auto;
+  font:
+    650 13px/1.3 system-ui,
+    sans-serif;
+  color: #f1f5f8;
+  cursor: pointer;
+  background-color: #222d37;
+  border: 1px solid #374451;
+  border-radius: 7px;
+}
+.ev-prompter .tp-listening {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: #bdd1dd;
+  font-size: 13px;
+}
+.ev-prompter .tp-listening span[role='status'] {
+  color: #bde8d9;
+  padding: 0;
 }
 .ev-prompter .tp-bar {
   display: flex;
@@ -188,7 +227,25 @@
   gap: 8px;
   justify-content: flex-end;
 }
-@container (max-width:1050px) {
+.ev-prompter .tp-rewrite {
+  border-top: 1px solid #354450;
+  padding: 14px 0;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #354450;
+}
+.ev-prompter .tp-editor .tp-proposal {
+  max-height: 26vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 500 16px/1.5 system-ui, sans-serif;
+  color: #e8fffa;
+}
+.ev-prompter .tp-rewrite p[role='status'] {
+  padding: 0;
+  color: #ffc585;
+}
+@container (max-width:1220px) {
   .ev-prompter .tp-help {
     font-size: 0;
   }

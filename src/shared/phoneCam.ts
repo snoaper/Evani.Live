@@ -4,6 +4,8 @@
 // to switch them, and a short test video. What the window and the main side share.
 // Pure: no Electron, no React (tests/phoneCam.test.mjs).
 
+import { assignedStyle, cleanCameraLibrary, cleanCameraStyle, editCameraLibrary, type CameraLibrary, type CameraStyle } from './cameraBackgrounds'
+
 // ---- Source ids ----
 
 // "phone:<serial>:<camera id>" or "phone:<serial>:<camera id>@<zoom>" (a lens of the main camera,
@@ -152,7 +154,7 @@ export const TEST_SECONDS = [5, 10, 20] as const
 
 // ---- Camera settings (kept with the Live Stream settings) ----
 
-export interface CamSettings {
+export interface CamSettings extends CameraStyle {
   fps: 30 | 60 // asked of a phone camera; it falls back to 30 when the lens can't do 60
   quality: 'standard' | 'high' // the phone's bitrate (8 or 16 Mbit/s at 1080p)
   turn: boolean // turn the picture upside down (a phone held the other way round)
@@ -160,8 +162,7 @@ export interface CamSettings {
   zoom: number | null // a fine zoom on top of the lens (phone)
   ev: number // exposure steps
   torch: boolean
-  background?: 'off' | 'blur' | 'replace'
-  backgroundImage?: string // locally resized JPEG, never a path or remote URL
+  backgroundLibrary?: CameraLibrary
 }
 
 export const DEFAULT_CAM_SETTINGS: CamSettings = { fps: 30, quality: 'high', turn: false, stabilise: true, zoom: null, ev: 0, torch: false }
@@ -176,17 +177,37 @@ export function cleanCamSettings(raw: unknown, base: CamSettings = DEFAULT_CAM_S
   if (r.zoom === null || (typeof r.zoom === 'number' && Number.isFinite(r.zoom) && r.zoom > 0 && r.zoom <= 100)) out.zoom = r.zoom as number | null
   if (typeof r.ev === 'number' && Number.isFinite(r.ev)) out.ev = Math.round(Math.max(-40, Math.min(40, r.ev)))
   if (typeof r.torch === 'boolean') out.torch = r.torch
-  if (r.background === 'off' || r.background === 'blur' || r.background === 'replace') out.background = r.background
-  const image = r.backgroundImage
-  if (image === '' || image === null) out.backgroundImage = '' // propagate removal to every project's saved settings
-  else if (typeof image === 'string' && image.length <= 1_000_000 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image)) out.backgroundImage = image
-  if (out.background === 'replace' && !out.backgroundImage) out.background = 'blur'
-  return out
+  const library = cleanCameraLibrary(r.backgroundLibrary, isCameraSourceId) ?? base.backgroundLibrary
+  if (library) {
+    const { background, backgroundImage, backgroundVideo, ...controls } = out
+    return { ...controls, backgroundLibrary: library }
+  }
+  const next = cleanCameraStyle(r, out) as CamSettings
+  if (r.backgroundImage === '' || r.backgroundImage === null) next.backgroundImage = ''
+  if (r.backgroundVideo === '' || r.backgroundVideo === null) next.backgroundVideo = ''
+  return next
+}
+
+// On upgrade, attach the old single effect once to the camera the host had
+// picked. Newly connected cameras and other lenses start with no effect.
+export function migrateCameraBackground(settings: CamSettings, id?: string | null): CamSettings {
+  if (settings.backgroundLibrary || !isCameraSourceId(id) ||
+      (!settings.backgroundImage && !settings.backgroundVideo && (!settings.background || settings.background === 'off'))) return settings
+  const { background = 'off', backgroundImage, backgroundVideo, ...controls } = settings
+  return { ...controls, backgroundLibrary: editCameraLibrary(undefined, id, { set: { background, backgroundImage, backgroundVideo } }) }
+}
+
+// Hand only the selected source's effect to each preview, recording and
+// alternate capture. The unscoped form supports older files during migration.
+export function cameraSettingsFor(settings: CamSettings, id?: string | null): CamSettings {
+  if (!settings.backgroundLibrary) return settings
+  const { backgroundLibrary, ...controls } = settings
+  return { ...controls, ...assignedStyle(backgroundLibrary, id) }
 }
 
 export function cameraEffectChanged(before: CamSettings, after: CamSettings): boolean {
   return (before.background ?? 'off') !== (after.background ?? 'off') ||
-    (after.background === 'replace' && before.backgroundImage !== after.backgroundImage) ||
+    (after.background === 'replace' && (before.backgroundImage !== after.backgroundImage || before.backgroundVideo !== after.backgroundVideo)) ||
     before.turn !== after.turn
 }
 

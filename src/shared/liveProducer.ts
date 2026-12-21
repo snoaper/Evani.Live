@@ -1,5 +1,6 @@
 import type { DirectorAction, DirectorCommand, DirectorMode, DirectorView } from './director'
 import { agendaLink, parseAgendaLines } from './agendaLinks'
+import { guidedActionOf, type GuidedAction, type GuidedView } from './guidedShow'
 export type ProducerCue = { kind: 'check' | 'chat' | 'try'; text: string }
 export interface ProducerAgenda {
   topics: string[]
@@ -10,10 +11,13 @@ export interface ProducerAgenda {
 export type AgendaDesign = 'producer' | 'codex'
 export interface ProducerView {
   agenda: ProducerAgenda
+  guided?: GuidedView
+  agendaTemplates?: { names: string[]; note: string; request?: number; ok?: boolean }
   agendaPage?: { style: AgendaDesign; visible: boolean; busy: boolean; note: string }
   director?: DirectorView
   enabled: boolean // user wants coaching
   active: boolean // actually monitoring
+  listening?: boolean // an unblocked mic peer has finished connecting
   screen: boolean // user wants program frames
   screenAvailable?: boolean
   ready: boolean // key configured
@@ -23,6 +27,8 @@ export interface ProducerView {
 }
 export type ProducerAction =
   | DirectorAction
+  | GuidedAction
+  | { type: 'agendaTemplate'; op: 'save' | 'replace' | 'use' | 'delete'; name: string; request: number }
   | { type: 'agenda'; agenda: ProducerAgenda }
   | { type: 'agendaPage'; visible: boolean; style?: AgendaDesign }
   | { type: 'saveAgenda'; style: AgendaDesign }
@@ -93,6 +99,16 @@ export function agendaFromText(text: string, previous?: ProducerAgenda): Produce
 export function producerActionOf(raw: unknown): ProducerAction | null {
   if (!raw || typeof raw !== 'object') return null
   const x = raw as Record<string, unknown>
+  if (x.type === 'guided') return guidedActionOf(x)
+  if (x.type === 'agendaTemplate') {
+    const { op, name, request } = x
+    if (
+      (op === 'save' || op === 'replace' || op === 'use' || op === 'delete') &&
+      typeof name === 'string' && name.trim() && name.length <= 60 && !/[\p{Cc}\p{Cf}]/u.test(name) &&
+      typeof request === 'number' && Number.isSafeInteger(request) && request > 0
+    ) return { type: 'agendaTemplate', op, name: name.trim(), request }
+    return null
+  }
   if (x.type === 'director' && (x.mode === 'off' || x.mode === 'auto' || x.mode === 'voice'))
     return { type: 'director', mode: x.mode }
   if (
@@ -135,6 +151,7 @@ export interface PeerContext {
 }
 
 export interface PeerCallbacks {
+  hostSpeech?(text: string, boundary: boolean): void
   direct?(command: DirectorCommand): void
   agenda?(visible: boolean): void
   exchange: (sdp: string) => Promise<string>
