@@ -22,6 +22,7 @@ export function producerKey() {
 
 type Session = {
   id: string
+  director?: 'voice' | 'auto'
   engine: LiveProducer
   heartbeat: number
   timer?: ReturnType<typeof setInterval>
@@ -44,7 +45,15 @@ export function createProducerBridge(broadcast = producerBroadcast, getKey = pro
       stop(s)
       return false
     }
-    s.engine.context({ live: true, mic: true, safe: true, screenAvailable: true, title: b.title, chat: b.chat })
+    s.engine.context({
+      director: s.director,
+      live: true,
+      mic: true,
+      safe: true,
+      screenAvailable: true,
+      title: b.title,
+      chat: b.chat,
+    })
     return true
   }
   async function receive(path: string, body: Buffer, windowId: string, sequence: number) {
@@ -87,7 +96,16 @@ export function createProducerBridge(broadcast = producerBroadcast, getKey = pro
       if (sequence !== serial) {
         stop(s)
         serial = sequence
-        s.engine.context({ live: true, safe: true, mic: true, screenAvailable: true, title: b.title, chat: b.chat })
+        s.director = data.director === 'auto' && data.screen ? 'auto' : data.director === 'voice' ? 'voice' : undefined
+        s.engine.context({
+          director: s.director,
+          live: true,
+          safe: true,
+          mic: true,
+          screenAvailable: true,
+          title: b.title,
+          chat: b.chat,
+        })
         s.engine.act({ type: 'screen', on: data.screen })
         s.engine.act({ type: 'enable', on: true })
         s.timer = setInterval(() => check(s), 750).unref()

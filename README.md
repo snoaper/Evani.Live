@@ -41,15 +41,45 @@ The [normal watch page stays widescreen](https://support.google.com/youtube/answ
 
 ### Private agenda and live producer
 
-Open **Agenda** in the Dynamic panel. Enter one topic per line, save, then use **Done & next** or click a topic to jump to it. The studio saves the topic list locally and starts each show with fresh progress. Windows starts from the planned show's playlist when available. Agenda works offline. On Mac, use **Sample cues** before a stream to try the layout.
+Keep the studio, your notes and any browser opened from the agenda outside every captured area. On Windows, choose **Dynamic screen** on a display wider than 16:9. On Mac, move the studio off the shared display before confirming **Studio is outside the capture**.
 
-**Producer** starts only when enabled during a live stream. It sends the studio microphone, title, current and next topics, and recent viewer chat to OpenAI’s GPT-Live 1.2. It shows brief **Check**, **Chat** and **Try this** cues at the top of the private panel. They expire after 15 seconds. The model's voice stays out of the show. Mute, take a break or press **Pause** to stop monitoring.
+#### Agenda and links
 
-Video is optional. On Windows, use a PC mic and a private Dynamic display. The Windows app can share the on-air screen at about one frame per second and runs independently of the Mac. On Mac, video uses the outgoing program picture. Keep the studio outside the captured area before revealing private notes.
+Open **Agenda** in the Dynamic panel. Enter one topic per line. To attach a private link, use `Camera comparison | https://example.com`. Save, then use **Done & next** or click a topic to jump to it. The studio saves the list and links locally and resets progress each show. Windows starts from the planned show's playlist when available. The list works offline.
+
+Choose **Producer** to match channel colors locally or **Codex** to use your ChatGPT subscription through the signed-in Codex CLI. Codex receives the channel name, available banner and logo, stream title and topics. Links stay out of the design request and live cues. **Exported HTML includes your links.** Check where your browser will open before following one.
+
+- **Windows** — Choose **Open page** or **Save HTML**. The protected agenda window stays private, including when you say **“Okay, agenda today”** while Producer is listening.
+- **Mac** — Choose **Build page** and review the private preview. **Download HTML** saves a copy. To show viewers the topics, enable **On air with voice** and say **“Okay, agenda today”** while Producer listens. Both video formats show the agenda without links. Say **“Hide the agenda”** or click **Take off air** to return. Review the page again after changing topics.
+
+#### Live cues
+
+**Producer** starts only when enabled during a live stream. It sends the studio microphone, title, current and next topics, and recent viewer chat to OpenAI’s GPT-Live 1.2. **Check**, **Chat** and **Try this** cues appear at the top of the private panel for up to 15 seconds. Set the text to **22**, **28** or **36** pixels. On Windows, click **Aa** to cycle sizes. On Mac, try **Sample cues** before the show. The model's voice stays out of the show. Mute, take a break or press **Pause** to stop monitoring.
+
+Video is optional. Windows uses a PC mic and can share the on-air screen at about one frame per second. It runs independently of the Mac. On Mac, **Include outgoing video** shares the program picture. While Director is active, video sharing also sends approved previews to OpenAI, including shots viewers cannot see.
 
 The host reads `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY`. The Mac server also checks `OPENAI_API_KEY` in a private `.env.local` in its launch directory. Keep credentials out of the agenda, source tree and release packages. Use a project with GPT-Live 1.2 access.
 
 At [GPT-Live 1.2 rates](https://developers.openai.com/api/docs/models/gpt-live-1.2), three active hours cost about $9 for audio or $12.60 including video. Evani stops Producer as the estimated cost approaches $20 per stream and leaves the broadcast running. The estimate includes reconnects within that broadcast. Check actual charges in your OpenAI project.
+
+#### Director
+
+Director starts **Off**. It switches pictures while Producer keeps listening to one studio mic. **Any approved source can go on air.** Check every view for private windows and notifications before allowing it.
+
+1. On Windows, start Producer, open **Director** and select **+ Allow** beside each source. A USB phone must already be active as the main camera or camera spot. On Mac, add screens in **Screens**, then choose a Director mode under **Agenda** and check the sources you want.
+2. Approve up to four cameras and four screens or windows. Choose the host camera first so it is **Camera 1**. Check the numbers after changing sources.
+3. Use **Voice only** for manual cuts without requiring video sharing. Say **“Just me”**, **“Camera two”**, **“Screen one”** or **“Back to screen”** as a separate request. **“Zoom in on me for a second”** takes the host shot for five seconds.
+4. To let Producer switch shots itself, opt into video sharing and choose **Auto + voice**. Say **“Hold shot”** to stop automatic cuts while keeping voice commands available.
+
+To stop all Director cuts immediately, click **Turn director off** on Windows or **Director off** on Mac. Check the program picture and choose a scene manually if needed. **Pause** also stops Producer listening.
+
+#### Teleprompter and off-air demo
+
+Open **Teleprompter** in the private panel. Enter one script, choose **Save script** and press **Play**. Set the speed from 60 to 240 words per minute. Drag the reading marker under your camera or focus it and use the arrow keys. Pause, restart or edit the script whenever you need. The teleprompter works without Producer.
+
+On Windows, hiding the teleprompter pauses it. Keep a separate copy of the script because closing the Dynamic panel clears it. On Mac, the browser keeps a script for each show and remembers speed and alignment across shows.
+
+While off air, choose **Studio tools → Dynamic demo** to try the interactive prototype. The working app inside the demo is simulated. Clicks stay in the demo and never reach a live source. Trying the controls does not start a broadcast.
 
 ### Local studio in Codex
 

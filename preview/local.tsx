@@ -1,3 +1,4 @@
+import {DynamicWorkspace} from '../src/renderer/src/components/DynamicWorkspace'
 import { useProducer } from './Producer'
 import { paintScreen, type PortraitLayout } from './portrait'
 import { publishVertical } from './verticalUpload'
@@ -300,6 +301,8 @@ function Studio() {
     onAir:sending, live:sending && yt?.phase === 'Live',
     mic:mic && info.gain > 0 && !pending.mic, hold:onProgram?'Paused · intro':mode==='break'?'Paused · break':'',
     share: macSource?.id, eventId: scheduled?.id,
+    title:published?.title ?? scheduled?.title ?? info.title, accountRevision:yt?.accountRevision,
+    camera:sources.camera?.video, screens:mac.screens,
   })
   // Warn about the routing, never a quiet moment in a working audio feed.
   const noStreamAudio = (!mic || info.gain === 0) && (!desktop || mac.trackMuted || info.desktopGain === 0)
@@ -379,6 +382,7 @@ function Studio() {
     return () => clearInterval(timer)
   }, [info.voice, info.gain, info.desktopGain, info.duck, mic, desktop, bypass])
   function choose(id: string) {
+    producer.manual()
     if (id.startsWith('link:') && !mac.muted) {
       try {
         audio()
@@ -468,6 +472,7 @@ function Studio() {
     }
   }
   async function toggleCamera() {
+    producer.manual()
     if (camera) release('camera')
     else if (await enable('camera')) {
       setLayout((l) => cleanLayout({ camera: { on: true } }, l))
@@ -475,6 +480,7 @@ function Studio() {
     }
   }
   async function pickScene(id: string) {
+    producer.manual()
     if (id === 'break') {
       setMode('break')
       return
@@ -491,6 +497,7 @@ function Studio() {
     if (panel === 'layout') setPanel('')
   }
   async function arrange(id: LayoutPreset) {
+    producer.manual()
     if (id === 'full') release('camera')
     else if (!camera && !(await enable('camera'))) return
     const next = applyPreset(layout, id)
@@ -537,6 +544,21 @@ function Studio() {
         if (vertical) paintScreen(vertical, el, w / h, { ...portraitFrame.current, crop: 0, x: 0.5, y: 0.5 })
         return
       }
+      // A directed take only substitutes pixels. The selected desktop sound,
+      // microphone, manual layout and camera framing stay exactly as they were.
+      if (mode!=='break' && producer.poster) {
+        ctx.drawImage(producer.poster.wide,0,0,w,h)
+        if(vertical)vertical.drawImage(producer.poster.vertical,0,0,h,w)
+        return
+      }
+      if(mode!=='break' && producer.shot){
+        const {kind,video}=producer.shot
+        if(kind==='camera') {
+          drawClosedScene(ctx,'cameraOnly',video,w,h)
+          if(vertical)drawClosedScene(vertical,'cameraOnly',video,h,w)
+        } else drawVideo(video,ready=>draw(ready,null))
+        return
+      }
       if (drawClosedScene(ctx, mode, sources.camera?.video, w, h)) {
         if (vertical) drawClosedScene(vertical, mode, sources.camera?.video, h, w)
         return
@@ -572,8 +594,8 @@ function Studio() {
     repaint.current = frame
     // Hide the last desktop frame before the browser paints the new
     // Camera only or Break label. The encoder still follows its 30 fps clock.
-    if (mode !== 'normal' && !player.video) composite()
-  }, [layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
+    if ((mode !== 'normal' || producer.shot || producer.poster) && !player.video) composite()
+  }, [producer.shot, producer.poster, layout, sources, picture, mode, info.height, active, macSource, player, painted, sample, custom, portraitCanvas])
   useLayoutEffect(() => {
     clock.start()
     return () => clock.stop()
@@ -989,6 +1011,7 @@ function Studio() {
         }}
         local={{
           producer,
+          wallpaper:sunrise,
           banner,
           verticalToggle: (
             <button
@@ -1025,7 +1048,7 @@ function Studio() {
                       layout: portrait,
                       aspect: screenAspect,
                       camera,
-                      enabled: !opening && mode === 'normal',
+                      enabled: !opening && !producer.shot && !producer.poster && mode === 'normal',
                       change: changePortrait,
                       save: locked || recording ? undefined : savePortrait,
                       saveDisabled: !!movingPortrait,
@@ -1370,7 +1393,7 @@ function Studio() {
               width={(info.height * 16) / 9}
               height={info.height}
             />
-            {!opening && mode === 'normal' && (camera || panel === 'layout') && (
+            {!opening && !producer.shot && !producer.poster && mode === 'normal' && (camera || panel === 'layout') && (
               <CameraHandles
                 frame={frame}
                 edit={panel === 'layout'}
@@ -1402,7 +1425,7 @@ function Studio() {
         source={
           opening
             ? 'Intro → ' + programName
-            : mode !== 'normal'
+            : producer.poster ? 'Today’s agenda' : producer.shotName ? 'Director · '+producer.shotName : mode !== 'normal'
               ? programName + (desktop ? ' · Desktop audio on' : '')
               : active.startsWith('link:') && link.signalInfo
                 ? source + ' · ' + link.signalInfo
@@ -1431,8 +1454,12 @@ function Studio() {
     </>
   )
 }
-createRoot(document.getElementById('root')!).render(
-  <StudioWindow>
-    <Studio />
-  </StudioWindow>,
-)
+function LocalPreview(){
+  const [demo, setDemo] = useState(location.hash === '#dynamic-demo')
+  if(demo)return <DynamicWorkspace wallpaper={sunrise} close={()=>{
+    history.replaceState(null, '', '/')
+    setDemo(false)
+  }}/>
+  return <StudioWindow><Studio /></StudioWindow>
+}
+createRoot(document.getElementById('root')!).render(<LocalPreview/>)

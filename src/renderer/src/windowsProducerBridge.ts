@@ -1,4 +1,3 @@
-import type { WindowsPeer } from '../../shared/liveProducer'
 import { startWindowsPeer } from './windowsPeer'
 
 type Bridge = Pick<Window['studio'], 'onProducerCommand' | 'producerReply'>
@@ -7,7 +6,7 @@ type Bridge = Pick<Window['studio'], 'onProducerCommand' | 'producerReply'>
 // SDP answer still in flight when the mic was muted) are inert.
 export function attachWindowsProducer(bridge: Bridge) {
   let current = ''
-  let peer: WindowsPeer | undefined
+  let peer: ReturnType<typeof startWindowsPeer> | undefined
   const close = () => {
     current = ''
     const previous = peer
@@ -38,6 +37,18 @@ export function attachWindowsProducer(bridge: Bridge) {
               cue(cue) {
                 if (current === id) void bridge.producerReply({ id, type: 'cue', cue }).catch(() => reportFailure(id))
               },
+              direct(command) {
+                if (current !== id || !message.context.director || message.context.director === 'off') return
+                void bridge
+                  .producerReply({ id, type: 'direct', command, at: Date.now() })
+                  .catch(() => reportFailure(id))
+              },
+              agenda(visible) {
+                if (current === id && typeof visible === 'boolean')
+                  void bridge
+                    .producerReply({ id, type: 'agenda', visible, at: Date.now() })
+                    .catch(() => reportFailure(id))
+              },
               status(status) {
                 if (current !== id) return
                 if (status !== 'connected') close()
@@ -45,6 +56,7 @@ export function attachWindowsProducer(bridge: Bridge) {
               },
             },
             message.screen,
+            !!message.context.director && message.context.director !== 'off',
           )
           if (current !== id) return next.close()
           peer = next
@@ -57,6 +69,8 @@ export function attachWindowsProducer(bridge: Bridge) {
           return Date.now() - message.at < 500 && peer?.audio(message.data)
         case 'frame':
           return Date.now() - message.at < 1200 && peer?.frame(message.data)
+        case 'board':
+          return Date.now() - message.at < 1200 && peer?.board(message.board)
         case 'close':
           return close()
       }

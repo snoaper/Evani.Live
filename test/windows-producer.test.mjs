@@ -56,6 +56,7 @@ await build({
         export function producerFrame(rpc, pout, masks) {
           return new Promise(resolve => frames.push({ pout, masks, resolve }))
         }
+        export const directorCameraFrame = producerFrame
       `,
         }))
         b.onLoad({ filter: /producerModel\.ts$/ }, () => ({
@@ -167,11 +168,12 @@ test('only the private panel can turn coaching on, and safe state follows the ho
       return session.producer.reply(reply)
     },
   })
-  f.set(session, strip, (channel, command) => {
+  const deliver = (channel, command) => {
     assert.equal(channel, 'live:producerCommand')
     commands.push(command)
     listen(command)
-  })
+  }
+  f.set(session, strip, deliver)
   t.after(() => {
     session.producer?.dispose()
     detach()
@@ -196,6 +198,24 @@ test('only the private panel can turn coaching on, and safe state follows the ho
   send({ type: 'agenda', agenda })
   assert.deepEqual(feed.producer.agenda, agenda)
   session.phase = 'live'
+  const camera = { kind: 'camera', id: 'webcam:63616d', slot: 2, ready: true }
+  const shot = {
+    ...session,
+    sourceId: camera.id,
+    directorShot: 'camera',
+    directorHostReady: false,
+    director: { active: true, moving: false, view: () => ({ sources: [camera] }) },
+  }
+  f.set(shot, strip)
+  assert.equal(f.producerState(shot).programCamera, undefined)
+  shot.directorHostReady = true
+  assert.equal(f.producerState(shot).programCamera, 2)
+  camera.ready = false
+  assert.equal(f.producerState(shot).programCamera, undefined)
+  camera.ready = true
+  shot.director.moving = true
+  assert.equal(f.producerState(shot).programCamera, undefined)
+  f.set(session, strip, deliver)
   send(start, 'bar')
   assert.equal(peers.length, 0)
   send(start)

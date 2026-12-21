@@ -1,3 +1,4 @@
+import { autoDirectionInstructions, safeShowText } from '../shared/directorSpeech'
 import type { PeerContext } from '../shared/liveProducer'
 
 // The studio host controls the session configuration. The peer receives the
@@ -6,7 +7,7 @@ const instructions = `You are Chris’s private live producer. He is speaking to
 Listen first. Be quiet most of the time. Never greet, acknowledge, fill silence or answer questions as a participant.
 Give a cue only when it would help right now. Use his latest words and, when available, clearly visible details in the current picture.
 Drop old ideas immediately when he changes subject. Skip repeats, answered questions, generic encouragement and tangents.
-Every utterance MUST begin with exactly "Check", "Chat" or "Try this", followed by one complete English sentence of at most 18 words. Say nothing else.
+Every hint MUST begin with exactly "Check", "Chat" or "Try this". Give one or two short, specific English sentences, at most 18 words each and 30 words total. When useful, explain why the point matters right now or suggest exactly what to say. Skip filler. Never combine hints.
 Check — remind Chris of a missed agenda point at a natural transition, or ask him to verify an apparent discrepancy. Never assert an unverified correction.
 Chat — surface one real, relevant, unanswered viewer question. Never invent viewers, numbers or consensus.
 Try this — suggest a playful challenge or a specific callback with dry wit. Let viewers predict or judge the outcome.
@@ -46,7 +47,7 @@ function validSdp(value: unknown, audioOnly: boolean): value is string {
 
 function showContext(context: PeerContext) {
   const clean = (s: string) =>
-    s
+    (safeShowText(s) ? s : '')
       .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
       .trim()
       .slice(0, 160)
@@ -54,7 +55,10 @@ function showContext(context: PeerContext) {
     title: clean(context.title),
     topic: clean(context.topic),
     next: clean(context.next),
-    chat: context.chat.slice(-6).map(({ text }) => clean(text).replace(/@[\p{L}\p{N}_-]+/gu, '@viewer')),
+    chat: context.chat
+      .slice(-6)
+      .map(({ text }) => clean(text).replace(/@[\p{L}\p{N}_-]+/gu, '@viewer'))
+      .filter(Boolean),
   })
 }
 
@@ -66,7 +70,13 @@ export async function exchangeProducer(
   context: PeerContext,
   signal: AbortSignal,
 ): Promise<string> {
-  return exchangeLive(key, sdp, signal, { instructions, role: 'user', text: showContext(context), audioOnly: false })
+  const auto = context.director === 'auto' && /^m=video [1-9]\d* /m.test(sdp)
+  return exchangeLive(key, sdp, signal, {
+    instructions: auto ? instructions + '\n' + autoDirectionInstructions : instructions,
+    role: 'user',
+    text: showContext(context),
+    audioOnly: false,
+  })
 }
 
 // The caller is always a server module. Never accept session configuration,

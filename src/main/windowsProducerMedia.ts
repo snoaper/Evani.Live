@@ -1,5 +1,5 @@
-// Only sample media already going to the Windows encoder. No additional device
-// or screen capture, and no files or credentials in producer media messages.
+// Sample media already going to the Windows encoder. Explicitly approved
+// Director alternates use a separate path in windowsDirectorFeeds.ts.
 import type { LineRpc } from './desktopProbeCore'
 
 type ProducerRpc = Pick<LineRpc, 'ask'>
@@ -9,14 +9,28 @@ type Mask = { x: number; y: number; w: number; h: number }
 // incomplete overlay mask must drop a picture instead of revealing it.
 export async function producerFrame(rpc: ProducerRpc, pout: string, masks: Mask[] = []): Promise<string | null> {
   const pipe = pout.split('\\').pop() ?? ''
-  if (!/^evani-live-(vout|sout)-[a-z0-9-]+$/.test(pipe) || masks.length > 8) return null
+  if (!/^evani-live-(vout|sout)-[a-z0-9-]+$/.test(pipe)) return null
+  return readFrame(rpc, pipe, masks)
+}
+
+// Only the Director can opt into a camera. The camera spot fills the top-left
+// corner of an otherwise transparent relay. Crop that corner before downsizing.
+export async function directorCameraFrame(rpc: ProducerRpc, pout: string, masks: Mask[], crop?: { w: number; h: number }) {
+  const pipe = pout.split('\\').pop() ?? ''
+  if (!/^evani-live-(vout|cout)-[a-z0-9-]+$/.test(pipe)) return null
+  if (crop && (!pipe.startsWith('evani-live-cout-') || ![crop.w, crop.h].every(n => Number.isInteger(n) && n > 0 && n <= 4096))) return null
+  return readFrame(rpc, pipe, masks, crop)
+}
+
+async function readFrame(rpc: ProducerRpc, pipe: string, masks: Mask[], crop?: { w: number; h: number }): Promise<string | null> {
+  if (masks.length > 8) return null
   const boxes: number[] = []
   for (const { x, y, w, h } of masks) {
     if (![x, y, w, h].every((v) => Number.isFinite(v) && Math.abs(v) <= 8192) || w <= 0 || h <= 0) return null
     boxes.push(Math.floor(x), Math.floor(y), Math.ceil(w) + 1, Math.ceil(h) + 1)
   }
   try {
-    const jpeg = await rpc.ask('producerFrame', { pout: pipe, masks: boxes }, 1000)
+    const jpeg = await rpc.ask('producerFrame', { pout: pipe, masks: boxes, ...(crop && { cw: crop.w, ch: crop.h }) }, 1000)
     return typeof jpeg === 'string' &&
       jpeg.length < 400_000 &&
       /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(jpeg)

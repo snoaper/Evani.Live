@@ -21,7 +21,15 @@ function fixture(t) {
   const output = { stream: { getAudioTracks: () => [audio], getTracks: () => [audio] } }
   const sources = []
   const images = []
-  const drawing = { clearRect: t.mock.fn(), drawImage: t.mock.fn() }
+  const drawing = {
+    clearRect: t.mock.fn(),
+    drawImage: t.mock.fn(),
+    fillRect: t.mock.fn(),
+    fillText: t.mock.fn(),
+    save: t.mock.fn(),
+    resetTransform: t.mock.fn(),
+    restore: t.mock.fn(),
+  }
   const calls = []
   const peer = { context: t.mock.fn(), close: t.mock.fn() }
   const context = {
@@ -58,6 +66,7 @@ function fixture(t) {
     getContext: () => drawing,
     captureStream: () => ({ getVideoTracks: () => [video] }),
   }
+  drawing.canvas = canvas
   const document = { createElement: t.mock.fn(() => canvas) }
   function startProducerPeer(...args) {
     calls.push(...args)
@@ -73,7 +82,7 @@ function fixture(t) {
     document,
   )
   const status = t.mock.fn()
-  const start = (screen) => module.exports.startWindowsPeer({ status }, screen)
+  const start = (screen, director = false) => module.exports.startWindowsPeer({ status }, screen, director)
   return { start, audio, video, sources, images, drawing, calls, peer, context, document, canvas, status }
 }
 
@@ -153,4 +162,43 @@ test('unsupported video releases the audio graph before returning a startup erro
   assert.equal(calls.length, 0)
   assert.equal(context.close.mock.callCount(), 1)
   assert.equal(audio.stop.mock.callCount(), 1)
+})
+
+test('director uses only numbered private tiles and cancels older batches on replacement or close', (t) => {
+  const { start, images, drawing, video, canvas } = fixture(t)
+  const stream = start(true, true)
+  assert.deepEqual([canvas.width, canvas.height], [960, 540])
+  stream.frame(jpeg)
+  assert.equal(images.length, 0)
+  const board = {
+    program: jpeg,
+    sources: [
+      { kind: 'camera', slot: 1, data: jpeg },
+      { kind: 'screen', slot: 3, data: jpeg },
+      { kind: 'camera', slot: 5, data: jpeg },
+      { kind: 'screen', slot: 4, data: 'https://example.invalid' },
+      { kind: 'other', slot: 1, data: jpeg },
+    ],
+  }
+  stream.board(board)
+  assert.equal(images.length, 3)
+  const previous = images[0].onload
+  stream.board(board)
+  previous()
+  assert.ok(images.slice(0, 3).every((i) => i.onload === null))
+  for (const i of images.slice(3).reverse()) i.onload()
+  assert.equal(video.requestFrame.mock.callCount(), 1)
+  assert.deepEqual(
+    drawing.fillText.mock.calls.map((c) => c.arguments[0]),
+    ['PROGRAM', 'CAMERA 1 (host)', 'SCREEN 3'],
+  )
+  stream.board({ program: null, sources: [] })
+  assert.equal(drawing.clearRect.mock.callCount(), 2)
+  assert.equal(drawing.drawImage.mock.callCount(), 3)
+  stream.board(board)
+  const pending = images.at(-1).onload
+  stream.close()
+  pending()
+  assert.ok(images.every((i) => i.onload === null))
+  assert.equal(video.requestFrame.mock.callCount(), 2)
 })

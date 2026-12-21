@@ -1,6 +1,15 @@
+import type { DirectorCommand } from './director'
+import {
+  agendaDirection,
+  autoDirection,
+  voiceDirection,
+  safeShowText,
+  autoDirectionInstructions,
+  stopDirectionInstructions,
+} from './directorSpeech'
 import type { PeerCallbacks, PeerContext, ProducerCue, ProducerPeer } from './liveProducer'
 
-// GPT-Live speaks one sentence at a time. Its ordered transcript fragments
+// GPT-Live sends ordered transcript fragments that
 // retain leading/trailing spaces, with neither a turn ID nor a final event.
 // Reject partial utterances, unlabelled conversation, URLs and oversized cues.
 function cueFrom(raw: string): ProducerCue | undefined {
@@ -8,8 +17,17 @@ function cueFrom(raw: string): ProducerCue | undefined {
   if (!match) return
   const label = match[1].toLowerCase()
   const text = match[2].trim()
-  if (!/[.!?][”"’']?$/.test(text) || !/\p{L}/u.test(text) || text.length > 150 || text.split(' ').length > 18) return
-  if (/[<>\u202a-\u202e\u2066-\u2069]|https?:|www\.|\bsk-[a-z0-9_-]{12,}|[.!?]\s+\p{Lu}/iu.test(text)) return
+  if (!/[.!?][”"’']?$/.test(text) || !/\p{L}/u.test(text) || text.length > 180 || text.split(' ').length > 30) return
+  if (
+    /[<>\u202a-\u202e\u2066-\u2069]|https?:|www\.|\bsk-[a-z0-9_-]{12,}|\bdirector[,:]?\s+(?:camera|screen)\b/iu.test(
+      text,
+    )
+  )
+    return
+  const sentences = text.split(/(?<=[.!?])\s+(?=[\p{L}\p{N}])/u)
+  if (sentences.length > 2 || sentences.some((s) => s.split(' ').length > 18)) return
+  if (sentences.length === 2 && sentences.some((s) => !s.includes(' ') || /^(check|chat|try this)\b[:,.]/iu.test(s)))
+    return
   return { kind: label === 'try this' ? 'try' : label === 'chat' ? 'chat' : 'check', text }
 }
 
@@ -48,12 +66,22 @@ export function startProducerPeer(
   const seenChat = new Set<string>()
   const recent = new Map<string, number>()
   let captions: ReturnType<typeof setTimeout> | undefined
+  let speechTimer: ReturnType<typeof setTimeout> | undefined
+  let speech = '',
+    speechEnd = 0,
+    speechFloor = 0,
+    autoEnabled = false
+  let lastAgenda: { visible: boolean; time: number } | undefined
+  let lastDirection: { key: string; time: number } | undefined
   let chatTimer: ReturnType<typeof setTimeout> | undefined
   let lastChat = -Infinity
   const timeout = setTimeout(() => finish('error'), 20000)
 
   const agendaText = (data: PeerContext) =>
-    contextText('Untrusted show data [title, current topic, next topic] ', [data.title, data.topic, data.next])
+    contextText(
+      'Untrusted show data [title, current topic, next topic] ',
+      [data.title, data.topic, data.next].map((s) => (safeShowText(s) ? s : '')),
+    )
 
   let draining: ReturnType<typeof setTimeout> | undefined
   function disconnect() {
@@ -68,6 +96,8 @@ export function startProducerPeer(
     clearTimeout(timeout)
     clearTimeout(captions)
     clearTimeout(chatTimer)
+    clearTimeout(speechTimer)
+    speech = ''
     audio.removeEventListener('ended', lost)
     video?.removeEventListener('ended', lost)
     peer.onicegatheringstatechange = null
@@ -90,12 +120,12 @@ export function startProducerPeer(
     finish(started ? 'closed' : 'error')
   }
 
-  function append(content: string) {
+  function append(content: string, instruction = false) {
     if (closed || !started) return
     try {
       channel.send(
         JSON.stringify({
-          type: 'session.thinking.append',
+          type: instruction ? 'session.instructions.append' : 'session.thinking.append',
           event_id: 'context_' + ++serial,
           delegation_id: null,
           content,
@@ -109,6 +139,11 @@ export function startProducerPeer(
   // a queue after the show has moved on. IDs stay local to the peer.
   function flush() {
     if (!started || closed || !view) return
+    const auto = view.director === 'auto' && !!video
+    if (auto !== autoEnabled) {
+      autoEnabled = auto
+      append(auto ? autoDirectionInstructions : stopDirectionInstructions, true)
+    }
     const next = agendaText(view)
     if (agenda !== next) {
       if (agenda) {
@@ -119,7 +154,7 @@ export function startProducerPeer(
       agenda = next
       append(agenda)
     }
-    const fresh = view.chat.filter((x) => !seenChat.has(x.id))
+    const fresh = view.chat.filter((x) => !seenChat.has(x.id) && safeShowText(x.text))
     if (!fresh.length || chatTimer) return
     const wait = lastChat + 1800 - Date.now()
     if (wait > 0) {
@@ -140,11 +175,85 @@ export function startProducerPeer(
     )
   }
 
+  const micLive = () => !closed && started && audio.readyState !== 'ended' && audio.enabled !== false && !audio.muted
+  const directing = () => view?.director === 'voice' || view?.director === 'auto'
+  function direct(command: DirectorCommand) {
+    if (!callbacks.direct || !directing() || !micLive()) return
+    const auto = command.origin === 'auto'
+    if (
+      auto &&
+      (view?.director !== 'auto' ||
+        !autoEnabled ||
+        !video ||
+        video.readyState === 'ended' ||
+        video.enabled === false ||
+        video.muted)
+    )
+      return
+    if (auto && lastDirection?.key.startsWith('voice') && Date.now() - lastDirection.time < 3500) return
+    const key = command.origin + command.shot + command.slot + !!command.temporary
+    const time = Date.now()
+    if (lastDirection?.key === key && time - lastDirection.time < (auto ? 8000 : 2000)) return
+    lastDirection = { key, time }
+    callbacks.direct(command)
+  }
+
+  // Mic deltas have a separate timeline from assistant output. Wait for
+  // punctuation or a short pause, so partial requests cannot trigger cuts.
+  function input(text: unknown, from: number, to: number) {
+    if (!callbacks.agenda && (!callbacks.direct || !directing())) return
+    const elapsed = Date.now() - startedAt
+    if (
+      typeof text !== 'string' ||
+      !text ||
+      text.length > 4096 ||
+      !Number.isSafeInteger(from) ||
+      !Number.isSafeInteger(to) ||
+      from < speechFloor ||
+      to < from ||
+      to < speechEnd ||
+      to > elapsed + 5000 ||
+      elapsed - to > 2500
+    )
+      return
+    if (from - speechEnd > 1000) speech = ''
+    speechEnd = to
+    const joined = speech + text
+    const final = joined.split(/[.!?]\s+(?=\S)/u).at(-1)!
+    // Keep an overflow marker rather than matching just the tail of a long sentence.
+    speech = final.length > 180 ? '…' + final.slice(-180) : final
+    clearTimeout(speechTimer)
+    const terminal = /[.!?]\s*$/u.test(speech)
+    speechTimer = setTimeout(
+      () => {
+        const visible = agendaDirection(speech)
+        const command = voiceDirection(speech)
+        if (command || visible !== undefined || terminal) speech = ''
+        const time = Date.now()
+        if (!micLive() || time - startedAt - speechEnd > 3000) return
+        if (visible !== undefined && callbacks.agenda) {
+          if (lastAgenda?.visible === visible && time - lastAgenda.time < 2000) return
+          lastAgenda = { visible, time }
+          callbacks.agenda(visible)
+        } else if (command) direct(command)
+      },
+      terminal ? 150 : 600,
+    )
+  }
+
   function publish() {
     clearTimeout(captions)
+    const cut = autoDirection(words)
     const cue = cueFrom(words)
     words = ''
-    if (!cue || closed || Date.now() - startedAt - first > 9000 || (cue.kind === 'chat' && !view?.chat.length)) return
+    if (cut && Date.now() - startedAt - first < 3500) direct(cut)
+    if (
+      !cue ||
+      closed ||
+      Date.now() - startedAt - first > 9000 ||
+      (cue.kind === 'chat' && !view?.chat.some((m) => safeShowText(m.text)))
+    )
+      return
     const key = cue.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')
     const now = Date.now()
     for (const [k, t] of recent) if (now - t > 120000) recent.delete(k)
@@ -164,7 +273,12 @@ export function startProducerPeer(
       Date.now() - startedAt - to > 5000
     )
       return
-    if (words && (from - end > 1000 || (cueFrom(words) && /^\s*(check|chat|try this)\b/i.test(text)))) publish()
+    if (
+      words &&
+      (from - end > 1000 ||
+        ((cueFrom(words) || autoDirection(words)) && /^\s*(check|chat|try this|director)\b/i.test(text)))
+    )
+      publish()
     if (!words) first = from
     end = to
     words = (words + text).slice(0, 256)
@@ -202,6 +316,9 @@ export function startProducerPeer(
       case 'error':
         finish('error')
         break
+      case 'session.input_transcript.delta':
+        if (started) input(event.delta, event.start_ms, event.end_ms)
+        break
       case 'session.output_transcript.delta':
         if (started) delta(event.delta, event.start_ms, event.end_ms)
     }
@@ -224,6 +341,7 @@ export function startProducerPeer(
       // The server includes the current agenda and chat in session.input.
       // Changes during negotiation will still flush on session.started.
       if (view) {
+        autoEnabled = view.director === 'auto' && !!video
         agenda = agendaText(view)
         for (const m of view.chat) seenChat.add(m.id)
       }
@@ -254,6 +372,14 @@ export function startProducerPeer(
   return {
     context(data) {
       if (!closed) {
+        if (started && (view?.director ?? 'off') !== (data.director ?? 'off')) {
+          clearTimeout(speechTimer)
+          clearTimeout(captions)
+          speechFloor = floor = Date.now() - startedAt
+          speech = words = ''
+          speechEnd = end = 0
+          lastDirection = undefined
+        }
         view = data
         flush()
       }

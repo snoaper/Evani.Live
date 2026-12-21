@@ -1,4 +1,5 @@
 import { createReplayQueue } from './replayQueue'
+import { agendaBrand } from '../src/main/agendaBrand'
 import { createCalendar } from './calendar'
 import { startCalendarBridge } from './calendarBridge'
 import { sameDestination, startVerticalEncoder, verticalStreams } from './verticalEncoder'
@@ -933,6 +934,18 @@ export class StaleAccount extends Error {}
 
 export async function youtube(path: string, body: Buffer) {
   if (path === 'calendar') return calendar.run(JSON.parse(body.toString()))
+  if (path === 'agendaBrand') {
+    const revision = account.view().accountRevision
+    if (JSON.parse(body.toString())?.accountRevision !== revision) throw new StaleAccount()
+    if (!client || !channelId || account.view().pending) return { channel: '' }
+    const c = client,
+      id = channelId
+    const current = () =>
+      client === c && channelId === id && account.view().accountRevision === revision && !account.view().pending
+    const brand = await agendaBrand(c, id, state.channel, current)
+    if (!current()) throw new StaleAccount()
+    return brand
+  }
   if (path === 'state') {
     const now = Date.now()
     const stalled = state.phase === 'Live' && lastOutput > 0 && now - lastOutput > 5000

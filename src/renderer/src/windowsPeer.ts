@@ -1,9 +1,15 @@
 import type { PeerCallbacks, ProducerPeer, WindowsPeer } from '../../shared/liveProducer'
 import { startProducerPeer } from '../../shared/producerPeer'
+import { drawDirectorGrid } from '../../shared/directorGrid'
+import type { DirectorBoard } from '../../shared/windowsProducerIPC'
+
+interface WindowsMediaPeer extends WindowsPeer {
+  board(data: DirectorBoard): void
+}
 
 // Only the encoder helper supplies media. No getUserMedia, screen picker,
 // microphone monitor, or audio route to the speakers in this renderer.
-export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): WindowsPeer {
+export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean, director = false): WindowsMediaPeer {
   const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
   const queue = new Set<AudioBufferSourceNode>()
   let next = 0
@@ -11,6 +17,7 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): Win
   let picture: CanvasRenderingContext2D | undefined
   let video: CanvasCaptureMediaStreamTrack | undefined
   let pending: HTMLImageElement | undefined
+  let cancelBoard: (() => void) | undefined
   let peer: ProducerPeer | undefined
   let closed = false
 
@@ -34,6 +41,7 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): Win
     closed = true
     peer?.close()
     discardImage()
+    cancelBoard?.()
     flush()
     video?.stop()
     output?.stream.getTracks().forEach((track) => track.stop())
@@ -50,8 +58,8 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): Win
     const [track] = output.stream.getAudioTracks()
     if (screen) {
       const canvas = document.createElement('canvas')
-      canvas.width = 640
-      canvas.height = 360
+      canvas.width = director ? 960 : 640
+      canvas.height = director ? 540 : 360
       picture = canvas.getContext('2d', { alpha: false }) ?? undefined
       if (!picture) throw Error('Producer video unavailable.')
       video = canvas.captureStream(1).getVideoTracks()[0] as CanvasCaptureMediaStreamTrack
@@ -100,7 +108,14 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): Win
   }
 
   function frame(dataURL: string) {
-    if (closed || !picture || !video || dataURL.length >= 400000 || !dataURL.startsWith('data:image/jpeg;base64,/9j/'))
+    if (
+      director ||
+      closed ||
+      !picture ||
+      !video ||
+      dataURL.length >= 400000 ||
+      !dataURL.startsWith('data:image/jpeg;base64,/9j/')
+    )
       return
     discardImage()
     const image = new Image()
@@ -129,9 +144,72 @@ export function startWindowsPeer(callbacks: PeerCallbacks, screen: boolean): Win
     image.src = dataURL
   }
 
+  // Decode one batch into the private canvas. A missing camera leaves its
+  // slot empty. It must not delay the other feeds or retain an old picture.
+  function board(data: DirectorBoard) {
+    if (!director || closed || !picture || !video) return
+    cancelBoard?.()
+    const sent = performance.now()
+    let active = true
+    const images = new Set<HTMLImageElement>()
+    const sources: Parameters<typeof drawDirectorGrid>[2] = []
+    let program: HTMLImageElement | null = null
+    let reading = true
+    const cancel = () => {
+      active = false
+      clearTimeout(timer)
+      for (const image of images) {
+        image.onload = image.onerror = null
+        image.removeAttribute('src')
+      }
+      images.clear()
+      cancelBoard = undefined
+    }
+    const finish = () => {
+      if (!active) return
+      try {
+        if (closed || !picture || !video || performance.now() - sent >= 1200) return
+        drawDirectorGrid(picture, program, sources)
+        video.requestFrame?.()
+      } catch {
+        status('error')
+      } finally {
+        cancel()
+      }
+    }
+    const timer = setTimeout(finish, 600)
+    cancelBoard = cancel
+    const read = (url: string, take: (image: HTMLImageElement) => void) => {
+      if (url.length >= 400000 || !url.startsWith('data:image/jpeg;base64,/9j/')) return
+      const image = new Image()
+      images.add(image)
+      const done = (ok: boolean) => {
+        if (!active || !images.delete(image)) return
+        image.onload = image.onerror = null
+        if (ok && image.naturalWidth && image.naturalWidth <= 640 && image.naturalHeight && image.naturalHeight <= 640)
+          take(image)
+        if (!reading && !images.size) finish()
+      }
+      image.onload = () => done(true)
+      image.onerror = () => done(false)
+      image.src = url
+    }
+    if (data.program)
+      read(data.program, (image) => {
+        program = image
+      })
+    for (const { kind, slot, data: url } of data.sources.slice(0, 8)) {
+      if ((kind === 'camera' || kind === 'screen') && Number.isInteger(slot) && slot >= 1 && slot <= 4)
+        read(url, (image) => sources.push({ kind, slot, image }))
+    }
+    reading = false
+    if (!images.size) finish()
+  }
+
   return {
     audio,
     frame,
+    board,
     context(data) {
       if (!closed) peer?.context(data)
     },

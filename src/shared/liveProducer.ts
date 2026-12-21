@@ -1,11 +1,17 @@
+import type { DirectorAction, DirectorCommand, DirectorMode, DirectorView } from './director'
+import { agendaLink, parseAgendaLines } from './agendaLinks'
 export type ProducerCue = { kind: 'check' | 'chat' | 'try'; text: string }
 export interface ProducerAgenda {
   topics: string[]
+  links?: string[] // private, same order as topics, blank if a topic has no link
   done: boolean[]
   current: number // zero-based, topics.length when finished
 }
+export type AgendaDesign = 'producer' | 'codex'
 export interface ProducerView {
   agenda: ProducerAgenda
+  agendaPage?: { style: AgendaDesign; visible: boolean; busy: boolean; note: string }
+  director?: DirectorView
   enabled: boolean // user wants coaching
   active: boolean // actually monitoring
   screen: boolean // user wants program frames
@@ -16,15 +22,32 @@ export interface ProducerView {
   cues: ProducerCue[]
 }
 export type ProducerAction =
-  { type: 'agenda'; agenda: ProducerAgenda } | { type: 'enable'; on: boolean } | { type: 'screen'; on: boolean }
+  | DirectorAction
+  | { type: 'agenda'; agenda: ProducerAgenda }
+  | { type: 'agendaPage'; visible: boolean; style?: AgendaDesign }
+  | { type: 'saveAgenda'; style: AgendaDesign }
+  | { type: 'enable'; on: boolean }
+  | { type: 'screen'; on: boolean }
 
 export const PRODUCER_LIMIT = 20
 export const TOPIC_LIMIT = 30
 export const TOPIC_LENGTH = 160
 
+// Keep pasted URLs out of design briefs, Producer prompts and on-air labels.
+export function agendaLabel(value: string, fallback: string) {
+  return (
+    value
+      .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+      .replace(/(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.)\S+|\b(?:[\w-]+\.)+[a-z]{2,}(?:[/?#]\S*)?/gi, '')
+      .replace(/\s+/gu, ' ')
+      .trim() || fallback
+  )
+}
+
 export function cleanAgenda(raw: unknown): ProducerAgenda {
   const x = (raw || {}) as Partial<ProducerAgenda>
   const topics: string[] = []
+  const links: string[] = []
   const done: boolean[] = []
   if (Array.isArray(x.topics)) {
     x.topics.slice(0, TOPIC_LIMIT).forEach((value, i) => {
@@ -32,6 +55,7 @@ export function cleanAgenda(raw: unknown): ProducerAgenda {
       const topic = value.replace(/\s+/gu, ' ').trim().slice(0, TOPIC_LENGTH)
       if (!topic) return
       topics.push(topic)
+      links.push(Array.isArray(x.links) ? agendaLink(x.links[i]) : '')
       done.push(Array.isArray(x.done) && x.done[i] === true)
     })
   }
@@ -43,11 +67,17 @@ export function cleanAgenda(raw: unknown): ProducerAgenda {
       : first === -1
         ? topics.length
         : first
-  return { topics, done, current }
+  return { topics, done, current, ...(links.some(Boolean) && { links }) }
 }
 
 export function agendaFromText(text: string, previous?: ProducerAgenda): ProducerAgenda {
-  const a = cleanAgenda({ topics: text.split(/\r?\n/).filter((s) => s.trim()) })
+  // Legacy playlists may also contain ordinary pipes. Preserve those titles,
+  // without turning an invalid URL into something sent to the model.
+  const a = cleanAgenda(
+    parseAgendaLines(text) ?? {
+      topics: text.split(/\r?\n/).map((s) => s.replace(/\s+\|\s+\S+:.*$/u, '')),
+    },
+  )
   if (!previous) return a
   const remaining = previous.topics.map((_, i) => i)
   a.topics.forEach((topic, i) => {
@@ -63,12 +93,32 @@ export function agendaFromText(text: string, previous?: ProducerAgenda): Produce
 export function producerActionOf(raw: unknown): ProducerAction | null {
   if (!raw || typeof raw !== 'object') return null
   const x = raw as Record<string, unknown>
+  if (x.type === 'director' && (x.mode === 'off' || x.mode === 'auto' || x.mode === 'voice'))
+    return { type: 'director', mode: x.mode }
+  if (
+    x.type === 'directorSource' &&
+    typeof x.id === 'string' &&
+    x.id.trim() &&
+    x.id.length <= 512 &&
+    typeof x.on === 'boolean'
+  )
+    return { type: 'directorSource', id: x.id, on: x.on }
   if ((x.type === 'enable' || x.type === 'screen') && typeof x.on === 'boolean') return { type: x.type, on: x.on }
+  if (x.type === 'agendaPage' && typeof x.visible === 'boolean') {
+    if (x.style === undefined) return { type: 'agendaPage', visible: x.visible }
+    if (x.style === 'producer' || x.style === 'codex') return { type: 'agendaPage', visible: x.visible, style: x.style }
+  }
+  if (x.type === 'saveAgenda' && (x.style === 'producer' || x.style === 'codex'))
+    return { type: 'saveAgenda', style: x.style }
   if (x.type === 'agenda' && Array.isArray((x.agenda as ProducerAgenda)?.topics)) {
     const a = x.agenda as ProducerAgenda
     if (
       a.topics.length > TOPIC_LIMIT ||
-      a.topics.some((s) => typeof s !== 'string' || !s.trim() || s.length > TOPIC_LENGTH)
+      a.topics.some((s) => typeof s !== 'string' || !s.trim() || s.length > TOPIC_LENGTH) ||
+      (a.links !== undefined &&
+        (!Array.isArray(a.links) ||
+          a.links.length !== a.topics.length ||
+          a.links.some((s) => s !== '' && !agendaLink(s))))
     )
       return null
     return { type: 'agenda', agenda: cleanAgenda(a) }
@@ -77,6 +127,7 @@ export function producerActionOf(raw: unknown): ProducerAction | null {
 }
 
 export interface PeerContext {
+  director?: DirectorMode
   title: string
   topic: string
   next: string
@@ -84,6 +135,8 @@ export interface PeerContext {
 }
 
 export interface PeerCallbacks {
+  direct?(command: DirectorCommand): void
+  agenda?(visible: boolean): void
   exchange: (sdp: string) => Promise<string>
   cue: (cue: ProducerCue) => void
   status: (state: 'connected' | 'closed' | 'error') => void

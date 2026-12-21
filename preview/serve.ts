@@ -1,3 +1,4 @@
+import { designCodexAgenda } from '../src/main/codexAgenda'
 import { generateThumbnails } from '../src/main/codexThumbnails'
 import { createPlannerBridge } from '../src/main/plannerBridge'
 import { createProducerBridge, producerKey } from './producerBridge'
@@ -68,7 +69,7 @@ createServer(async (req, res) => {
     }
     if (req.url?.startsWith('/producer/')) {
       const op = req.url.slice('/producer/'.length)
-      const limit = op === 'offer' || op === 'plan' ? 100000 : 32768
+      const limit = op === 'agenda-style' ? 6*1024*1024 : op === 'offer' || op === 'plan' ? 100000 : 32768
       const chunks: Buffer[] = []
       let size = 0
       for await (const chunk of req) {
@@ -78,6 +79,13 @@ createServer(async (req, res) => {
       if (!owner.owns(req)) return res.writeHead(423).end()
       const ownerId = String(req.headers['x-evani-window'])
       const body = Buffer.concat(chunks)
+      if(op === 'agenda-style') {
+        const result = await designCodexAgenda(JSON.parse(body.toString()))
+          .then(style=>({style}))
+          .catch(e=>({error:e instanceof Error?e.message:'Could not design the agenda.'}))
+        if(res.destroyed || !owner.owns(req))return res.writeHead(423).end()
+        return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(result))
+      }
       if (op === 'thumbnails') {
         if (isBroadcasting()) return res.writeHead(409).end()
         const { title } = JSON.parse(body.toString())

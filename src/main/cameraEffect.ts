@@ -4,11 +4,11 @@ import type { ChildProcess } from 'node:child_process'
 import type { CamSettings } from '../shared/phoneCam'
 import { createCameraQueue, createEffectClipClock, createJpegReader } from './cameraEffectCore'
 
-// Both child processes belong to the same camera claim. The first is the
-// existing camera process and the second is only a writer to its video relay.
+// The first child owns the camera. The optional writer receives the masked
+// frames. Director's private alternate camera needs no writer or on-air relay.
 export function connectCameraEffect(
   camera: ChildProcess,
-  writer: ChildProcess,
+  writer: ChildProcess | null,
   settings: CamSettings,
   preview: (jpeg: Buffer) => void,
   onFailure: () => void,
@@ -27,11 +27,11 @@ export function connectCameraEffect(
   let closed = false
   let ready = false
   let awaitingFrame = false
-  const clock = clip && createEffectClipClock(clip.seconds, frame => writer.stdin!.write(frame))
+  const clock = writer && clip && createEffectClipClock(clip.seconds, frame => writer.stdin!.write(frame))
   let ticker: NodeJS.Timeout | undefined
   let complete = false
   function record() {
-    if (!clock || closed || complete || !writer.stdin || writer.stdin.writableNeedDrain) return
+    if (!clock || closed || complete || !writer?.stdin || writer.stdin.writableNeedDrain) return
     const state = clock.tick(performance.now())
     if (state === 'stalled') return failed()
     if (state === 'done') {
@@ -56,7 +56,7 @@ export function connectCameraEffect(
     queue.close()
     port1.close()
     if (!win.isDestroyed()) win.destroy()
-    if (!writer.killed && writer.exitCode === null) writer.kill()
+    if (writer && !writer.killed && writer.exitCode === null) writer.kill()
   }
   function failed() {
     if (closed) return
@@ -68,9 +68,9 @@ export function connectCameraEffect(
   }
   camera.once('exit', close)
   camera.once('error', close)
-  writer.once('exit', () => complete ? close() : failed())
-  writer.once('error', failed)
-  writer.stdin?.on('error', failed)
+  writer?.once('exit', () => complete ? close() : failed())
+  writer?.once('error', failed)
+  writer?.stdin?.on('error', failed)
   win.once('closed', failed)
   port1.once('close', failed)
   win.webContents.once('render-process-gone', failed)
@@ -84,11 +84,13 @@ export function connectCameraEffect(
       queue.ready()
       return
     }
-    if (!awaitingFrame || !(data instanceof ArrayBuffer) || !writer.stdin || data.byteLength > 4 << 20) return failed()
+    if (!awaitingFrame || !(data instanceof ArrayBuffer) || data.byteLength > 4 << 20) return failed()
     awaitingFrame = false
     const jpeg = Buffer.from(data)
     if (jpeg.length < 4 || jpeg[0] !== 255 || jpeg[1] !== 216 || jpeg.at(-2) !== 255 || jpeg.at(-1) !== 217) return failed()
     preview(jpeg)
+    if (!writer) return queue.ready()
+    if (!writer.stdin) return failed()
     if (clock && clip) {
       clock.picture(jpeg, performance.now())
       if (!ticker) {

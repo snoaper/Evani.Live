@@ -9,6 +9,7 @@ export type VerticalEncoder = {
   layout?: PortraitLayout
   camera?: { w: number; h: number }
   full?: boolean
+  host?: boolean
 }
 const even = (n: number) => Math.round(n / 2) * 2
 const pixels = (n: number) => Math.max(2, even(n))
@@ -49,8 +50,14 @@ export function portraitGraph(
   st?: StreamStack,
 ): string {
   const { width, height, scale, crop, pad, camera } = portraitGeometry(sourceW, sourceH, cleanPortrait(plan.layout))
-  const parts: string[] = []
-  let current = '[portraitBase]'
+  // A directed camera is the main video relay, not the camera spot. Keep
+  // that path separate from screen framing, banner and cached PiP pixels.
+  const face = Math.min(sourceW, pixels((sourceH * width) / height))
+  const parts: string[] = [
+    '[portraitBase]split=2[portraitRoot][directorHost]',
+    `[directorHost]crop=${face}:${sourceH},scale=${width}:${height},setsar=1[hostCanvas]`,
+  ]
+  let current = '[portraitRoot]'
   for (const id of ['screen', 'banner'] as const) {
     const layer = st?.[id]
     if (!layer) continue
@@ -98,7 +105,8 @@ export function portraitGraph(
     current = '[portraitNormal]'
   }
   parts.push(
-    `${current}[portraitCover]overlay@portraitCover=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.full ? 1 : 0},` +
+    `${current}[portraitCover]overlay@portraitCover=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.full ? 1 : 0}[portraitScene];` +
+      `[portraitScene][hostCanvas]overlay@directorHost=x=0:y=0:eof_action=repeat:format=yuv420:enable=${plan.host ? 1 : 0},` +
       ['format=nv12', ...text].join(',') +
       '[portrait]',
   )

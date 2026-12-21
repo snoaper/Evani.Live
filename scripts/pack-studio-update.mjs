@@ -451,10 +451,21 @@ For a linked event check its name, channel and start time on screen, then
 say "Publish number two" to replace only its thumbnail without going live.
 
 Private agenda and producer
-Choose Dynamic screen on a display wider than 16:9. During a stream, click
-Agenda in the right-hand panel to edit your topics, jump to a topic or mark
-one done. The original 1.4.1 helper accepts about 4 KB per agenda message.
-If a long update is unconfirmed, your draft stays open. Shorten it and retry.
+Choose Dynamic screen on a display wider than 16:9. Keep the studio, notes
+and any browser opened from the agenda outside all captured areas.
+
+Open Agenda on the right. Enter one topic per line. To attach a private
+link, enter Camera comparison | https://example.com on a single line.
+Save, then click a topic to jump to it or use Done & next. The original
+1.4.1 helper accepts about 4 KB per agenda message. If a long update is
+unconfirmed, your draft stays open. Shorten it and retry.
+
+Choose Producer for local styling or Codex to use the signed-in Codex CLI
+and your ChatGPT subscription. Codex receives the channel name, available
+logo and banner, title and topics. Links stay out of the design request
+and live cues. Choose Open page or say "Okay, agenda today" while Producer
+listens. The Windows page stays private. Save HTML includes clickable
+links. A link you open can appear in a shared browser.
 
 Agenda works without an API key. Live cues and voice planning need a Windows
 API credential for a project with GPT-Live-1.2 access. Use a trusted credential
@@ -462,16 +473,50 @@ manager to supply EVANI_OPENAI_API_KEY or OPENAI_API_KEY in the Windows
 environment inherited by Codex and Evani Live. Restart Codex after provisioning.
 This ZIP contains no credential. Never put a key in chat, the ZIP or the agenda.
 
-Use Start in Producer to share live PC microphone audio, recent filtered chat,
-the show title and current and next topics with OpenAI. Screen sharing is
-optional. Enable it to share on-air screen frames. During the show, prompts
-are private text. Pause stops the session. A missing private display, muted
-microphone or break temporarily interrupts monitoring.
+Use Start in Producer to share live PC microphone audio, recent filtered
+chat, the show title and current and next topics with OpenAI. Sharing the
+on-air screen is optional. Click Aa above the private prompts to cycle
+through 22, 28 and 36 pixels. Pause stops the session. A missing private
+display, muted microphone or break temporarily interrupts monitoring.
 
 GPT-Live-1.2 has an estimated $20 per-stream limit. A three-hour active session
 is about $9 for audio or $12.60 for audio and screen at the configured rates.
 Check your OpenAI project usage for final charges. The desktop counter is
 an estimate. Short sessions and reconnects may affect billing.
+
+Director
+Director starts Off. Only one PC microphone feeds Producer when the shot
+changes. Any approved source can go on air. Check for private material
+in every view before allowing a source.
+
+1. Start Producer and open Director. Use + Allow for up to four cameras
+   and four screens or windows. Choose your host first as Camera 1.
+   A USB phone must already be active as the main camera or camera spot.
+   Check the source numbers again after editing the selection.
+2. Select Voice only for manual cuts. Video sharing is optional. Say
+   "Just me", "Camera two", "Screen one" or "Back to screen" as a separate
+   request. "Zoom in on me for a second" takes the host shot for five seconds.
+3. If you enable screen sharing while directing, GPT-Live can see approved
+   previews even while they are off air. Choose Auto + voice to let Producer
+   switch among those sources. Say "Hold shot" to keep voice control and
+   stop automatic cuts.
+
+Click Turn director off above the cues to stop all Director cuts. Check
+the program picture and choose a scene manually if needed. Click Pause
+in Producer to stop listening too.
+
+Teleprompter
+Open Teleprompter in the private Dynamic panel. Enter one script, choose
+Save script and press Play. Use Pause, Restart or Edit as needed. Adjust
+the speed from 60 to 240 words per minute. Drag the reading marker or use
+the arrow keys to line it up under your camera. Hiding Teleprompter pauses
+it. Keep a separate copy of the script as closing the panel clears it.
+The teleprompter works without Producer.
+
+Try Dynamic off air
+Open Studio tools and choose Dynamic demo. The interactive prototype uses
+a simulated app. Mouse clicks stay in the demo and never reach a live
+source. Trying the controls does not start a broadcast.
 
 Camera backgrounds
 Camera background starts Off. Choose Blur or Replace to use a local photo.

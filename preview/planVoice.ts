@@ -31,5 +31,8 @@ export function moveAgenda(id: string, eventId?: string) {
   const topics = localStorage.getItem(before)
   if (!topics || id === eventId) return
   if (eventId) localStorage.setItem('evani-agenda-v1:' + eventId, topics)
+  const links = localStorage.getItem(before + ':links')
+  if (eventId && links) localStorage.setItem('evani-agenda-v1:' + eventId + ':links', links)
+  localStorage.removeItem(before + ':links')
   localStorage.removeItem(before)
 }

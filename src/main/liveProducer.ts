@@ -1,4 +1,5 @@
 import {
+  agendaLabel,
   cleanAgenda,
   PRODUCER_LIMIT,
   type ProducerAgenda,
@@ -8,6 +9,7 @@ import {
   type PeerContext,
 } from '../shared/liveProducer'
 import { exchangeProducer, ProducerModelError } from './producerModel'
+import type { DirectorMode } from '../shared/director'
 
 type Context = {
   live: boolean
@@ -16,6 +18,7 @@ type Context = {
   mic: boolean
   title: string
   screenAvailable?: boolean
+  director?: DirectorMode
   chat: { id: string; author: string; text: string; at: number; mine?: boolean }[]
 }
 type Options = { key?: string; exchange?: typeof exchangeProducer; now?: () => number }
@@ -105,20 +108,22 @@ export class LiveProducer {
       this.problem = ''
       if (action.on) this.started = this.now()
       else this.end()
-    } else {
+    } else if (action.type === 'screen') {
       if (action.on === this.screen) return
       this.screen = action.on
       if (this.env.screenAvailable) this.end()
-    }
+    } else return // Director actions are checked by the live host, never by the peer.
     this.changed()
   }
   context(ctx: Context) {
     if (this.disposed) return
     const blocked = this.blocked()
+    const changedMode = this.env.director !== ctx.director
     this.env = ctx
     if (this.blocked()) this.end()
     else if (blocked) this.started = this.now()
-    else if (this.connection && this.connection.video !== !!(this.screen && ctx.screenAvailable)) this.end()
+    else if (this.connection && (changedMode || this.connection.video !== !!(this.screen && ctx.screenAvailable)))
+      this.end()
   }
   peerContext(): PeerContext {
     if (this.blocked()) return { title: '', topic: '', next: '', chat: [] }
@@ -126,8 +131,9 @@ export class LiveProducer {
     const now = this.now()
     return {
       title: this.env.title.slice(0, 120),
-      topic: topics[current] || '',
-      next: topics.find((_, i) => i > current && !done[i]) || '',
+      ...(this.env.director && this.env.director !== 'off' ? { director: this.env.director } : {}),
+      topic: agendaLabel(topics[current] || '', ''),
+      next: agendaLabel(topics.find((_, i) => i > current && !done[i]) || '', ''),
       chat: this.env.chat
         .filter((m) => !m.mine && m.at >= Math.max(now - 25000, this.started) && m.at <= now + 2000 && m.text.trim())
         .slice(-5)

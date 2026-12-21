@@ -244,6 +244,18 @@ test('two actual FLVs show one camera at different positions over the same scree
   const resize = api.cameraSpotChange(old, { ...old, w: 160, h: 90 }, 2, true)
   encode({ ...plan, output, video, stack, vertical }, api.portraitCoverCommand(true) + resize.commands)
   assert.ok(firstFrame(vertical.output, 180, 320, 0.8)(16, 16)[2] < 60)
+
+  // Director's host camera replaces the main relay (solid gray here).
+  // Even if desktop blue and PiP red frames linger, only the host fills 9:16.
+  encode({ ...plan, output, video, stack, vertical }, api.directorHostCommand(true))
+  const host = firstFrame(vertical.output, 180, 320, 0.8)
+  for (const [x, y] of [
+    [16, 16],
+    [90, 200],
+    [90, 300],
+  ]) {
+    assert.ok(host(x, y).every((channel) => channel > 110 && channel < 150))
+  }
 })
 
 test('camera-only cannot expose the underlying desktop if the camera relay is missing', { skip: !ffmpeg }, (t) => {

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import './studioHome.css'
+import { DynamicWorkspace } from './DynamicWorkspace'
 import { WatchLink } from './BroadcastControls'
 import { StudioRail, type Rail } from './StudioRail'
 import { LAYOUT_PRESETS, PRESET_LABEL, type LayoutPreset } from '../../../shared/liveLayout'
 
 const paths = {
+  expand: 'M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5',
   wave: 'M2 11v2m5-7v12m5-16v20m5-16v12m5-8v4',
   mic: 'M9 10V5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0v-1M5 10v1a7 7 0 0 0 14 0v-1m-7 8v4m-4 0h8',
   camera: 'M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M16 10l6-4v12l-6-4',
@@ -77,6 +79,7 @@ interface Props {
   preview: ReactNode
   demo?: boolean
   local?: {
+    wallpaper?:string
     producer?: { top: ReactNode; panel: ReactNode }
     banner: ReactNode
     verticalPreview?: ReactNode
@@ -123,6 +126,42 @@ export function StudioHome(p: Props) {
   useEffect(() => selectTab(old => old === 'Agenda' ? old : defaultChat ? 'Chat' : 'Settings'), [defaultChat])
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  // Keep the original program canvases mounted. Entering Presenter changes
+  // only Studio furniture, never an encoder or the selected source.
+  const [demoOpen,setDemoOpen]=useState(false)
+  const [presenting, present] = useState(false)
+  const ownFullScreen = useRef(false)
+  function leavePresenter() {
+    present(false)
+    if (ownFullScreen.current && document.fullscreenElement === document.documentElement)
+      void document.exitFullscreen().catch(() => {})
+    ownFullScreen.current = false
+  }
+  function togglePresenter() {
+    if (presenting) return leavePresenter()
+    setSheet(null)
+    present(true)
+    if (document.fullscreenElement || !document.fullscreenEnabled) return
+    // Embedded browsers can decline native full screen. Still fit the
+    // operator's available panel and keep the same visible exit button.
+    ownFullScreen.current = true
+    void document.documentElement.requestFullscreen().catch(() => { ownFullScreen.current = false })
+  }
+  useEffect(() => {
+    if (!presenting) return
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !sheet) leavePresenter()
+    }
+    function changed() {
+      if (ownFullScreen.current && !document.fullscreenElement) leavePresenter()
+    }
+    document.addEventListener('fullscreenchange', changed)
+    window.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('fullscreenchange', changed)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [presenting, sheet])
   useEffect(() => {
     if (!sheet) return
     box.current?.scrollIntoView({ block: 'nearest' })
@@ -154,7 +193,8 @@ export function StudioHome(p: Props) {
     ['advanced', p.onAir ? 'Chat, health & advanced controls' : 'Readiness & advanced controls'],
   ]
   return (
-    <section className={p.rail ? 'ev-home ev-console' : 'ev-home'} data-test="live-studio" aria-label="Live Studio">
+    <section className={p.rail ? 'ev-home ev-console' : 'ev-home'} data-test="live-studio" data-presenter={presenting || undefined} aria-label="Live Studio">
+      {demoOpen && !p.onAir && <DynamicWorkspace wallpaper={p.local?.wallpaper} close={()=>setDemoOpen(false)}/>}
       {p.local?.schedules}
       <header className="ev-head">
         <span role="status" className={p.onAir ? 'ev-air' : ''}>
@@ -170,6 +210,11 @@ export function StudioHome(p: Props) {
         ) : (
           <small className="ev-chat-note">To control the studio by voice, talk to Codex in this chat.</small>
         )}
+        {p.local?.producer && !p.local.sidePanel && !p.inline && (
+          <button onClick={togglePresenter} title="Full-screen presenter view" aria-label="Presenter view">
+            <Icon name="expand" /> Presenter
+          </button>
+        )}
         <button onClick={() => setSheet('Studio tools')} title="Studio tools" aria-label="Studio tools">
           <Icon name="tools" />
         </button>
@@ -184,6 +229,7 @@ export function StudioHome(p: Props) {
       )}
       {p.local && <div className="ev-demo">{p.local.banner}</div>}
       {p.demo && <div className="ev-demo">Offline preview · Simulated controls only · No devices or broadcast</div>}
+      {p.local?.producer?.top}
       <div className="ev-content">
         <div className="ev-work">
           <div className="ev-stage">
@@ -210,9 +256,10 @@ export function StudioHome(p: Props) {
             <div className="ev-meta">
               <span role="status" title={p.source}>
                 <i />
-                {p.onAir ? 'Program' : 'Preview'} · {p.source}
+                {presenting && (p.onAir || p.local?.recording) ? p.status + ' · ' + mic : p.onAir ? 'Program' : 'Preview'} · {p.source}
               </span>
               <hr />
+              {presenting && <button onClick={leavePresenter} title="Return to Studio (Esc)"><Icon name="expand" /> Exit</button>}
               {p.local?.verticalToggle}
               <button onClick={() => setSheet('Scenes')}>
                 <Icon name="scenes" />
@@ -235,7 +282,6 @@ export function StudioHome(p: Props) {
           </div>
           {p.local?.verticalPreview}
           <aside className="ev-monitor" hidden={!!(p.local?.sidePanel || p.sidePanel)} aria-label="Stream information">
-            {p.local?.producer?.top}
             {p.local?.scheduleButton}
             {p.chat && (
               <>
@@ -331,6 +377,9 @@ export function StudioHome(p: Props) {
                   ×
                 </button>
               </header>
+              {sheet === 'Studio tools' && !p.onAir && !p.local?.recording && (
+                <button onClick={()=>{close();setDemoOpen(true)}}>Dynamic demo<Icon name="arrow" /></button>
+              )}
               {sheet === 'Studio tools' &&
                 tools
                   .filter(([to]) =>

@@ -12,7 +12,7 @@
 //     above chat mentions and the stream deck (the scenes, layouts, the cameras ticked
 //     for the side panel and the microphone: the same actions as their shortcuts) in the top-right
 //     corner, then the tools (Sound: camera and microphone on and off, each sound's volume and dip;
-//     Quality; the banner helper; Agenda) and the live chat with a box to answer it, down the right side
+//     Quality; the banner helper; Agenda; Director) and the live chat with a box to answer it, down the right side
 //     (owner 2026-11-19).
 //
 // Here: the program's lines read and checked, the mentions, the deck, the panels' data and page,
@@ -23,6 +23,7 @@ import type { LiveChatMessage } from '../shared/liveStream'
 import { presetById } from '../shared/liveQuality'
 import { DUCK_LIMITS, VOLUME_MAX, type LiveMixer } from '../shared/liveMixer'
 import { screenCropFor } from '../shared/liveScreenCrop'
+import { agendaTools } from '../shared/agendaLinks'
 import { producerActionOf, PRODUCER_LIMIT, TOPIC_LENGTH, TOPIC_LIMIT, type ProducerView, type ProducerAction } from '../shared/liveProducer'
 
 export const STRIP_EXE = 'evani-strip.exe'
@@ -472,14 +473,14 @@ export function stripWords(st: StripStatus): string {
 // ---- The panels' page (drawn by WebView2 in the strip; data arrives as JSON messages) ----
 //
 // Top: private producer cues, then "For you" beside the stream deck. Middle: the tools, one
-// tab at a time (Sound, Quality, Banner helper, Agenda). Bottom: the live chat with a box to answer it
+// tab at a time (Sound, Quality, Banner helper, Agenda, Director). Bottom: the live chat with a box to answer it
 // (clicking a line answers that person). The page sends only the checked actions of stripActionOf (and
 // where its typing boxes are, which the strip program keeps for itself);
 // the boxes and sliders are built once and only their values follow the feed, so a slider being
 // dragged or a half-typed message is never thrown away by an update.
 //
 // Typing: the window never takes the keyboard from the game on a click, except a click in a typing box
-// (the chat reply, banner helper, agenda, bitrate, or a chat line, which answers into the reply box). The page
+// (chat, banners, agenda, bitrate, teleprompter script and marker, or a chat line to answer). The page
 // reports where those are ({type:'typingBoxes'}, client pixels; rust-shell/strip typing_boxes_of) whenever
 // the layout moves, and the window takes the keyboard only for a click inside one (owner 2026-11-21: "I
 // can't actually type in the message box or in the AI helper box"). When the strip is too short for every
@@ -519,6 +520,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #dg button.layout{border-style:dashed}
 .sep{grid-column:1/-1;font-size:11px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin-top:2px}
 #tools{max-height:36vh;min-height:150px;flex:0 1 auto}
+#tools.setup{min-height:clamp(222px,30vh,330px)}
 #chat{flex:1 1 0;min-height:170px}
 #p-banner{display:flex;flex-direction:column;overflow:hidden}
 #p-banner>*{flex:none}#p-banner>#bLines{flex:1 1 auto;min-height:0;overflow-y:auto}
@@ -562,35 +564,83 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 .to{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}.to b{color:var(--accent);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .to button{padding:0 7px;border-radius:999px;font-size:12px}
 .warn{background:#ff7a1a22;border:1px solid #ff7a1a88;color:#ffd2b0;border-radius:10px;padding:8px 10px;font-size:13px;margin:0 10px 10px}
-#producer{flex:none;padding:9px 13px;overflow-y:auto}
+#producer{flex:none;padding:9px 10px;overflow-y:auto;margin-inline:-8px}
 /* Reserve space when listening so a new cue cannot move a deck button under the pointer. */
-#producer.active{height:224px}
-@media (max-width:560px){#producer.active{height:244px}}
-@media (min-width:561px) and (max-height:800px){
-  #producer.active{height:206px;padding:7px 12px}
-  #producer.active #pCues li{font-size:14px;padding-block:3px 0}
-  #producer.active+#top{min-height:116px}
+#producer.active{height:clamp(282px,36vh,590px)}
+#producer.active.largeType{height:clamp(330px,44vh,710px)}
+@media (max-width:560px){
+  #producer.active{height:clamp(334px,40vh,630px)}
+  #producer.active.largeType{height:clamp(390px,48vh,760px)}
 }
+@media (min-width:561px) and (max-height:800px){#producer.active~#top{min-height:116px}}
 .p-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .p-head h2{padding:0;color:var(--text);margin-right:auto}
 #producer.active .dot{background:var(--lime)}
 #pCost{font-size:12px;font-variant-numeric:tabular-nums;color:#afbbcf}
 #producer button,#p-agenda button{padding:5px 11px;font-size:13px;font-weight:600;border-radius:8px}
-#pSettings{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:5px}
+#pSettings{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;margin-top:5px}
 #pSettings label{font-size:13px;display:flex;align-items:center;gap:5px;cursor:pointer}
 #pSettings input{margin:0;accent-color:var(--blue)}
 #pStatus,#pDisclosure{font-size:13px;overflow-wrap:anywhere;color:#b9c4d6}
 #pStatus{flex:1;min-width:120px}
 #pDisclosure{margin-top:5px;text-wrap:pretty}
-#pCues{margin:0;padding:0;list-style:none;overflow-y:auto;min-height:50px}
-#pCues:empty{min-height:0}
+#pSize{font-variant-numeric:tabular-nums}
+#pCues{flex:1;margin:0;padding:0;list-style:none;overflow-y:auto;min-height:50px}
+#pCues::-webkit-scrollbar{width:7px}
+#pCues::-webkit-scrollbar-thumb{background:#465167;border-radius:8px}
+#pCues:empty{min-height:0;font-size:20px}
 #producer.active #pCues:empty::after{content:attr(data-idle);display:block;padding:10px 0;margin-top:8px;border-top:1px solid var(--line);overflow-wrap:anywhere;color:#b9c4d6}
-#pCues li{display:grid;grid-template-columns:68px 1fr;align-items:baseline;gap:5px;padding:4px 0 1px;margin-top:2px;border-top:1px solid var(--line);font-size:15px;line-height:1.3;overflow-wrap:anywhere}
-#pCues b{color:#ffb97a;font-size:13px;font-weight:650}
+#pCues li{padding:7px 0 3px;margin-top:3px;border-top:1px solid var(--line);font-size:28px;line-height:1.24;font-weight:550;overflow-wrap:anywhere}
+#producer.smallType #pCues li{font-size:22px}
+#producer.largeType #pCues li{font-size:36px}
+#pCues b{color:#ffb97a;font-size:.78em;font-weight:700;margin-right:.45em;white-space:nowrap}
 #pCues .chat{color:#8cbaff}
 #pCues .try{color:var(--lime)}
+#pPrompt[aria-expanded=true]{border-color:#72edc2;color:#85ffd5}
+#teleprompter{--mint:#83ffd0;flex:none;margin-inline:-12px;border:0;border-radius:0;background:#080e15}
+@media (max-width:440px){#teleprompter{margin-inline:-6px}}
+#tEditor{padding:10px 12px;color:#b9c4d6;font-size:13px}
+#tText{display:block;resize:vertical;min-height:64px;max-height:28vh;margin:5px 0 7px}
+#tTrack{overflow:hidden}
+#tRail{position:relative;height:22px;cursor:ew-resize;touch-action:none;user-select:none;outline-offset:-2px}
+#tRail:focus-visible{outline:2px solid var(--blue)}
+#tRail::before{content:'';position:absolute;inset:8px 0 auto;height:1px;background:#31434d}
+#tMarker{position:absolute;top:5px;width:22px;height:7px;transform:translateX(-50%);border-radius:8px;background:var(--mint)}
+#tMarker::after{content:'';position:absolute;top:6px;left:5px;border:6px solid transparent;border-top-color:var(--mint)}
+#tLine{display:flex;width:max-content;gap:.3em;white-space:nowrap;line-height:1.28;color:#fff;font-size:28px;font-weight:650}
+#producer.smallType+#teleprompter #tLine{font-size:22px}
+#producer.largeType+#teleprompter #tLine{font-size:36px}
+#tLine span{unicode-bidi:isolate}
+#tLine [aria-current=true]{color:var(--mint)}
+#tControls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:9px 12px}
+#teleprompter button{font-size:13px;font-weight:650;border-radius:8px;padding:5px 10px}
+#tPlay{min-width:65px;background:var(--mint);color:#082119}
+#tControls label{display:flex;align-items:center;gap:7px;flex:1;min-width:155px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tSpeed{min-width:70px;flex:1;accent-color:var(--mint)}
+#dStop{color:#ffd2b0;border-color:#ff7a1a88}
+#dTab.armed::before{content:"";display:inline-block;width:7px;height:7px;background:var(--lime);border-radius:50%;margin-right:5px}
+#p-director{font-size:13px;color:#b9c4d6;overflow-wrap:anywhere;scroll-padding-top:42px}
+#dModes{position:sticky;top:-8px;display:grid;grid-template-columns:0.65fr 1fr 1.15fr;gap:4px;padding:8px 0 6px;background:var(--card);z-index:1}
+#dModes button{padding:6px 2px;border-radius:8px;font-weight:600;color:var(--text)}
+#dModes button[aria-pressed=true]{border-color:var(--blue);background:#2f6bff26}
+#dModes #dOff[aria-pressed=false]{border-color:#ff7a1a88;color:#ffd2b0}
+#dStatus{color:var(--text);font-weight:600}
+#dDisclosure,#dHelp{margin:5px 0 0}
+#dGroups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(222px,100%),1fr));gap:10px;margin:9px 0 6px}
+#dGroups h3{margin:0 0 5px;color:var(--text);font-size:13px}
+#dGroups button{display:flex;width:100%;align-items:center;text-align:left;gap:8px;padding:6px 8px;border-radius:8px;margin-bottom:4px;color:var(--text)}
+#dGroups button span{flex:1;min-width:0;overflow-wrap:anywhere;unicode-bidi:isolate}
+#dGroups button b{flex:none;color:#b9c4d6;font-weight:600;font-size:12px}
+#dGroups button[aria-pressed=true]{background:#b6f23a0a;border-color:#b6f23a66}
+#dGroups button[aria-pressed=true] b{color:var(--lime)}
+#dGroups button.missing b{color:#ffd2b0}
+#dHelp{border-top:1px solid var(--line);padding-top:7px}
 #aSummary{flex:1;min-width:75px;color:#b9c4d6;font-size:13px}
 #aPlan .p-head{position:sticky;top:-8px;background:var(--card);padding:4px 0}
+#aPage{padding:6px 0 7px;border-bottom:1px solid var(--line);font-size:13px;color:#b9c4d6;overflow-wrap:anywhere}
+#aPage .line{padding:4px 0;gap:6px;color:var(--text)}
+#aPage select{width:auto;max-width:100%;font-size:13px;padding:5px 7px}
+#aPageNote{color:var(--text)}
 #aTopics{padding:0;margin:6px 0 0;list-style:none}
 #aTopics li{display:flex;align-items:center;border-radius:8px}
 #aTopics li.now{background:#ff4fa31a}
@@ -606,11 +656,9 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 #aIssue{overflow-wrap:anywhere}
 @media (max-width:440px){
   #app{padding:6px;gap:6px}
-  #producer{padding:7px 9px}
+  #producer{padding:7px;margin-inline:-4px}
   .tabs{padding:7px 6px 0;gap:3px}
   .tabs button{padding:5px 7px;font-size:12px}
-  #pCues li{grid-template-columns:57px 1fr;font-size:14px}
-  #pCues b{font-size:12px}
 }
 .hide{display:none!important}
 @keyframes in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
@@ -620,14 +668,40 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <div class="p-head">
 <h2><span class="dot"></span>Producer</h2>
 <span id="pCost" title="Estimated API cost for this stream"></span>
+<button type="button" class="hide" id="pSize"></button>
+<button type="button" class="hide" id="pPrompt" aria-controls="teleprompter" aria-expanded="false">Teleprompter</button>
+<button type="button" class="hide" id="dStop">Turn director off</button>
 <button type="button" class="hide" id="pToggle" aria-describedby="pDisclosure pStatus">Start</button>
 </div>
 <div id="pSettings">
 <span id="pStatus" role="status">Waiting for a private display…</span>
-<label class="hide" id="pScreenLabel"><input type="checkbox" id="pScreen" aria-describedby="pDisclosure">Share on-air screen with GPT-Live (~1 fps)</label>
+<label class="hide" id="pScreenLabel"><input type="checkbox" id="pScreen" aria-describedby="pDisclosure"><span id="pScreenText">Share on-air screen with GPT-Live (~1 fps)</span></label>
 </div>
 <div class="hide" id="pDisclosure"></div>
-<ul id="pCues" aria-live="polite" aria-label="Producer cues"></ul>
+<ul id="pCues" tabindex="0" aria-live="polite" aria-label="Producer cues"></ul>
+</section>
+<section class="hide" id="teleprompter" aria-label="Private teleprompter">
+<div id="tEditor">
+<label for="tText">Private script · Kept in this panel only</label>
+<textarea id="tText" rows="3" placeholder="Type or paste your script…" spellcheck="false" autocomplete="off"></textarea>
+<div class="p-head">
+<button type="button" class="primary" id="tSave">Save script</button>
+<button type="button" id="tCancel">Cancel</button>
+<span>Drag the mint marker under your camera.</span>
+</div>
+</div>
+<div class="hide" id="tReader">
+<div id="tTrack">
+<div id="tRail" tabindex="0" role="slider" aria-label="Reading position under camera" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" title="Drag under your camera or use the arrow keys"><div id="tMarker"></div></div>
+<div id="tLine"></div>
+</div>
+<div id="tControls">
+<button type="button" id="tPlay">Play</button>
+<button type="button" id="tRestart">Restart</button>
+<button type="button" id="tEdit">Edit</button>
+<label><input id="tSpeed" type="range" min="60" max="240" step="5" value="150" aria-label="Words per minute"><span id="tRate">150 WPM</span></label>
+</div>
+</div>
 </section>
 <div id="top">
 <section id="mentions"><h2><span>For you</span><span class="n" id="mn">0</span></h2><div class="list" id="ml"></div></section>
@@ -639,6 +713,7 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <button type="button" role="tab" data-tab="quality" aria-controls="p-quality" aria-selected="false">Quality</button>
 <button type="button" role="tab" data-tab="banner" aria-controls="p-banner" aria-selected="false">Banner helper</button>
 <button type="button" role="tab" data-tab="agenda" aria-controls="p-agenda" aria-selected="false" id="aTab" disabled>Agenda</button>
+<button type="button" role="tab" data-tab="director" aria-controls="p-director" aria-selected="false" id="dTab" disabled>Director</button>
 </div>
 <div class="pane" id="p-sound" role="tabpanel">
 <div class="intro hide" id="introNote">The intro video is playing: it is over everything, and the other sounds are silent until it ends.</div>
@@ -660,6 +735,20 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <form id="bForm"><textarea id="bText" maxlength="600" placeholder="Ask for a change: bigger names, a blue theme, show the viewer count…" aria-label="Ask the banner helper"></textarea><button type="submit" class="primary" id="bSend">Send</button></form>
 <div class="line"><span id="bWords"></span><span style="flex:1"></span><button type="button" class="act hide" id="bStop">Stop</button><button type="button" class="act hide" id="bUndo">Undo</button></div>
 </div>
+<div class="pane hide" id="p-director" role="tabpanel" aria-labelledby="dTab">
+<div id="dModes" role="group" aria-label="Director mode" aria-describedby="dDisclosure">
+<button type="button" id="dOff" aria-pressed="true">Off</button>
+<button type="button" id="dVoice" aria-pressed="false" disabled>Voice only</button>
+<button type="button" id="dAuto" aria-pressed="false" disabled>Auto + voice</button>
+</div>
+<div id="dStatus" role="status"></div>
+<p id="dDisclosure">Allow up to four of each for this stream. Any allowed source can go on air. With screen sharing on, GPT-Live sees all allowed sources while directing, including those off air.</p>
+<div id="dGroups">
+<div><h3>Cameras · Camera 1 is you</h3><div id="dCameras"></div></div>
+<div><h3>Screens &amp; windows</h3><div id="dScreens"></div></div>
+</div>
+<p id="dHelp">Voice only follows your cues. Auto + voice can also switch shots on its own. Say “Zoom in on me for a second”, “Just me” or “Back to screen”. “Hold shot” pauses automatic cuts until you choose Auto again.</p>
+</div>
 <div class="pane hide" id="p-agenda" role="tabpanel" aria-labelledby="aTab">
 <div id="aPlan">
 <div class="p-head">
@@ -667,10 +756,20 @@ form button,.act{padding:7px 14px;font-weight:650;white-space:nowrap}
 <button type="button" id="aEdit">Edit</button>
 <button type="button" class="primary" id="aNext">Done &amp; next</button>
 </div>
+<div class="hide" id="aPage">
+<div>Private agenda · Say “OK, agenda today”</div>
+<div class="line">
+<select id="aStyle" aria-label="Agenda design"><option value="producer">Producer</option><option value="codex">Codex</option></select>
+<button type="button" id="aOpen">Open page</button>
+<button type="button" id="aExport">Save HTML</button>
+</div>
+<div>Saved HTML includes links. Opened links can appear in a shared browser. Codex design sends branding, title and topics to Codex.</div>
+<div id="aPageNote" role="status"></div>
+</div>
 <ol id="aTopics"></ol>
 </div>
 <div class="hide" id="aEditor">
-<label for="aText">One topic per line · Up to ${TOPIC_LIMIT} topics</label>
+<label for="aText">One topic per line · Up to ${TOPIC_LIMIT} topics<br>Optional link · Topic | https://example.com</label>
 <textarea id="aText" rows="4" placeholder="Introduce the challenge&#10;Try a prompt from chat&#10;Compare the results" spellcheck="false"></textarea>
 <div class="p-head">
 <button type="button" id="aSave" class="primary">Save agenda</button>
@@ -700,6 +799,7 @@ cl.addEventListener('scroll', function(){ stick = cl.scrollHeight - cl.scrollTop
 var tabs = document.querySelectorAll('#tabs button');
 function selectTab(name){
   tab = name;
+  $('tools').classList.toggle('setup',tab === 'agenda' || tab === 'director');
   tabs.forEach(function(b){
     var selected = name === b.dataset.tab;
     b.classList.toggle('on', selected);
@@ -718,6 +818,20 @@ $('pToggle').addEventListener('click',function(){
   if(p) askProducer({type:'enable', on:!p.enabled});
 });
 $('pScreen').addEventListener('change',function(){ askProducer({type:'screen', on:$('pScreen').checked}) });
+// The text size is a local display choice, never part of a producer command.
+var cueSize = 28;
+function setCueSize(size){
+  cueSize = size;
+  $('producer').classList.toggle('smallType',size === 22);
+  $('producer').classList.toggle('largeType',size === 36);
+  $('pSize').textContent = 'Aa '+size;
+  $('pSize').title = 'Change cue size · '+size+' px · Choose 22, 28 or 36';
+  $('pSize').setAttribute('aria-label',$('pSize').title);
+  measurePrompt();
+  boxesSoon();
+}
+$('pSize').addEventListener('click',function(){setCueSize(cueSize === 28 ? 36 : cueSize === 36 ? 22 : 28)});
+setCueSize(cueSize);
 var cueKey = '', cueTimeout;
 function drawCues(cues){
   var key = JSON.stringify(cues);
@@ -726,6 +840,7 @@ function drawCues(cues){
   clearTimeout(cueTimeout);
   var list = $('pCues');
   list.textContent = '';
+  list.scrollTop = 0;
   var labels = {check:'Check', chat:'Chat', try:'Try this'};
   cues.slice(0,3).forEach(function(cue){
     var li = el('li');
@@ -735,10 +850,227 @@ function drawCues(cues){
   // The host expires cues too. Never leave them pinned if the connection stalls.
   if(cues.length) cueTimeout = setTimeout(function(){ list.textContent = ''; boxesSoon() },15000);
 }
+// This script never leaves the private WebView. The host only needs the
+// rectangles of the editor and marker for native keyboard focus.
+var tOpen = false, tEditing = true, tScript = '', tDraft = '', tWords = [], tCenters = [];
+var tAnchor = .5, tMarker = 0, tProgress = 0, tHighlight = -1, tWpm = 150, tFrame = 0, tLast;
+// Keep only the lens alignment and pace, never the script or current word.
+try {
+  var prefs=JSON.parse(localStorage.getItem('evani-reader-settings') || '{}');
+  if(typeof prefs.anchor==='number' && prefs.anchor>=0 && prefs.anchor<=1) tAnchor=prefs.anchor;
+  if(Number.isInteger(prefs.wpm) && prefs.wpm>=60 && prefs.wpm<=240) {
+    tWpm=prefs.wpm;
+    $('tSpeed').value=String(tWpm);
+    $('tRate').textContent=tWpm+' WPM';
+  }
+} catch {}
+function rememberPromptSettings(){
+  try { localStorage.setItem('evani-reader-settings',JSON.stringify({anchor:tAnchor,wpm:tWpm})) } catch {}
+}
+function paintPrompt(){
+  if(!tCenters.length) return;
+  // Hold for half a beat at each end for one full interval per word.
+  var at = Math.max(0,Math.min(tCenters.length-1,tProgress-.5));
+  var i = Math.floor(at), next = Math.min(i+1,tCenters.length-1);
+  var f = Math.max(0,Math.min(1,(at-i-.25)*2));
+  var x = tCenters[i] + (tCenters[next]-tCenters[i])*f*f*(3-2*f);
+  $('tLine').style.transform = 'translateX('+(tMarker-x)+'px)';
+  var active = Math.round(at);
+  if(active !== tHighlight){
+    if(tHighlight >= 0) tWords[tHighlight].setAttribute('aria-current','false');
+    tWords[active].setAttribute('aria-current','true');
+    tHighlight = active;
+  }
+}
+function alignPrompt(){
+  if(!tOpen || tEditing) return;
+  var r = $('tRail').getBoundingClientRect();
+  // Centre on the complete strip, even with a scrollbar or wrapped controls.
+  tMarker = Math.min(r.width-11,Math.max(11,window.innerWidth*tAnchor-r.left));
+  $('tMarker').style.left = tMarker+'px';
+  $('tRail').setAttribute('aria-valuenow',String(Math.round(tAnchor*10000)/100));
+  paintPrompt();
+}
+function measurePrompt(){
+  if(!tOpen || tEditing) return;
+  var left = $('tLine').getBoundingClientRect().left;
+  tCenters = tWords.map(function(word){
+    var r = word.getBoundingClientRect();
+    return r.left-left+r.width/2;
+  });
+  alignPrompt();
+}
+function pausePrompt(){
+  if(tFrame) cancelAnimationFrame(tFrame);
+  if(tFrame && tProgress > 0 && tProgress < tWords.length){
+    tProgress = Math.floor(tProgress)+.5;
+    paintPrompt();
+  }
+  tFrame = 0;
+  tLast = undefined;
+  $('tPlay').textContent = 'Play';
+}
+function movePrompt(now){
+  if(!producer() || !tOpen || tEditing || document.hidden) return pausePrompt();
+  // A suspended WebView should not skip a sentence when it wakes up.
+  var elapsed = tLast === undefined ? 0 : Math.min(100,now-tLast);
+  tLast = now;
+  tProgress = Math.min(tWords.length,tProgress+elapsed*tWpm/60000);
+  paintPrompt();
+  if(tProgress >= tWords.length) return pausePrompt();
+  tFrame = requestAnimationFrame(movePrompt);
+}
+function showPrompt(open,edit){
+  pausePrompt();
+  if(tOpen && tEditing) tDraft = $('tText').value;
+  tOpen = open && !!producer();
+  tEditing = edit;
+  $('pPrompt').setAttribute('aria-expanded',String(tOpen));
+  $('teleprompter').classList.toggle('hide',!tOpen);
+  $('tReader').classList.toggle('hide',tEditing || !tOpen);
+  $('tEditor').classList.toggle('hide',!tEditing || !tOpen);
+  $('tText').value = tOpen && edit ? tDraft : '';
+  $('tLine').textContent = '';
+  tWords = [];
+  tCenters = [];
+  tHighlight = -1;
+  if(tOpen && !edit){
+    tScript.trim().split(/\\s+/u).forEach(function(word){
+      var span = el('span','',word);
+      $('tLine').appendChild(span);
+      tWords.push(span);
+    });
+    measurePrompt();
+  }
+  boxesSoon();
+}
+$('pPrompt').addEventListener('click',function(){ showPrompt(!tOpen,tEditing) });
+$('tEdit').addEventListener('click',function(){ tDraft = tScript; showPrompt(true,true) });
+$('tCancel').addEventListener('click',function(){ $('tText').value = tScript; showPrompt(!!tScript,!tScript) });
+$('tSave').addEventListener('click',function(){
+  tScript = $('tText').value.trim();
+  tProgress = 0;
+  showPrompt(!!tScript,!tScript);
+});
+$('tPlay').addEventListener('click',function(){
+  if(tFrame) return pausePrompt();
+  if(!tOpen || tEditing || !producer()) return;
+  if(tProgress >= tWords.length) tProgress = 0;
+  paintPrompt();
+  $('tPlay').textContent = 'Pause';
+  tFrame = requestAnimationFrame(movePrompt);
+});
+$('tRestart').addEventListener('click',function(){ tProgress = 0; tLast = undefined; paintPrompt() });
+$('tSpeed').addEventListener('input',function(){
+  tWpm = Number($('tSpeed').value);
+  rememberPromptSettings();
+  $('tRate').textContent = tWpm+' WPM';
+});
+function placePrompt(x){
+  tAnchor = Math.max(0,Math.min(1,x/window.innerWidth));
+  rememberPromptSettings();
+  alignPrompt();
+}
+$('tRail').addEventListener('pointerdown',function(e){
+  if(e.button !== 0) return;
+  $('tRail').setPointerCapture(e.pointerId);
+  placePrompt(e.clientX);
+});
+$('tRail').addEventListener('pointermove',function(e){
+  if($('tRail').hasPointerCapture(e.pointerId)) placePrompt(e.clientX);
+});
+$('tRail').addEventListener('keydown',function(e){
+  var x = $('tRail').getBoundingClientRect().left+tMarker, step = e.shiftKey ? 10 : 1;
+  if(e.key === 'ArrowLeft' || e.key === 'ArrowDown') x -= step;
+  else if(e.key === 'ArrowRight' || e.key === 'ArrowUp') x += step;
+  else if(e.key === 'Home') x = 0;
+  else if(e.key === 'End') x = window.innerWidth;
+  else return;
+  e.preventDefault();
+  placePrompt(x);
+});
+document.addEventListener('visibilitychange',function(){ if(document.hidden) pausePrompt() });
+window.addEventListener('resize',measurePrompt);
+if(window.ResizeObserver) new ResizeObserver(measurePrompt).observe($('tTrack'));
+// Read consent from the current host feed. Never check a new source by
+// default or let a stale source button on a detached row approve a device.
+var directorKey = '', sourceRevision = 0;
+function drawSourceGroup(box, sources, kind, canAdd){
+  var group = sources.filter(function(s){ return s.kind === kind });
+  var full = group.filter(function(s){ return !!s.slot }).length >= 4;
+  box.textContent = group.length ? '' : 'None available';
+  group.forEach(function(s){
+    var selected = !!s.slot, camera = kind === 'camera';
+    var number = (camera ? 'Camera ' : 'Screen ')+s.slot+(camera && s.slot === 1 ? ' · Host' : '');
+    var label = selected ? number : full ? 'Limit reached' : '+ Allow';
+    var button = el('button',s.ready === false ? 'missing' : '');
+    button.type = 'button';
+    button.disabled = !selected && (full || !canAdd || s.ready === false);
+    button.setAttribute('aria-pressed',String(selected));
+    button.title = (selected ? 'Remove ' + number : 'Allow for this stream') + ' · ' + s.title;
+    button.append(el('span','',s.title), el('b','',s.ready === false ? (selected ? 'Remove · Offline' : 'Offline') : label));
+    var revision = sourceRevision;
+    button.addEventListener('click',function(){
+      if(button.disabled || revision !== sourceRevision || tab !== 'director') return;
+      askProducer({type:'directorSource',id:s.id,on:!selected});
+    });
+    box.appendChild(button);
+  });
+}
+function switchDirector(mode){
+  var p = producer();
+  if(!p || !p.director) return;
+  if(mode !== 'off' && (tab !== 'director' || (mode === 'auto' ? $('dAuto') : $('dVoice')).disabled)) return;
+  askProducer({type:'director', mode:mode});
+}
+$('dOff').addEventListener('click',function(){ switchDirector('off') });
+$('dStop').addEventListener('click',function(){ switchDirector('off') });
+$('dVoice').addEventListener('click',function(){ switchDirector('voice') });
+$('dAuto').addEventListener('click',function(){ switchDirector('auto') });
+function drawDirector(p){
+  var d = p && p.director, armed = !!d && d.mode !== 'off';
+  $('dTab').disabled = !d;
+  $('dTab').classList.toggle('armed',armed);
+  $('dStop').classList.toggle('hide',!armed);
+  var label = armed ? 'Share on-air screen + allowed sources with GPT-Live' : 'Share on-air screen with GPT-Live (~1 fps)';
+  if($('pScreenText').textContent !== label) $('pScreenText').textContent = label;
+  if(!d){
+    if(tab === 'director') selectTab('sound');
+    directorKey = '';
+    $('dVoice').disabled = $('dAuto').disabled = true;
+    $('dCameras').textContent = $('dScreens').textContent = $('dStatus').textContent = '';
+    return;
+  }
+  var canAdd = !!(last.live && p.ready && p.cost < ${PRODUCER_LIMIT});
+  var selected = d.sources.some(function(s){ return !!s.slot });
+  var offline = d.sources.some(function(s){ return s.slot && s.ready === false });
+  var connected = canAdd && p.enabled && p.active && d.ready;
+  $('dOff').setAttribute('aria-pressed',String(!armed));
+  $('dVoice').setAttribute('aria-pressed',String(d.mode === 'voice'));
+  $('dAuto').setAttribute('aria-pressed',String(d.mode === 'auto'));
+  $('dVoice').disabled = !selected || offline || !connected;
+  $('dAuto').disabled = $('dVoice').disabled || !p.screen;
+  var status = !canAdd ? p.status : !selected ? 'Choose a camera or screen below.' :
+    offline ? 'Remove or reconnect offline sources.' : !p.enabled ? 'Start Producer above to direct shots.' : !connected ? p.status :
+    !p.screen ? 'Turn on screen sharing above for Auto + voice.' : '';
+  var message = [d.status, status].filter(Boolean).join(' · ');
+  if($('dStatus').textContent !== message) $('dStatus').textContent = message;
+  var key = JSON.stringify([canAdd, d.sources]);
+  if(key === directorKey) return;
+  directorKey = key;
+  sourceRevision++;
+  drawSourceGroup($('dCameras'),d.sources,'camera',canAdd);
+  drawSourceGroup($('dScreens'),d.sources,'screen',canAdd);
+}
 function drawProducer(p){
+  $('pPrompt').classList.toggle('hide',!p);
+  if(!p && tOpen) showPrompt(false,tEditing);
+  drawDirector(p);
+  drawAgendaPage(p);
   $('aTab').disabled = !p;
   $('producer').classList.toggle('active', !!p && p.active);
   $('pToggle').classList.toggle('hide', !p);
+  $('pSize').classList.toggle('hide', !p);
   $('pScreenLabel').classList.toggle('hide', !p || !p.ready);
   $('pDisclosure').classList.toggle('hide', !p || !p.ready || p.enabled);
   var status = p ? p.status : 'Producer hidden until Dynamic is private again.';
@@ -761,6 +1093,32 @@ function drawProducer(p){
   $('pCues').setAttribute('data-idle', current ? 'Now · '+current : 'Cues appear here when there’s something to add.');
   drawAgenda(p.agenda);
 }
+// The isolated WebView never navigates. The main process owns the private
+// page, its link permissions and the file chooser for exports.
+function drawAgendaPage(p){
+  var page = p && p.agendaPage;
+  $('aPage').classList.toggle('hide',!page);
+  if(!page){ $('aPageNote').textContent = ''; return }
+  if($('aStyle').value !== page.style) $('aStyle').value = page.style;
+  $('aStyle').disabled = !!(page.busy || pendingAgenda);
+  var label = page.visible ? 'Close page' : 'Open page';
+  if($('aOpen').textContent !== label) $('aOpen').textContent = label;
+  $('aExport').disabled = !!(page.busy || pendingAgenda || !p.agenda.topics.length);
+  $('aOpen').disabled = !page.visible && $('aExport').disabled;
+  if($('aPageNote').textContent !== page.note) $('aPageNote').textContent = page.note;
+}
+$('aStyle').addEventListener('change',function(){
+  var page = producer() && producer().agendaPage;
+  if(page && !$('aStyle').disabled) askProducer({type:'agendaPage',visible:page.visible,style:$('aStyle').value});
+});
+$('aOpen').addEventListener('click',function(){
+  var page = producer() && producer().agendaPage;
+  if(page && !$('aOpen').disabled) askProducer({type:'agendaPage',visible:!page.visible,style:page.style});
+});
+$('aExport').addEventListener('click',function(){
+  var page = producer() && producer().agendaPage;
+  if(page && !$('aExport').disabled) askProducer({type:'saveAgenda',style:page.style});
+});
 // Save edits only after the host acknowledges them. Older strip helpers drop messages over 4 KiB.
 var agendaKey = '', pendingAgenda = '', agendaTimeout;
 function agendaNote(text){
@@ -774,23 +1132,29 @@ function editor(open){
   $('p-agenda').scrollTop = 0;
   boxesSoon();
 }
-function agendaId(a){ return JSON.stringify([a.topics,a.done,a.current]) }
+var parseAgendaLines = (${agendaTools.toString()})().parseAgendaLines;
+function agendaId(a){ return JSON.stringify([a.topics,a.done,a.current,a.links]) }
 function saveAgenda(a){
   if(!producer() || pendingAgenda) return;
   if(agendaId(a) === agendaKey){ editor(false); return }
+  var action = {type:'agenda',agenda:a};
+  if(new TextEncoder().encode(JSON.stringify({type:'producer',action:action})).length > 32*1024)
+    return agendaNote('This agenda is too large for Dynamic. Shorten a few links or topics.');
   agendaNote('');
   pendingAgenda = agendaId(a);
+  drawAgendaPage(producer());
   $('aSave').disabled = $('aCancel').disabled = $('aEdit').disabled = true;
   $('aText').readOnly = true;
   agendaTimeout = setTimeout(function(){
     finishSave(false);
     agendaNote('Agenda update not confirmed. Try again or shorten long topics if using an older display helper.');
   },2500);
-  askProducer({type:'agenda',agenda:a});
+  askProducer(action);
 }
 function finishSave(ok){
   clearTimeout(agendaTimeout);
   pendingAgenda = '';
+  drawAgendaPage(producer());
   $('aSave').disabled = $('aCancel').disabled = $('aEdit').disabled = false;
   $('aText').readOnly = false;
   if(ok) editor(false);
@@ -814,7 +1178,7 @@ function visitTopic(i, check){
     done[i] = false;
     current = i;
   }
-  saveAgenda({topics:a.topics,done:done,current:current});
+  saveAgenda({topics:a.topics,links:a.links,done:done,current:current});
 }
 function revealCurrent(){
   if(tab !== 'agenda') return;
@@ -856,13 +1220,16 @@ function drawAgenda(a){
 $('aNext').addEventListener('click',function(){ if(producer()) visitTopic(producer().agenda.current,true) });
 $('aEdit').addEventListener('click',function(){
   if(!producer()) return;
-  $('aText').value = producer().agenda.topics.join('\\n');
+  var a = producer().agenda;
+  $('aText').value = a.topics.map(function(t,i){ return a.links && a.links[i] ? t+' | '+a.links[i] : t }).join('\\n');
   editor(true);
 });
 $('aCancel').addEventListener('click',function(){ editor(false); revealCurrent() });
 $('aSave').addEventListener('click',function(){
   if(!producer()) return;
-  var topics = $('aText').value.split('\\n').map(function(x){return x.replace(/\\s+/g,' ').trim()}).filter(Boolean);
+  var parsed = parseAgendaLines($('aText').value);
+  if(!parsed) return agendaNote('Use Topic | https://example.com with a valid HTTPS link up to 2,048 characters and no login details.');
+  var topics = parsed.topics;
   if(topics.length > ${TOPIC_LIMIT}) return agendaNote('Use at most ${TOPIC_LIMIT} topics.');
   var long = topics.findIndex(function(t){return t.length > ${TOPIC_LENGTH}});
   if(long >= 0) return agendaNote('Shorten topic '+(long+1)+' to ${TOPIC_LENGTH} characters.');
@@ -874,7 +1241,7 @@ $('aSave').addEventListener('click',function(){
     if(match === old.current) current = i;
     return old.done[match];
   });
-  saveAgenda({topics:topics,done:done,current:current < 0 ? nextOpen(done,-1) : current});
+  saveAgenda({topics:topics,links:parsed.links.some(Boolean) ? parsed.links : undefined,done:done,current:current < 0 ? nextOpen(done,-1) : current});
 });
 // a value that follows the feed unless the owner is using it right now
 function follow(input, v){ if(document.activeElement !== input && input.__drag !== true) input.value = String(v) }
@@ -902,7 +1269,7 @@ function buildSounds(list){
 }
 function find(id){ var l = last && last.tools ? last.tools.sounds : []; for(var i=0;i<l.length;i++) if(l[i].id===id) return l[i]; return null }
 function drawTools(t){
-  $('tools').className = '';
+  $('tools').classList.toggle('hide',false);
   $('introNote').className = 'intro' + (t.intro ? '' : ' hide');
   sw($('camSw'), t.camera.on); $('camSw').disabled = !t.camera.canSwitch;
   $('camName').textContent = t.camera.on ? (t.camera.name || 'On') : 'Off';
@@ -978,7 +1345,7 @@ function reportBoxes(){
   boxesDue = false;
   var dpr = window.devicePixelRatio || 1, list = [];
   var replyOpen = !$('cText').disabled;
-  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #ml, #cl'), function(e){
+  Array.prototype.forEach.call(document.querySelectorAll('textarea, input[type=number], input[type=text], #tRail, #ml, #cl'), function(e){
     if(e.disabled || ((e.id === 'ml' || e.id === 'cl') && !replyOpen)) return;
     var r = e.getBoundingClientRect(); if(!r.width || !r.height) return;
     r = clipTo(clipTo(clipTo({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.closest('.pane')), e.closest('section')), document.documentElement);
@@ -990,7 +1357,7 @@ function reportBoxes(){
 }
 function boxesSoon(){ if(!boxesDue){ boxesDue = true; requestAnimationFrame(reportBoxes) } }
 window.__boxes = function(){ reportBoxes(); return JSON.parse(boxesKey || '[]') };
-if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','producer','top','tools','chat','p-banner','p-quality','p-agenda','aText','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
+if(window.ResizeObserver){ var ro = new ResizeObserver(boxesSoon); ['app','producer','top','tools','chat','p-banner','p-quality','p-agenda','p-director','aText','teleprompter','tText','cl','ml'].forEach(function(id){ ro.observe($(id)) }) }
 window.addEventListener('resize', boxesSoon);
 document.addEventListener('scroll', boxesSoon, true);
 document.addEventListener('click', boxesSoon, true);

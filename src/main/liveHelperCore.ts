@@ -573,13 +573,18 @@ public static class EvLive {
     return J(a.ProducerMic(enabled));
   }
 
-  public static string ProducerFrame(string pout, int[] masks) {
+  public static string ProducerFrame(string pout, int[] masks, int cw, int ch) {
     EvVideo v;
     lock (audio) { if (!video.TryGetValue(pout ?? "", out v)) return "null"; }
     if (masks == null || masks.Length % 4 != 0 || masks.Length > 32) return "null";
     byte[] frame = v.ProducerFrame();
     if (frame == null) return "null";
-    int w = v.W, h = v.H, tw = Math.Min(640, w), th = Math.Max(1, h * tw / w);
+    int w = v.W, h = v.H;
+    if (cw != 0 || ch != 0) {
+      if (!v.Rgba || !pout.StartsWith("evani-live-cout-") || cw < 1 || ch < 1 || cw > w || ch > h) return "null";
+      w = cw; h = ch;
+    }
+    int tw = Math.Max(1, Math.Min(Math.Min(640, w), 360 * w / h)), th = Math.Max(1, h * tw / w);
     if (th > 640) return "null";
     using (Bitmap bmp = new Bitmap(tw, th, PixelFormat.Format32bppRgb)) {
       BitmapData d = bmp.LockBits(new Rectangle(0, 0, tw, th), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
@@ -588,7 +593,7 @@ public static class EvLive {
         for (int j = 0; j < th; j++) {
           int y = j * h / th;
           for (int i = 0; i < tw; i++) {
-            int x = i * w / tw, p = y * w + x, q = i * 4;
+            int x = i * w / tw, p = y * v.W + x, q = i * 4;
             if (v.Rgba) {
               // Never reveal hidden pixels under transparent parts of a layer.
               if (frame[p*4+3] != 255) { row[q] = row[q+1] = row[q+2] = 0; continue; }
@@ -845,7 +850,9 @@ public class EvVideo {
   // waiting; an empty line repeats the last picture and fills up again; a line grown past smooth + 2
   // drops its oldest, so the delay stays near smooth steps.
   readonly int smooth;
-  readonly Queue<byte[]> line = new Queue<byte[]>();
+  // Tag each queued camera picture with its capture generation. A camera
+  // change can leave several old pictures in the smoothing queue.
+  readonly Queue<KeyValuePair<long, byte[]>> line = new Queue<KeyValuePair<long, byte[]>>();
   readonly Stack<byte[]> spare = new Stack<byte[]>();
   bool primed;
 
@@ -854,9 +861,9 @@ public class EvVideo {
   }
 
   // A whole new picture (read, or seeded) into the wait line; answers the buffer to fill next.
-  byte[] Queued(byte[] pic) {
-    line.Enqueue(pic);
-    if (line.Count > smooth + 2) { spare.Push(line.Dequeue()); dropped++; }
+  byte[] Queued(byte[] pic, long source) {
+    line.Enqueue(new KeyValuePair<long, byte[]>(source, pic));
+    if (line.Count > smooth + 2) { spare.Push(line.Dequeue().Value); dropped++; }
     return spare.Count > 0 ? spare.Pop() : new byte[size];
   }
 
@@ -879,7 +886,7 @@ public class EvVideo {
     if (pic == null || pic.Length != size) return false;
     lock (lk) {
       if (framesIn != since) return false;
-      if (smooth > 0) Queued(pic);
+      if (smooth > 0) Queued(pic, -1);
       else { latest = pic; latestSource = -1; delivered = null; }
       framesIn++;
       seeds++;
@@ -929,7 +936,7 @@ public class EvVideo {
           off += n;
           if (off == size) {
             lock (lk) {
-              if (smooth > 0) back = Queued(back);
+              if (smooth > 0) back = Queued(back, sources);
               else { byte[] t = latest; latest = back; latestSource = sources; back = t ?? new byte[size]; }
               framesIn++;
             }
@@ -974,9 +981,11 @@ public class EvVideo {
               if (smooth > 0) {
                 if (!primed && line.Count >= smooth) primed = true;
                 if (primed && line.Count > 0) {
-                  byte[] next = line.Dequeue();
-                  Buffer.BlockCopy(next, 0, mine, 0, size);
-                  spare.Push(next);
+                  KeyValuePair<long, byte[]> next = line.Dequeue();
+                  delivered = null;
+                  from = next.Key;
+                  Buffer.BlockCopy(next.Value, 0, mine, 0, size);
+                  spare.Push(next.Value);
                 } else { primed = false; repeats++; }
               } else if (latest != null && framesIn != seen) {
                 delivered = null;
@@ -1502,7 +1511,7 @@ export const LIVE_HELPER_SCRIPT = [
   "      'audioStart' { $r = [EvLive]::AudioStart([string]$q.group, [string]$q.kind, [string]$q.device, [string]$q.pipe, ($q.on -ne $false)) }",
   "      'audioSet' { $r = [EvLive]::AudioSet([string]$q.pipe, ($q.on -eq $true), [string]$q.device) }",
   "      'producerMic' { $r = [EvLive]::ProducerMic([string]$q.pipe, ($q.enabled -eq $true)) }",
-  "      'producerFrame' { $r = [EvLive]::ProducerFrame([string]$q.pout, [int[]]$q.masks) }",
+  "      'producerFrame' { $r = [EvLive]::ProducerFrame([string]$q.pout, [int[]]$q.masks, [int]$q.cw, [int]$q.ch) }",
   "      'musicStart' { $r = [EvLive]::MusicStart([string]$q.group, [string]$q.pipe, [string]$q.ffmpeg) }",
   "      'musicSet' { $r = [EvLive]::MusicSet([string]$q.pipe, ($q.list -eq $true), [string]$q.files, [int]$q.index, ($q.playing -eq $true), ($q.loop -ne $false)) }",
   "      'musicSkip' { $r = [EvLive]::MusicSkip([string]$q.pipe, [int]$q.to) }",

@@ -71,8 +71,20 @@ function environment(launcher: Launcher) {
   return env
 }
 
-function run(launcher: Launcher, cwd: string, prompt?: string) {
-  const login = !prompt
+type Job = { prompt: string; args?: string[] }
+const messages = {
+  thumbnails: { signIn, incomplete, timeout, duration: 405_000 },
+  agenda: {
+    signIn: 'Sign in to Codex with ChatGPT on this computer to design the agenda.',
+    incomplete: 'Codex could not design the agenda. Check your Codex usage and try again.',
+    timeout: 'Agenda design timed out. Try again.',
+    duration: 90_000,
+  },
+}
+
+function run(launcher: Launcher, cwd: string, kind: keyof typeof messages, job?: Job) {
+  const login = !job
+  const errors = messages[kind]
   const args = login
     ? ['login', 'status']
     : [
@@ -90,6 +102,7 @@ function run(launcher: Launcher, cwd: string, prompt?: string) {
         'features.shell_tool=false',
         '-c',
         'web_search="disabled"',
+        ...(job.args ?? []),
         '-',
       ]
   return new Promise<string>((resolve, reject) => {
@@ -102,18 +115,39 @@ function run(launcher: Launcher, cwd: string, prompt?: string) {
         windowsHide: true,
         shell: false,
         encoding: 'utf8',
-        timeout: login ? 10_000 : 405_000,
+        timeout: login ? 10_000 : errors.duration,
         killSignal: 'SIGKILL',
         maxBuffer: 1024 * 1024,
       },
       (error, stdout, stderr) => {
-        if (error) return reject(Error(error.killed ? timeout : login ? signIn : incomplete))
-        if (login && !/^Logged in using ChatGPT\s*$/im.test(stdout + '\n' + stderr)) return reject(Error(signIn))
+        if (error) return reject(error)
+        if (login && !/^Logged in using ChatGPT\s*$/im.test(stdout + '\n' + stderr)) return reject(Error())
         resolve(login ? '' : stdout)
       },
     )
-    child.stdin?.on('error', () => {}).end(prompt)
+    child.stdin?.on('error', () => {}).end(job?.prompt)
+  }).catch((error) => {
+    // Both synchronous spawn failures and CLI diagnostics can include private paths.
+    throw Error(error?.killed ? errors.timeout : login ? errors.signIn : errors.incomplete)
   })
+}
+
+// Keep sign-in, the environment allowlist and scratch directory identical
+// for both jobs. Prepare image attachments only after ChatGPT sign-in.
+export async function subscriptionJob(kind: keyof typeof messages, prepare: (cwd: string) => Promise<Job>) {
+  const launcher = codex()
+  const cwd = await mkdtemp(join(tmpdir(), 'evani-' + kind + '-')).catch(() => {
+    throw Error(installation)
+  })
+  try {
+    await run(launcher, cwd, kind)
+    const job = await prepare(cwd).catch(() => {
+      throw Error(messages[kind].incomplete)
+    })
+    return await run(launcher, cwd, kind, job)
+  } finally {
+    await rm(cwd, { force: true, recursive: true, maxRetries: 3 }).catch(() => {})
+  }
 }
 
 function brief(title: string) {
@@ -183,21 +217,16 @@ export async function generateThumbnails(title: string): Promise<string[]> {
   attempts = attempts.filter((at) => now - at < 3_600_000)
   if (attempts.length >= 8) throw Error('Eight thumbnail sets requested this hour. Try again later.')
   if (now - (attempts.at(-1) ?? -Infinity) < 10_000) throw Error('Wait a few seconds before asking for another set.')
-  const launcher = codex()
   running = true
-  let cwd: string | undefined
   try {
-    cwd = await mkdtemp(join(tmpdir(), 'evani-thumbnails-')).catch(() => {
-      throw Error(installation)
+    const output = await subscriptionJob('thumbnails', async () => {
+      attempts.push(now)
+      return { prompt: brief(title.trim()) }
     })
-    await run(launcher, cwd)
-    attempts.push(now)
-    const output = await run(launcher, cwd, brief(title.trim()))
     return await readImages(output, now).catch(() => {
       throw Error(incomplete)
     })
   } finally {
-    if (cwd) await rm(cwd, { force: true, recursive: true }).catch(() => {})
     running = false
   }
 }

@@ -1,3 +1,4 @@
+import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
   agendaFromText,
@@ -13,9 +14,14 @@ import {
 import { startProducerPeer } from '../src/shared/producerPeer'
 import { studioHeaders } from './windowId'
 import type { createMix } from './audio'
+import { useDirector, producerPicture, type StudioInputs } from './Director'
+import { useAgendaPage } from './AgendaPage'
+import { parseAgendaLines } from '../src/shared/agendaLinks'
 import './producer.css'
 
-type Inputs = {
+type Inputs = StudioInputs & {
+  title?: string
+  accountRevision?: string
   mix: RefObject<ReturnType<typeof createMix> | null>
   canvas: RefObject<HTMLCanvasElement | null>
   onAir: boolean
@@ -40,14 +46,25 @@ async function post(path: string, sequence: number, body: unknown = {}, keepaliv
 }
 const labels = { check: 'Check', chat: 'Chat', try: 'Try this' }
 const example: ProducerCue[] = [
-  { kind: 'check', text: 'Chris, mention whether the model was already loaded before you quote that time.' },
-  { kind: 'chat', text: 'Two viewers asked how long it took to start typing.' },
-  { kind: 'try', text: 'Hide the names. Let chat pick a winner before you reveal the prices.' },
+  {
+    kind: 'check',
+    text: 'Chris, mention that you matched the volume on both mics. The louder one can sound better just because it’s louder.',
+  },
+  {
+    kind: 'chat',
+    text: 'Chat wants to hear the room noise. Go quiet for five seconds on each mic so they can compare.',
+  },
+  { kind: 'try', text: 'Let chat vote A or B before you reveal the prices. Then ask who’s sticking with the $39 mic.' },
 ]
 
 function readPlan(id: string): ProducerAgenda {
   try {
-    return cleanAgenda({ topics: JSON.parse(localStorage.getItem(id) || '[]') })
+    const topics = JSON.parse(localStorage.getItem(id) || '[]')
+    const saved = JSON.parse(localStorage.getItem(id + ':links') || 'null')
+    return cleanAgenda({
+      topics,
+      links: JSON.stringify(saved?.topics) === JSON.stringify(topics) ? saved.links : undefined,
+    })
   } catch {
     return cleanAgenda({})
   }
@@ -60,7 +77,21 @@ export function useProducer(p: Inputs) {
   const [note, setNote] = useState('')
   const [armed, setArmed] = useState(false)
   const [frames, setFrames] = useState(false)
+  const [reading, setReading] = useState(false)
   const [demo, setDemo] = useState(false)
+  const [size, setSize] = useState(() => {
+    try {
+      const px = Number(localStorage.getItem('evani-cue-size'))
+      if ([22, 28, 36].includes(px)) return px
+    } catch {}
+    return 28
+  })
+  function resize(px: number) {
+    setSize(px)
+    try {
+      localStorage.setItem('evani-cue-size', String(px))
+    } catch {}
+  }
   const [ready, setReady] = useState<boolean>()
   const [fault, setFault] = useState('')
   const [view, setView] = useState<ProducerView>()
@@ -77,6 +108,7 @@ export function useProducer(p: Inputs) {
       ? 'Check display privacy'
       : p.hold || (!p.mic ? 'Paused · mic off' : '')
   useEffect(() => {
+    setReading(false)
     setDraft(undefined)
     setAgenda(readPlan(id))
     setNote('')
@@ -100,7 +132,7 @@ export function useProducer(p: Inputs) {
       setView(undefined)
       setFault('')
       setAllow('')
-      setAgenda((a) => cleanAgenda({ topics: a.topics }))
+      setAgenda((a) => cleanAgenda({ topics: a.topics, links: a.links }))
     }
     previous.current = p.onAir
   }, [p.onAir])
@@ -122,6 +154,29 @@ export function useProducer(p: Inputs) {
     }
   }, [ready])
   const enabled = armed && !hold
+  const page = useAgendaPage({
+    agenda,
+    links: agenda.links ?? [],
+    title: p.title || 'Today’s agenda',
+    accountRevision: p.accountRevision,
+    safe,
+    identity: id,
+    live: enabled,
+  })
+  const director = useDirector({
+    camera: p.camera,
+    screens: p.screens,
+    active: enabled,
+    safe,
+    identity: id,
+    frames,
+    hold: !!hold && p.live,
+    onAir: p.onAir,
+    hideAgenda: page.hide,
+    showing: !!page.poster,
+  })
+  const controls = useRef({ director, page, enabled })
+  controls.current = { director, page, enabled }
   useEffect(() => {
     if (!enabled) return
     // A resumed or renegotiated peer must never show the previous peer's cues.
@@ -131,7 +186,7 @@ export function useProducer(p: Inputs) {
       busy = false,
       peer: ProducerPeer | undefined
     let mic: ReturnType<ReturnType<typeof createMix>['producerMic']> | undefined
-    let video: MediaStreamTrack | undefined
+    let video: ReturnType<typeof producerPicture> | undefined
     let last = Date.now(),
       timer: ReturnType<typeof setInterval>
     const finish = () => {
@@ -146,6 +201,8 @@ export function useProducer(p: Inputs) {
     const fail = (message: string) => {
       if (disposed) return
       finish()
+      controls.current.director.off()
+      controls.current.page.hide()
       setFault(message)
       setArmed(false)
     }
@@ -155,10 +212,16 @@ export function useProducer(p: Inputs) {
       if (!graph) return fail('Turn on the studio microphone first.')
       mic = graph.producerMic()
       if (frames) {
-        video = p.canvas.current?.captureStream(2).getVideoTracks()[0]
-        if (!video) return fail('Could not share the program picture.')
+        if (!p.canvas.current) return fail('Could not share the program picture.')
+        video = producerPicture(p.canvas.current, () => controls.current.director.pictures())
       }
-      peer = startProducerPeer(mic.track, video, {
+      peer = startProducerPeer(mic.track, video?.track, {
+        direct(command) {
+          if (!disposed && controls.current.enabled) controls.current.director.direct(command)
+        },
+        agenda(visible) {
+          if (!disposed && controls.current.enabled) controls.current.page.voice(visible)
+        },
         async exchange(sdp) {
           if (disposed) throw Error()
           const { answer, problem } = await post('offer', seq, { sdp })
@@ -194,7 +257,14 @@ export function useProducer(p: Inputs) {
       busy = true
       try {
         const a = current.current
-        const data = await post('sync', seq, { enabled: true, safe: true, mic: true, screen: frames, agenda: a })
+        const data = await post('sync', seq, {
+          enabled: true,
+          safe: true,
+          mic: true,
+          screen: frames,
+          director: controls.current.director.mode,
+          agenda: { topics: a.topics, current: a.current, done: a.done },
+        })
         if (disposed) return
         if (Date.now() - last > 4300) return lost()
         last = Date.now()
@@ -209,7 +279,7 @@ export function useProducer(p: Inputs) {
         if (!data.view?.active) return fail(data.view?.status || 'Producer stopped.')
         if (!peer) start()
         if (disposed || a !== current.current) return
-        peer?.context(data.context)
+        peer?.context({ ...data.context, director: controls.current.director.mode })
         setView(data.view)
       } catch {
         lost()
@@ -236,6 +306,8 @@ export function useProducer(p: Inputs) {
     setView((v) => (v ? { ...v, cues: [] } : v))
     try {
       localStorage.setItem(id, JSON.stringify(a.topics))
+      if (a.links) localStorage.setItem(id + ':links', JSON.stringify({ topics: a.topics, links: a.links }))
+      else localStorage.removeItem(id + ':links')
     } catch {
       setNote('Storage unavailable. Agenda saved for this tab only.')
     }
@@ -251,19 +323,22 @@ export function useProducer(p: Inputs) {
     save(cleanAgenda({ ...agenda, done, current: now }))
   }
   function commit() {
-    const lines = (draft || '')
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean)
+    const parsed = parseAgendaLines(draft || '')
+    if (!parsed) return setNote('Use a title followed by | and a valid https:// link.')
+    const lines = parsed.topics
     if (lines.length > TOPIC_LIMIT || lines.some((s) => s.length > TOPIC_LENGTH)) {
       setNote('Use up to ' + TOPIC_LIMIT + ' topics, each ' + TOPIC_LENGTH + ' characters or shorter.')
       return
     }
-    save(agendaFromText(lines.join('\n'), agenda))
+    save(agendaFromText(draft || '', agenda))
   }
   function toggle() {
     setDemo(false)
     setFault('')
+    if (armed) {
+      director.off()
+      page.hide()
+    }
     setArmed(!armed)
   }
   const editing = draft !== undefined || !agenda.topics.length
@@ -272,16 +347,28 @@ export function useProducer(p: Inputs) {
     <section className="ev-producer ep-top" aria-label="Private producer">
       <header>
         <b>{sample ? 'Sample cues' : 'Producer'}</b>
+        <span className="ep-private">Only you</span>
+        {!sample && (
+          <span role="status">
+            {fault || hold || view?.status || 'Connecting…'} · ${(view?.cost || 0).toFixed(2)} / ${PRODUCER_LIMIT}
+          </span>
+        )}
+        {!sample && armed && director.status}
+        <button aria-pressed={reading} onClick={() => setReading(!reading)}>
+          Teleprompter
+        </button>
+        <div className="ep-size" role="group" aria-label="Prompt size">
+          {[22, 28, 36].map((px) => (
+            <button key={px} aria-pressed={px === size} aria-label={px + ' pixel prompts'} onClick={() => resize(px)}>
+              {px}
+            </button>
+          ))}
+        </div>
         <button onClick={sample ? () => setDemo(false) : armed ? toggle : () => setFault('')}>
           {sample || !armed ? 'Close' : 'Pause'}
         </button>
       </header>
-      {!sample && (
-        <div className="ep-muted" role="status">
-          {fault || hold || view?.status || 'Connecting…'} · ${(view?.cost || 0).toFixed(2)} / ${PRODUCER_LIMIT}
-        </div>
-      )}
-      <ul aria-live="polite">
+      <ul aria-live="polite" style={{ fontSize: size }}>
         {cues.map((c) => (
           <li key={c.kind}>
             <b className={'ep-' + c.kind}>{labels[c.kind]}</b> {c.text}
@@ -300,6 +387,9 @@ export function useProducer(p: Inputs) {
     <div className="ev-producer" aria-label="Private agenda">
       <header>
         <b>Agenda</b>
+        <button aria-pressed={reading} onClick={() => setReading(!reading)}>
+          Teleprompter
+        </button>
         <div className="ep-muted">
           {agenda.topics.length
             ? agenda.done.filter(Boolean).length + ' of ' + agenda.topics.length + ' done'
@@ -308,6 +398,7 @@ export function useProducer(p: Inputs) {
       </header>
       {editing ? (
         <>
+          <p>One topic per line. Add a private link with “Topic | https://example.com”.</p>
           <textarea
             rows={5}
             aria-label="One agenda topic per line"
@@ -355,13 +446,22 @@ export function useProducer(p: Inputs) {
                 Done &amp; next
               </button>
             ) : (
-              <button onClick={() => save(cleanAgenda({ topics: agenda.topics }))}>Reset progress</button>
+              <button onClick={() => save(cleanAgenda({ topics: agenda.topics, links: agenda.links }))}>
+                Reset progress
+              </button>
             )}
-            <button onClick={() => setDraft(agenda.topics.join('\n'))}>Edit</button>
+            <button
+              onClick={() =>
+                setDraft(agenda.topics.map((t, i) => (agenda.links?.[i] ? t + ' | ' + agenda.links[i] : t)).join('\n'))
+              }
+            >
+              Edit
+            </button>
           </div>
         </>
       )}
       {note && <p role="status">{note}</p>}
+      {!editing && page.panel}
       <section className="ep-setup">
         <header>
           <b>GPT-Live 1.2</b>
@@ -376,6 +476,7 @@ export function useProducer(p: Inputs) {
           video
         </label>
         <p>About {frames ? '$12.60' : '$9.00'} for three hours. Pauses on mute and breaks.</p>
+        {director.panel}
         {ready === false && <p role="status">Connect an OpenAI API key to start Producer.</p>}
         <div className="ep-actions">
           <button disabled={!ready && !armed} className="ep-primary" onClick={toggle}>
@@ -391,5 +492,18 @@ export function useProducer(p: Inputs) {
       </section>
     </div>
   )
-  return { top, panel }
+  return {
+    top: (
+      <>
+        {top}
+        {safe && reading && <Teleprompter key={id} identity={id} onClose={() => setReading(false)} />}
+        {page.overlay}
+      </>
+    ),
+    panel,
+    shot: director.shot,
+    shotName: director.name,
+    manual: director.manual,
+    poster: page.poster,
+  }
 }

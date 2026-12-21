@@ -62,6 +62,8 @@ import {
   FFMPEG_ZIP,
   buildStreamArgs,
   portraitCoverCommand,
+  directorHostCommand,
+  taglineCommand,
   canvasSize,
   captureArgs,
   clockCommand,
@@ -121,6 +123,9 @@ import { WindowsVerticalPicker, WindowsVerticalReview, WindowsVertical, Vertical
 import { sameDestination } from './verticalStreams'
 import { getStreamsById } from './youtubeLiveCore'
 import { WindowsProducer, type WindowsProducerState } from './windowsProducer'
+import { agendaBrand } from './agendaBrand'
+import { WindowsDirector, type DirectorCandidate } from './windowsDirector'
+import { DirectorFeeds, type DirectorInputs, type DirectorSourceInput } from './windowsDirectorFeeds'
 import type { ProducerCommand } from '../shared/windowsProducerIPC'
 import { deckOf, deckPressOf, findStripBinary, FULLSCREEN_WORDS, mayHeal, mentionNames, mixerAfter, stripActionOf, stripFeedOf, stripMissingOf, stripMissingWords, stripSoundsOf, stripSplit, stripWords, STRIP_BANNER_LINES, type DeckButton, type StripMissing, type StripAction, type StripBannerLine, type StripEvent, type StripTools } from './liveStripCore'
 import {
@@ -780,6 +785,7 @@ let pickerTimer: NodeJS.Timeout | null = null
 let refreshing = false
 let lastSources = 0
 let sources: LiveSource[] = []
+let windowIdentities = new Map<string, string>()
 let thumbs: Record<string, string> = {}
 let mics: LiveMic[] = []
 const visible = new Set<string>()
@@ -801,7 +807,10 @@ async function refreshSources(): Promise<void> {
   const [m, w, mc, ad] = await Promise.all([h.rpc.ask('monitors', {}), h.rpc.ask('windows', {}), h.rpc.ask('mics', {}), h.rpc.ask('adapters', {}).catch(() => null)])
   monitorList = monitorsOf(m)
   if (ad !== null) liveCards = liveCardsOf(adaptersOf(ad), [])
-  sources = [...sourcesFrom(monitorList, windowsOf(w)), TEST_SOURCE]
+  const windows = windowsOf(w)
+  sources = [...sourcesFrom(monitorList, windows), TEST_SOURCE]
+  windowIdentities = new Map(windows.filter(x => x.pid && x.pid !== process.pid && !x.minimized && x.exe && !/evani[-. ](live|shell|strip)/i.test(x.exe))
+    .map(x => ['window:' + x.handle, JSON.stringify([x.pid, x.exe, x.cls])]))
   await refreshDisplays(h).catch((e) => log(`screen sizes: ${errText(e)}`))
   mics = micsOf(mc).map((x) => ({ id: x.id, name: x.isDefault ? `${x.name} (default)` : x.name }))
   lastSources = Date.now()
@@ -1429,6 +1438,221 @@ function stripToolsFor(l: Live, s: Studio): StripTools {
   }
 }
 
+// Director state is local to this broadcast. Never call setCamera,
+// setSource, sceneOp or setOptions here: those also change saved preferences.
+interface ManualShot {
+  id: string
+  identity: string
+  layout: LiveLayout
+}
+
+function directorIdentity(l: Live, id: string): string | null {
+  const cap = captureOf(id)
+  if (cap?.kind === 'camera') return cameraAvailable(id) ? id : null
+  if (cap?.kind === 'monitor') {
+    const m = monitorList.find(x => x.handle === cap.handle)
+    if (!m?.device || (heldOn(l, cap.handle) && !screenCropOf(id, l, null)?.right)) return null
+    return JSON.stringify([m.device, m.width, m.height, screenCropOf(id, l, null)?.right])
+  }
+  if (cap?.kind === 'window') return windowIdentities.get(id) ?? null
+  if (cap?.kind === 'test' || (cap?.kind === 'link' && linkHasSource(id))) return id
+  return null
+}
+
+// Windows can reuse numeric handles. Verify the owner just before opening
+// a new capture, including subsequent private grabs after a disconnect.
+async function sameDirectorSource(l: Live, id: string, identity = directorIdentity(l, id)): Promise<boolean> {
+  if (!identity || !l.helper || l.helper.dead || l.ended) return false
+  const cap = captureOf(id)
+  if (cap?.kind === 'window') {
+    const raw = await l.helper.rpc.ask('windows', {}, 1500).catch(() => null)
+    const win = windowsOf(raw).find(w => w.handle === cap.handle)
+    if (!win || win.minimized || JSON.stringify([win.pid, win.exe, win.cls]) !== identity) return false
+  }
+  if (cap?.kind === 'monitor') {
+    const raw = await l.helper.rpc.ask('monitors', {}, 1500).catch(() => null)
+    const m = monitorsOf(raw).find(m => m.handle === cap.handle)
+    if (!m || JSON.stringify([m.device, m.width, m.height, screenCropOf(id, l, null)?.right]) !== identity) return false
+  }
+  return !l.ended && directorIdentity(l, id) === identity
+}
+
+function directorCandidates(l: Live): DirectorCandidate[] {
+  const set = studioOf(l.projectId).saved.settings
+  const result: DirectorCandidate[] = []
+  const cameras = visibleCameras(cameraView(null, set.cam).choices, set.hiddenCameras)
+  for (const c of cameras) {
+    // A private USB session can interrupt the on-air phone. Only the phone
+    // already selected by the host is eligible, and feeds use its relay.
+    if (c.kind === 'phone' && c.id !== l.sourceId && c.id !== l.pip?.sourceId) continue
+    const identity = directorIdentity(l, c.id)
+    if (identity) result.push({ kind: 'camera', id: c.id, title: c.title, identity })
+  }
+  for (const source of sources) {
+    if (!['screen', 'window', 'game'].includes(source.kind)) continue
+    const identity = directorIdentity(l, source.id)
+    if (identity) result.push({ kind: 'screen', id: source.id, title: source.title.slice(0, 120), identity })
+  }
+  return result
+}
+
+function directorInputs(l: Live): DirectorInputs | null {
+  if (!l.director?.active || l.director.moving || !ffmpegPath) return null
+  const s = producerState(l)
+  if (!s.safe || !s.live || s.hold || !s.rpc || !s.micPipe || !s.director || !l.video) return null
+  const feeds: DirectorSourceInput[] = []
+  for (const item of s.director.sources) {
+    if (!item.ready || !item.slot) continue
+    const { id, kind, slot } = item
+    const f: DirectorSourceInput = { id, kind, slot }
+    if (id === l.sourceId) {
+      f.relay = kind === 'camera' ? running(l.capture) && !l.camStale ? { pout: l.video.out, masks: [] } : null
+        : s.picture?.source === id ? { pout: s.picture.pout, masks: s.picture.masks } : null
+    } else if (kind === 'camera') {
+      const pip = l.pip
+      if (pip?.sourceId === id && pip.on) {
+        f.relay = running(pip.proc) && !l.camStale
+          ? { pout: pip.relay.out, masks: [], crop: { w: pip.rect.w, h: pip.rect.h } } : null
+      }
+    } else {
+      const cap = captureOf(id)
+      if (cap?.kind === 'monitor') {
+        const right = screenCropOf(id, l, null)?.right
+        if (!right && heldOn(l, cap.handle)) continue
+        f.screen = { kind: 'monitor', handle: cap.handle, ...(right && { cropRight: right }) }
+      } else if (cap?.kind === 'window') f.screen = cap
+      else continue
+    }
+    feeds.push(f)
+  }
+  return { rpc: s.rpc, ffmpeg: ffmpegPath, cam: studioOf(l.projectId).saved.settings.cam, sources: feeds,
+    validateScreen: (id: string) => sameDirectorSource(l, id) }
+}
+
+// Show only the approved picture. Leave the PCM pipes, mixer, camera
+// preferences and published scene untouched. The full portrait path reads
+// the confirmed camera relay; never enable it while that relay holds a screen.
+function directorGraphics(l: Live, kind?: 'camera' | 'screen') {
+  const s = studioOf(l.projectId)
+  const custom = !!l.vertical?.graph
+  let commands = ''
+  if (custom && l.directorShot === 'camera') commands += directorHostCommand(false)
+  if (kind || l.directorShot) {
+    commands += clockCommand(!kind && s.saved.settings.clock, custom)
+    commands += taglineCommand(!kind, custom)
+  }
+  if (kind && l.zoom?.state.on) {
+    const out = zoomOutCommands(l.zoom.state.level)
+    l.zoom.state = out.state
+    commands += out.commands
+  }
+  l.directorShot = kind
+  l.directorHostReady = false
+  refreshTaglineLine(l, s)
+  if (commands && running(l.stream)) l.stream.stdin?.write(commands)
+}
+
+async function directorRelayCount(l: Live, kind: 'camera' | 'screen') {
+  const target = kind === 'screen' && l.screen ? l.screen.relay : l.video
+  if (!target || !l.helper || l.helper.dead) return null
+  const states = await l.helper.rpc.ask('audioState', {}, 1500).catch(() => null)
+  return videoStatesOf(states).find(v => v.pipe === target.out.split('\\').pop() && !v.ended)?.framesIn ?? null
+}
+
+interface DirectedSwitch {
+  valid(): boolean
+  since?: number
+}
+
+async function directorCut(l: Live, candidate: DirectorCandidate, valid: () => boolean): Promise<boolean> {
+  const p = projectOf(l.projectId)
+  if (!p || !valid()) return false
+  const { id, kind } = candidate
+  await l.directorFeeds?.release(id)
+  if (!await sameDirectorSource(l, id, candidate.identity) || !valid()) return false
+  // DirectShow cameras have one owner. Close the spot before asking for the
+  // full picture, then wait for a frame from the new capture, not its cache.
+  if (l.pip?.on) {
+    const old = l.pip.proc
+    // Keep the last overlay covering the desktop until the main source
+    // changes. applyLayoutLive hides it after switching the screen layer.
+    stopPip(l)
+    if (old) await exitOf(old, 1500)
+  }
+  if (!valid()) return false
+  directorGraphics(l, kind)
+  const layout = cleanLayout({})
+  const transition: DirectedSwitch = { valid }
+  await applyLayoutLive(l, p, layout, id, transition)
+  if (!valid() || l.sourceId !== id || !running(l.capture) || l.lost) return false
+  const end = Date.now() + 4000
+  while (transition.since !== undefined && (await directorRelayCount(l, kind) ?? 0) <= transition.since) {
+    if (!valid() || !running(l.capture) || Date.now() >= end) return false
+    await new Promise(resolve => setTimeout(resolve, 70))
+  }
+  if (!valid() || l.sourceId !== id || l.lost || !running(l.capture)) return false
+  l.directorHostReady = kind === 'camera'
+  if (l.directorHostReady && l.vertical?.graph) l.stream?.stdin?.write(directorHostCommand(true))
+  return true
+}
+
+async function restoreDirectorShot(l: Live, saved: ManualShot): Promise<boolean> {
+  if (l.ended || l !== live) return false
+  const p = projectOf(l.projectId)
+  if (!p) return false
+  const cam = saved.layout.camera
+  await l.directorFeeds?.idle()
+  for (const id of new Set([saved.id, cam.on && cam.sourceId].filter((id): id is string => !!id)))
+    await l.directorFeeds?.release(id)
+  if (l.ended || l !== live) return false
+  directorGraphics(l)
+  if (!await sameDirectorSource(l, saved.id, saved.identity)) {
+    // Never substitute a different display, reused window handle or new camera.
+    // Leave the host in control and use the standard loss card.
+    const old = l.capture
+    l.capture = null
+    l.camStop?.()
+    l.camStop = null
+    kill(old)
+    if (old) await exitOf(old, 1500)
+    l.sourceId = null
+    l.lastThumb = null
+    l.layer = null
+    if (!l.ended) sourceLost(l, isCameraSourceId(saved.id) ? 'camera' : 'screen', 'The previous shot is unavailable.')
+    return false
+  }
+  await applyLayoutLive(l, p, saved.layout, saved.id, 'restore')
+  return !l.ended && !l.lost && running(l.capture) && l.sourceId === saved.id
+}
+
+function connectDirector(l: Live) {
+  if (l.director || isRoomSource(l.sourceId)) return
+  l.directorFeeds = new DirectorFeeds(() => directorInputs(l))
+  l.director = new WindowsDirector<ManualShot>({
+    sources: () => directorCandidates(l),
+    ready: mode => !!l.producer?.readyToDirect(mode) && !l.camStale && !isRoomSource(l.sourceId),
+    save: () => {
+      const id = l.sourceId
+      const identity = id && directorIdentity(l, id)
+      return id && identity && l.layout ? { id, identity, layout: structuredClone(l.layout) } : null
+    },
+    take: (source, valid) => directorCut(l, source, valid),
+    restore: saved => restoreDirectorShot(l, saved),
+    stopFeeds: () => l.directorFeeds?.stop(),
+    changed: () => {
+      if (!l.ended) syncCamPreview(l.projectId)
+      emit(l.projectId)
+    },
+  })
+}
+
+async function manualControl(l: Live) {
+  if (!l.director) return
+  await l.director.manual()
+  await l.directorFeeds?.idle()
+  if (l.directorShot) directorGraphics(l)
+}
+
 // The producer is private to the current native panel. Never include it in
 // liveView, public overlays, chat logs, MCP responses or the phone deck.
 function producerState(l: Live): WindowsProducerState {
@@ -1452,7 +1676,7 @@ function producerState(l: Live): WindowsProducerState {
   // Sample the program's already cropped screen relay only. Never read a
   // desktop thumbnail, camera-only feed or hidden pixels behind overlays.
   let picture: WindowsProducerState['picture'] = null
-  if (safe && !hold && running(l.capture) && l.video && !l.zoom?.state.on && l.sourceId &&
+  if (safe && !hold && !l.director?.moving && !l.portraitCover && running(l.capture) && l.video && !l.zoom?.state.on && l.sourceId &&
       (source?.kind === 'window' || source?.kind === 'monitor' || source?.kind === 'link')) {
     const relay = l.layer?.stacked ? (l.screen?.on ? l.screen.relay : null) : l.video
     if (relay) {
@@ -1467,7 +1691,26 @@ function producerState(l: Live): WindowsProducerState {
       picture = { source: l.sourceId, pout: relay.out, masks }
     }
   }
-  return { safe, live: l.phase === 'live' && !l.ended, hold, title: l.broadcast?.title || l.listing.title, chat: l.chat, rpc, micPipe, picture }
+  // The cut has to reach the camera relay before its approved private tile
+  // can also be labelled PROGRAM. Manual camera shots never get this flag.
+  const director = l.director?.view()
+  const programCamera = safe && !hold && !picture && l.director?.active && !l.director.moving &&
+    l.directorShot === 'camera' && l.directorHostReady && !l.camStale && running(l.capture) && source?.kind === 'camera'
+    ? director?.sources.find(x => x.kind === 'camera' && x.id === l.sourceId && x.ready && x.slot)?.slot
+    : undefined
+  return {
+    safe, live: l.phase === 'live' && !l.ended, hold, title: l.broadcast?.title || l.listing.title, chat: l.chat, rpc, micPipe, picture,
+    director, programCamera, feeds: l.directorFeeds, switching: !!l.director?.moving,
+    command: command => l.director?.command(command),
+    disarm: reason => l.director?.disarm(reason),
+    getBrand: async () => {
+      const a = thumbnailAccount()
+      return a ? agendaBrand(yt, a.id, a.name, () => {
+        const now = thumbnailAccount()
+        return now?.id === a.id && now.revision === a.revision
+      }) : { channel: '' }
+    }
+  }
 }
 
 function sendProducer(command: ProducerCommand): boolean {
@@ -1493,6 +1736,9 @@ function pushStrip(): void {
     l.producer?.sync()
     return
   }
+  connectDirector(l)
+  if (l.camStale && l.director?.active) l.director.disarm('Camera stopped updating. Director is off.')
+  l.director?.check()
   l.producer ??= new WindowsProducer(dataDir(), l.projectId, l.producerPlan, () => producerState(l), () => emit(l.projectId), sendProducer)
   const s = studioOf(l.projectId)
   stripDeck = deckFor(s)
@@ -1611,7 +1857,10 @@ async function stripAct(a: StripAction): Promise<void> {
   }
   switch (a.type) {
     case 'producer':
-      l.producer?.sync(a.action)
+      if (a.action.type === 'director' || a.action.type === 'directorSource') {
+        if (producerState(l).safe || (a.action.type === 'director' ? a.action.mode === 'off' : !a.action.on))
+          l.director?.act(a.action)
+      } else l.producer?.sync(a.action)
       return pushStrip()
     case 'switch':
       if (a.what === 'camera') return said(await setLayout(p, { camera: { on: a.on } }))
@@ -2173,6 +2422,11 @@ interface Live {
   strip: Reserved | null // the panels' strip kept on a screen while live (liveStripCore.ts)
   producerPlan?: { id: string; playlist: string }
   producer?: WindowsProducer
+  director?: WindowsDirector<ManualShot>
+  directorFeeds?: DirectorFeeds
+  directorShot?: 'camera' | 'screen'
+  directorHostReady?: boolean
+  restoreSceneAfterBreak?: boolean
   micHeardAt?: number // last observation of an active, unmuted Windows microphone
   // The dynamic display is wanted for this stream (kept at go-live, or by Reset dynamic display): the
   // watch puts it back when it goes (checkStrip). Off after "Restore my screen" and at the end.
@@ -2266,7 +2520,7 @@ const taglinePath = () => path.join(dataDir(), 'tagline.txt')
 // banner carries the tagline itself).
 function refreshTaglineLine(l: Live, s: Studio): void {
   try {
-    writeTagline(l.taglineFile, s.saved.settings.showTagline && !l.banner?.on ? s.saved.meta.tagline : '')
+    writeTagline(l.taglineFile, !l.directorShot && s.saved.settings.showTagline && !l.banner?.on ? s.saved.meta.tagline : '')
   } catch (e) {
     log(`the tagline line: ${errText(e)}`)
   }
@@ -2326,7 +2580,7 @@ function protectOff(l: Live): void {
   }
 }
 
-async function startCapture(l: Live, sourceId: string): Promise<void> {
+async function startCapture(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
   const cap0 = captureOf(sourceId)
   // the panels' strip kept on this screen: only the 16:9 part left of it is captured
   const crop = screenCropOf(sourceId, l, null)
@@ -2358,17 +2612,19 @@ async function startCapture(l: Live, sourceId: string): Promise<void> {
   const target = l.screen && layer?.stacked ? l.screen.relay : video
   if (l.screen && layer?.stacked) {
     await fillBackground(l, l.layout?.background ?? '#0d1017')
-    if (l.ended) return
+    if (l.ended || (transition && !transition.valid())) return
     showScreenLayer(l, true)
   }
   if (cap.kind === 'link') return startLinkStreamCapture(l, sourceId, target, layer)
   let since = 0
   try {
-    since = videoStatesOf(await l.helper.rpc.ask('audioState', {}, 5000)).find((v) => v.pipe === target.out.split('\\').pop())?.framesIn ?? 0
+    const state = videoStatesOf(await l.helper.rpc.ask('audioState', {}, 5000)).find((v) => v.pipe === target.out.split('\\').pop())
+    since = state?.framesIn ?? 0
+    if (transition && state) transition.since = since
   } catch {
     // Seeding just won't happen.
   }
-  if (l.ended) return
+  if (l.ended || (transition && (transition.since === undefined || !transition.valid()))) return
   // The drawing card (Details › Graphics cards): its D3D11 device for the capture, unless it failed once.
   const s = studioOf(l.projectId)
   const drawCard = cap.kind === 'test' || l.drawFallback ? null : drawCardOf(s.saved.settings.gpu.draw, liveCards, shareCardOf(liveCards, sharedMonitorOf(sourceId)))
@@ -2495,6 +2751,11 @@ function startCameraCapture(l: Live, sourceId: string): void {
 // offers Retry, Pick something else, and Show the last picture instead.
 
 function sourceLost(l: Live, what: LiveLostView['what'], why: string | null): void {
+  if (l.director?.directing) {
+    l.director.disarm('Shot lost. Director is off.')
+    return
+  }
+  if (l.director?.active) l.director.disarm('Source lost. Director is off.')
   const s = studioOf(l.projectId)
   l.lost = { what, headline: lostHeadline(what), shows: 'card', canLast: !!l.lastThumb, since: Date.now() }
   note(s, `${why && !/closed|went away|stopped/i.test(why) ? `${why} ` : ''}${lostHeadline(what)} Viewers see a holding card until you share something again.`)
@@ -2547,6 +2808,8 @@ async function takeBreak(project: Project, on: unknown): Promise<LiveResult> {
   if (!l) return { ok: false, error: 'Break shows on the stream once you’re live; the preview shows it now.' }
   if (on === true) {
     if (breaks.has(project.id)) return { ok: true }
+    l.restoreSceneAfterBreak = !!l.directorShot || l.director?.directing
+    await manualControl(l)
     breaks.add(project.id)
     l.producer?.sync()
     if (isRoomSource(l.sourceId)) pauseRoomProgram()
@@ -2563,7 +2826,9 @@ async function takeBreak(project: Project, on: unknown): Promise<LiveResult> {
     note(studioOf(project.id), ok ? 'Break: viewers see the Be right back card.' : 'Break: the card couldn’t be drawn; the last picture stays.')
   } else {
     if (!breaks.delete(project.id)) return { ok: true }
-    if (l.sourceId) await switchSource(l, l.sourceId)
+    if (l.restoreSceneAfterBreak) await applyLayoutLive(l, project, sceneOf(studioOf(project.id).saved).layout)
+    else if (l.sourceId) await switchSource(l, l.sourceId)
+    l.restoreSceneAfterBreak = false
     note(studioOf(project.id), 'Back from the break.')
   }
   emit(project.id)
@@ -2728,7 +2993,7 @@ function gpuViewFor(projectId: string, s: Studio | null): import('../shared/live
   })
 }
 
-async function switchSource(l: Live, sourceId: string): Promise<void> {
+async function switchSource(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
   const old = l.capture
   l.capture = null
   const camStop = l.camStop
@@ -2738,7 +3003,14 @@ async function switchSource(l: Live, sourceId: string): Promise<void> {
     kill(old)
     await exitOf(old, 2000)
   }
-  if (!l.ended) await startCapture(l, sourceId)
+  if (transition && isCameraSourceId(sourceId)) {
+    if (!transition.valid()) return
+    if (!l.screen && !isCameraSourceId(l.sourceId)) await fillBackground(l, '#101821')
+    const count = await directorRelayCount(l, 'camera')
+    if (count === null) return
+    transition.since = count
+  }
+  if (!l.ended && (!transition || transition.valid())) await startCapture(l, sourceId, transition)
 }
 
 function goLiveProblem(project: Project, sourceId: string | null): string | null {
@@ -3292,6 +3564,11 @@ async function applyQualityNow(l: Live, s: Studio, o: { audio?: boolean }): Prom
   const sizeChanged = fit.height !== run.settings.height || fit.fps !== run.settings.fps
   const rateChanged = kbps !== run.settings.kbps
   if (!sizeChanged && !rateChanged && !o.audio) return
+  if (l.director?.active || l.director?.moving) {
+    l.director.disarm('Quality changed. Director is off.')
+    await l.director.idle()
+    if (l.ended) return
+  }
   const next: LiveSettings = { ...run.settings, height: fit.height, fps: fit.fps, kbps }
   const words = sizeChanged ? `Changing to ${fit.id}…` : rateChanged ? 'Changing the bitrate…' : 'Fixing the sound’s sample rate…'
   const done = sizeChanged || rateChanged ? `Now sending ${fit.label} at ${kbps.toLocaleString('en-GB')} kbps. YouTube confirms viewers can see you.` : 'Sound fixed. YouTube confirms viewers can see you.'
@@ -3874,7 +4151,7 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
   const intro = introFor(run)
   const vertical = l.vertical?.start(l.pip?.rect, !!l.portraitCover || coverDesktop(l.layout, l.sourceId))
   const args = buildStreamArgs({
-    ...(vertical && { vertical }),
+    ...(vertical && { vertical: { ...vertical, host: l.directorHostReady } }),
     video: { kind: 'pipe', path: video.out, width: video.width, height: video.height },
     srcWidth: video.width,
     srcHeight: video.height,
@@ -3885,7 +4162,7 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
     audioHz: l.audioHz,
     encoder: step.encoder,
     encoderExtra: encoderStepArgs(step),
-    clock: settings.clock,
+    clock: !l.directorShot && settings.clock,
     fonts: LIVE_FONTS,
     // with a banner on, the tagline is in the banner (its "stream.tagline"), not a line over it; a
     // banner kept for another scene leaves the line in (its words are emptied while the banner shows)
@@ -4068,6 +4345,7 @@ async function pollYouTube(l: Live): Promise<void> {
 async function endLive(l: Live, error: string | null, words?: string): Promise<void> {
   if (l.ended) return
   l.ended = true
+  l.director?.dispose()
   l.producer?.dispose()
   if (isRoomSource(l.sourceId)) stopRoomProgram()
   l.keeper?.dispose()
@@ -4623,6 +4901,9 @@ const stageOn = new Map<string, { big: boolean }>()
 let stageFeed: StageFeed | null = null
 
 function stageCameraOf(projectId: string): string | null {
+  // The program and approved private captures own the cameras while
+  // directing. A saved-scene preview must not reopen a camera mid-cut.
+  if (live?.projectId === projectId && (live.director?.active || live.director?.moving)) return null
   const s = studioOf(projectId)
   const stage = stageOn.has(projectId) && visible.has(projectId)
   // the camera spot's camera (with nothing shared it is the whole picture): for the Camera panel and
@@ -4830,7 +5111,7 @@ function deviceKeyPressed(pid: string, action: string): void {
   const s = studioOf(pid)
   if (action.startsWith('cam:')) {
     const id = action.slice(4)
-    if (camPickOf(s) === id) return
+    if (camPickOf(s) === id && !live?.director?.active) return
     if (cameraHiddenTest(s)(action)) return // a hidden camera's key does nothing until it is unhidden
     if (!isCameraSourceId(id) || !cameraAvailable(id)) return note(s, `${hotkeyName(pid, action)} isn’t plugged in, so its shortcut can’t switch to it.`)
     void setCamera(p, id).then(
@@ -5062,7 +5343,7 @@ function applySettingsLive(project: Project, s: Studio, before: Readonly<LiveSet
     if (cameraEffectChanged(before.cam, next.cam) && cameraLayerOf(l)) {
       void restartCameraEffect(l).catch(() => note(s, 'The camera background could not be changed. Check the camera preview.'))
     }
-    if (next.clock !== before.clock && running(l.stream)) l.stream.stdin?.write(clockCommand(next.clock, l.vertical?.graph))
+    if (next.clock !== before.clock && running(l.stream) && !l.directorShot) l.stream.stdin?.write(clockCommand(next.clock, l.vertical?.graph))
     if (next.showTagline !== before.showTagline) refreshTaglineLine(l, s)
     // Desktop sound and Microphone switch in the running stream (applyLiveSound says how it went)
     if ((['desktopAudio', 'mic', 'micId'] as const).some((k) => next[k] !== before[k])) {
@@ -5709,8 +5990,11 @@ function coverDesktop(layout: LiveLayout | null, source: string | null): boolean
 // A layout change while live: what can change now does; the rest waits for the next stream.
 // `main`: what the picture is now (a screen or window, or with nothing shared the camera); it is
 // switched first, so the camera spot and the banner stay on with the new picture.
-async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main?: string | null): Promise<string[]> {
+async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main?: string | null, directed?: DirectedSwitch | 'restore'): Promise<string[]> {
   if (isRoomSource(l.sourceId)) return []
+  if (!directed) await manualControl(l)
+  const transition = directed === 'restore' ? undefined : directed
+  if (l.ended) return []
   const s = studioOf(project.id)
   const later: string[] = []
   const send = (cmd: string) => {
@@ -5724,19 +6008,20 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
     if (!wasCovered && l.vertical?.graph) send(portraitCoverCommand(true))
   }
   l.layout = structuredClone(next)
-  if (pic && pic !== l.sourceId) {
+  if (pic && (pic !== l.sourceId || (!running(l.capture) && !breaks.has(l.projectId)))) {
     // a new picture (startCapture works out its place and tilt from the new layout)
     if (l.pip?.proc && isCameraSourceId(pic) && pic === l.pip.sourceId) stopPip(l) // the spot's camera becomes the picture
-    await switchSource(l, pic)
+    await switchSource(l, pic, transition)
   } else {
     // the screen: its place and tilt are drawn by the capture, so a change restarts only that
     const px0 = livePixels(l, next)
     const layer = captureLayerOf(px0, next, l.sourceId, !!l.screen)
     if (JSON.stringify(layer) !== JSON.stringify(l.layer) && l.sourceId) {
       l.layer = layer
-      await switchSource(l, l.sourceId)
+      await switchSource(l, l.sourceId, transition)
     }
   }
+  if (l.ended || (transition && !transition.valid())) return later
   const px = livePixels(l, next)
   // the camera spot
   const p = l.pip
@@ -5858,7 +6143,7 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
   if (op === 'pick') {
     const to = s.saved.scenes.find((x) => x.id === r.id)
     if (!to) return { ok: false, error: 'There’s no such scene.' }
-    if (to.id === s.saved.sceneId && r.again !== true) return { ok: true, words: '' } // a hotkey pressed twice
+    if (to.id === s.saved.sceneId && r.again !== true && !liveFor(project)?.director?.active) return { ok: true, words: '' } // a hotkey pressed twice
     s.saved.sceneId = to.id
     // the screen or window this scene shares, if it is still there (screens and windows get new
     // numbers after a restart: then what is shared stays, and the note says so)

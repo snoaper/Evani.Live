@@ -980,7 +980,9 @@ function use(s: Session, u: Use, on: boolean): void {
 }
 
 // The Camera panel is showing the picked camera (or not).
+let previewRevision = 0
 export function previewCamera(sourceId: string | null, settings: CamSettings, on: boolean): void {
+  const revision = ++previewRevision
   if (headless) return
   if (!on || !sourceId) {
     if (session) use(session, 'preview', false)
@@ -988,6 +990,8 @@ export function previewCamera(sourceId: string | null, settings: CamSettings, on
   }
   void ensurePreviewServer()
     .then(() => {
+      // The panel may have closed or Director may now own this webcam.
+      if (revision !== previewRevision) return
       const s = sessionFor(sourceId, settings, 'preview')
       if (s) use(s, 'preview', true)
     })
@@ -1551,6 +1555,7 @@ export const phoneMicChoices = ():{ id: string; name: string }[] => [...phones.v
 export const pcMicNames = (): string[] => dshowMics
 
 export function stopPhoneCam(): void {
+  previewRevision++
   claims.clear()
   taps.clear()
   if (reopenTimer) clearTimeout(reopenTimer)

@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process'
 import { release } from 'node:os'
 import { fileURLToPath } from 'node:url'
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
+const dynamic = process.argv.includes('--dynamic')
 const local = process.argv.includes('--local')
-const file = local ? '.tmp/Evani-Studio.html' : '.tmp/Evani-Live.html'
+const file = dynamic ? '.tmp/Evani-Dynamic-Demo.html' : local ? '.tmp/Evani-Studio.html' : '.tmp/Evani-Live.html'
 const { outputFiles } = await build({
-  entryPoints: [local ? 'preview/local.tsx' : 'preview/demo.tsx'],
+  entryPoints: [dynamic ? 'preview/dynamic.tsx' : local ? 'preview/local.tsx' : 'preview/demo.tsx'],
   bundle: true,
   jsx: 'automatic',
   minify: true,
@@ -19,7 +20,7 @@ const read = (ext) => outputFiles.find((f) => f.path.endsWith(ext)).text
 mkdirSync('.tmp', { recursive: true })
 writeFileSync(
   file,
-  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src ${local ? "'self' " : ''}blob: mediastream:; connect-src ${local ? "'self'" : "'none'"}"><title>Evani Live · ${local ? 'Local studio' : 'Offline preview'}</title><style>${read('.css')}</style><div id="root"></div><script>${read('.js')}</script></html>`,
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; ${local ? "frame-src 'self'; " : ''}media-src ${local ? "'self' " : ''}blob: mediastream:; connect-src ${local ? "'self'" : "'none'"}"><title>Evani Live · ${dynamic ? 'Dynamic demo' : local ? 'Local studio' : 'Offline preview'}</title><style>${read('.css')}</style><div id="root"></div><script>${read('.js')}</script></html>`,
 )
 console.log('Built ' + file)
 

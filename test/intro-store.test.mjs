@@ -25,6 +25,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 // YouTube event, capture, or access to the user's real studio storage.
 const mocks = new Map([
   ['node:http', 'export let route; export const createServer = fn => ({listen(){route=fn}})'],
+  ['../src/main/codexAgenda', 'export const designCodexAgenda = async brief => ({headline:brief.title})'],
   ['../src/main/codexThumbnails', 'export const generateThumbnails = async title => [title, "second", "third"]'],
   ['node:os', 'export const homedir = () => __dirname'],
   [
@@ -402,4 +403,12 @@ test('only the current off-air studio may request a Codex thumbnail set', async 
   })
   h.setLive(true)
   assert.equal((await h.post(path, { title: 'Test' })).status, 409)
+})
+
+test('only the current studio can ask the subscription designer for an agenda style', async t=>{
+  const h=await fixture(t)
+  const path='/producer/agenda-style'
+  const brief={title:'Microphone test',topics:['Warm-up']}
+  assert.equal((await h.post(path,brief,{'x-evani-window':randomUUID()})).status,423)
+  assert.deepEqual((await h.post(path,brief)).json(),{style:{headline:brief.title}})
 })

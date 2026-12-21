@@ -391,6 +391,9 @@ export const stackPresent = (st: Pick<StreamStack, 'camera' | 'screen' | 'banner
 // the picture through. Changing the order is switching them on and off over stdin: no restart.
 export const overlayName = (id: LayerId, slot: number): string => `overlay@${id}${slot}`
 export const portraitCoverCommand = (on: boolean): string => `coverlay@portraitCover -1 enable ${on ? 1 : 0}\n`
+export const directorHostCommand = (on: boolean): string => `coverlay@directorHost -1 enable ${on ? 1 : 0}\n`
+export const taglineCommand = (on: boolean, custom = false): string =>
+  `c${TAGLINE_FILTER} -1 enable ${on ? 1 : 0}\n` + (custom ? `cdrawtext@portraitTagline -1 enable ${on ? 1 : 0}\n` : '')
 
 // The layers that are there, back to front.
 export const stackSlots = (order: readonly LayerId[], present: readonly LayerId[]): LayerId[] => {

@@ -121,44 +121,197 @@
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
-.ev-monitor .ep-top {
+/* Private studio furniture, outside every encoder canvas. */
+.ev-home > .ep-top {
   position: sticky;
   top: 0;
-  z-index: 2;
-  gap: 5px;
-  border-color: #41605a;
-  max-height: 300px;
+  z-index: 3;
+  flex: none;
+  width: 100%;
+  max-height: 43dvh;
   overflow: auto;
+  background: #161e26;
+  border-bottom: 1px solid #41605a;
+  color: #f6f8fc;
 }
-.ev-monitor .ep-top header button {
-  padding: 4px 10px;
+.ep-top header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 2%;
+  color: #becddd;
+  font-size: 15px;
 }
-.ev-producer ul:empty {
-  display: none;
+.ep-top header b {
+  color: white;
+  font-size: 18px;
 }
-.ev-producer ul li {
-  padding: 6px 0;
-  font-size: 14px;
-  border-top: 1px solid var(--line);
-}
-.ev-producer ul li:last-child {
-  padding-bottom: 0;
-}
-.ev-producer ul b {
-  font-size: 12px;
-  margin-right: 3px;
-}
-.ev-producer .ep-check {
-  color: #ffbf78;
-}
-.ev-producer .ep-chat {
-  color: #8fbdff;
-}
-.ev-producer .ep-try {
+.ep-top .ep-private {
   color: var(--mint);
 }
-@media (max-width: 820px) {
-  .ev-monitor .ep-top {
-    position: static;
+.ep-top .ep-size {
+  margin-left: auto;
+  display: flex;
+  gap: 3px;
+}
+.ep-top button {
+  padding: 5px 12px;
+  color: #e7eef6;
+  cursor: pointer;
+  background: #232e39;
+  font: 650 15px/1.35 system-ui;
+  border: 1px solid #425164;
+  border-radius: 7px;
+}
+.ep-top button:hover {
+  border-color: var(--mint);
+}
+.ep-top button[aria-pressed='true'] {
+  background: var(--mint);
+  color: #102824;
+}
+.ep-top ul:empty {
+  display: none;
+}
+.ep-top ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  border-top: 1px solid #35424e;
+  padding: 14px 2% 20px;
+}
+.ep-top li {
+  font-weight: 550;
+  line-height: 1.28;
+  letter-spacing: -0.012em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.ep-top li + li {
+  border-left: 1px solid #425164;
+  padding-left: 1.5vw;
+}
+.ep-top li:not(:last-child) {
+  padding-right: 1.5vw;
+}
+.ep-top ul b {
+  display: block;
+  font: 750 0.68em/1.4 system-ui;
+  margin-bottom: 4px;
+  letter-spacing: 0.03em;
+}
+.ep-top ul b:before {
+  content: '●';
+  font-size: 0.75em;
+  margin-right: 0.55em;
+}
+.ep-check {
+  color: #ffbf78;
+}
+.ep-chat {
+  color: #8fbdff;
+}
+.ep-try {
+  color: var(--mint);
+}
+@media (max-width: 1250px) {
+  .ep-top ul:has(li:nth-child(3)) {
+    grid-template-columns: 1fr;
   }
+  .ep-top ul li + li {
+    border-left: 0;
+    border-top: 1px solid #425164;
+    padding: 9px 0 0;
+    margin-top: 9px;
+  }
+  .ep-top ul b {
+    display: inline;
+    margin-right: 0.6em;
+  }
+}
+.ev-producer .ep-sources {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+}
+.ev-producer .ep-director {
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
+}
+.ev-producer .ep-sources button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ev-producer .ep-sources button[aria-pressed='true'] {
+  background: #143932;
+  color: var(--mint);
+  border-color: #347d69;
+}
+.ev-producer .ep-sources label {
+  cursor: pointer;
+  padding-block: 3px;
+}
+.ev-producer .ep-sources label strong {
+  color: var(--mint);
+}
+
+/* Presenter fills the available viewport even if the embedded browser
+   declines native full screen. Preserve alerts, live state and the exit. */
+.ev-home[data-presenter] > .ev-head,
+.ev-home[data-presenter] > .ev-demo:not(:has([role='alert'], .ev-intro-now, .ev-audio-status)),
+.ev-home[data-presenter] .ev-work > .ev-monitor,
+.ev-home[data-presenter] .ev-content > :is(.ev-dock, .ev-warning) {
+  display: none;
+}
+.ev-home[data-presenter] .ep-top:has(li) header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  background: #161e26;
+  opacity: 0;
+  pointer-events: none;
+}
+.ev-home[data-presenter] .ep-top:has(li):hover header,
+.ev-home[data-presenter] .ep-top:has(li) header:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ev-home[data-presenter] .ep-top:not(:has(li)):not(:has([role='status'])) {
+  display: none;
+}
+.ev-home[data-presenter] .ev-meta {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ev-home[data-presenter] .ev-meta span {
+  flex: 1;
+  min-width: 90px;
+}
+.ev-home[data-presenter] .ev-meta button {
+  padding: 8px;
+}
+@media (min-width: 821px) and (min-height: 640px) {
+  .ev-console[data-presenter] .ev-content:not(:has(.ev-inline)) {
+    min-width: 0;
+    padding-block: 12px 0;
+  }
+  .ev-console[data-presenter] .ev-content:not(:has(.ev-inline)) .ev-work > .ev-vertical-guide {
+    max-width: min(23vw, calc((100cqh - var(--meta-height, 56px)) * 9 / 16));
+  }
+}
+@media (min-width: 821px) and (max-height: 639px) {
+  .ev-console[data-presenter] .ev-content {
+    min-width: 0;
+    width: 96%;
+  }
+  .ev-console[data-presenter] .ev-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ev-console[data-presenter] .ev-work:has(> .ev-vertical-guide) {
+    grid-template-columns: minmax(0, 256fr) minmax(0, 81fr);
+  }
+}
+.ev-producer button[aria-pressed='true'] {
+  border-color: #4ac89b;
+  color: #58edbe;
 }

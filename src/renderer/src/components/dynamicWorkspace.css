@@ -1,0 +1,493 @@
+dialog.dw {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  background: #0d1117;
+  color: #f5f7fb;
+  font:
+    500 16px/1.35 system-ui,
+    sans-serif;
+  --mint: #48f3bc;
+  --line: #30404d;
+  color-scheme: dark;
+  overflow: auto;
+}
+.dw * {
+  box-sizing: border-box;
+}
+.dw > main {
+  min-height: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.dw > main > * {
+  flex: none;
+}
+.dw :is(.dw-bar, .dw-controls) {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: #171e27;
+  padding: 10px 1.65vw;
+}
+.dw .dw-bar {
+  border-bottom: 1px solid var(--line);
+}
+.dw .dw-bar b,
+.dw .dw-bar div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.dw .dw-bar b {
+  font-size: 21px;
+  letter-spacing: -0.04em;
+}
+.dw .dw-bar span {
+  border-left: 1px solid #536274;
+  padding-left: 14px;
+}
+.dw .dw-bar div {
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.dw .dw-bar svg {
+  color: var(--mint);
+}
+.dw :is(.dw-bar, .dw-controls) button {
+  color: inherit;
+  border: 1px solid #3b4859;
+  background: #212b37;
+  padding: 8px 14px;
+  font: 600 14px/1.35 system-ui;
+  cursor: pointer;
+  border-radius: 9px;
+}
+.dw .dw-bar button[aria-pressed='true'] {
+  color: var(--mint);
+  background: #143932;
+  border-color: #246751;
+}
+.dw :is(.dw-bar, .dw-controls) button:hover {
+  border-color: var(--mint);
+}
+.dw small,
+.dw .dw-body p,
+.dw .dw-body header span {
+  font-size: 14px;
+  color: #aab8ca;
+  margin: 0;
+}
+.dw .dw-cues {
+  padding: 14px 1.7vw 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  list-style: none;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  background: #161e26;
+}
+.dw .dw-cues li {
+  font-size: clamp(20px, 1.56vw, 32px);
+  line-height: 1.28;
+  font-weight: 550;
+  letter-spacing: -0.014em;
+  padding-right: 1.4vw;
+  text-wrap: pretty;
+}
+.dw .dw-cues li + li {
+  padding-left: 1.4vw;
+  border-left: 1px solid #455261;
+}
+.dw .dw-cues b {
+  display: block;
+  color: #ffbf78;
+  font-size: 0.73em;
+  margin-bottom: 0.3em;
+}
+.dw .dw-cues b:before {
+  content: '●';
+  font-size: 0.77em;
+  margin-right: 0.5em;
+}
+.dw .dw-cues li:nth-child(2) b {
+  color: #8fbdff;
+}
+.dw .dw-cues li:last-child b {
+  color: var(--mint);
+}
+.dw > main .dw-body {
+  flex: 1;
+  min-height: 375px;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  gap: clamp(14px, 1.6vw, 36px);
+  padding: 14px 2vw;
+}
+.dw .dw-desktop {
+  flex: 1;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  max-width: 1920px;
+}
+.dw .dw-wrap {
+  width: min(100cqw, calc((100cqh - 62px) * 16 / 9));
+}
+.dw .dw-wrap > header,
+.dw aside > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 32px;
+  gap: 8px;
+}
+.dw .dw-wrap > p {
+  padding-top: 7px;
+}
+.dw .dw-screen {
+  width: 100%;
+  aspect-ratio: 16/9;
+  container-type: inline-size;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 60% 52%, #fff5b4 0 10%, transparent 10.1%),
+    linear-gradient(160deg, transparent 58%, #066c6d 58.2%, #043e52),
+    linear-gradient(24deg, #0c7767 12%, #2ecda1 42%, #ffb56e 42.2%, #f38178);
+  background-size: cover;
+  background-position: center;
+}
+.dw .dw-wrap > .dw-screen {
+  border-radius: 14px;
+  outline: 1px solid #ffffff24;
+}
+.dw .dw-app {
+  width: 76%;
+  height: 77%;
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  color: #f7fcff;
+  background: #111821;
+  box-shadow: 0 2cqw 6cqw #07133166;
+  border-radius: 1.35cqw;
+  border: 0.1cqw solid #ffffff37;
+}
+.dw .dw-app header {
+  background: #232d3a;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.72cqw 1.4cqw;
+  touch-action: none;
+  cursor: grab;
+  height: 4.1cqw;
+}
+.dw .dw-app header:active {
+  cursor: grabbing;
+}
+.dw .dw-app header b {
+  display: flex;
+  gap: 0.45cqw;
+}
+.dw .dw-app header i {
+  display: block;
+  width: 0.94cqw;
+  height: 0.94cqw;
+  border-radius: 50%;
+  background: #ff7164;
+}
+.dw .dw-app header i + i {
+  background: #ffc662;
+}
+.dw .dw-app header i:last-child {
+  background: #4bd6a0;
+}
+.dw .dw-app header span {
+  font: 600 1.46cqw system-ui;
+  margin-right: 2.5cqw;
+  user-select: none;
+  color: #d9e2ec;
+}
+.dw .dw-app header span:last-child {
+  margin: 0;
+  color: #9daab9;
+}
+.dw .dw-app input {
+  font: 750 3.8cqw/1.14 system-ui;
+  letter-spacing: -0.035em;
+  color: #f7fcff;
+  text-align: center;
+  width: 89%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0.25cqw;
+  border-radius: 0.5cqw;
+}
+.dw .dw-app input:focus {
+  outline: 0.16cqw solid var(--mint);
+  background: #1b2735;
+}
+.dw .dw-pair {
+  display: flex;
+  gap: 1.6cqw;
+  width: 86%;
+  height: 49%;
+}
+.dw .dw-pair button {
+  flex: 1;
+  border-radius: 1cqw;
+  border: 0.19cqw solid transparent;
+  background: radial-gradient(ellipse at 42% 34%, #316963, #132c34);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font: 700 2.2cqw system-ui;
+  padding: 0.3cqw;
+  cursor: pointer;
+  color: inherit;
+  min-width: 0;
+}
+.dw .dw-pair button + button {
+  background: radial-gradient(ellipse at 42% 34%, #704e71, #30243e);
+}
+.dw .dw-pair button[aria-pressed='true'] {
+  border-color: var(--mint);
+}
+.dw .dw-pair svg {
+  height: 76%;
+  width: 78%;
+}
+.dw .dw-pair em {
+  font-style: normal;
+  color: var(--mint);
+  padding-left: 1cqw;
+}
+.dw .dw-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 86%;
+  padding-bottom: 1.7cqw;
+  font: 600 1.65cqw system-ui;
+  color: #bcc8d8;
+}
+.dw .dw-foot button {
+  font: 700 1.63cqw system-ui;
+  color: #0c241d;
+  background: var(--mint);
+  border: 0;
+  border-radius: 0.65cqw;
+  padding: 0.85cqw 1.7cqw;
+  cursor: pointer;
+}
+.dw .dw-body aside {
+  width: clamp(270px, 23vw, 570px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: center;
+  min-width: 0;
+}
+.dw aside header span {
+  color: var(--mint);
+}
+.dw .dw-viewer,
+.dw .dw-phone {
+  background: #030507;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  outline: 1px solid #fff3;
+  pointer-events: none;
+}
+.dw .dw-viewer {
+  width: 100%;
+  aspect-ratio: 16/9;
+  flex: none;
+}
+.dw .dw-tall {
+  min-height: 0;
+  display: flex;
+  gap: 1.2vw;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 8px;
+}
+.dw .dw-phone {
+  aspect-ratio: 9/16;
+  height: 100%;
+  max-width: 52%;
+  max-height: 42vh;
+}
+.dw .dw-viewer > svg,
+.dw .dw-phone > svg {
+  width: 100%;
+  height: 100%;
+}
+.dw .dw-break {
+  font: 660 1.3em system-ui;
+  text-align: center;
+}
+.dw .dw-controls {
+  border-top: 1px solid var(--line);
+  justify-content: center;
+}
+.dw .dw-controls button {
+  min-width: 106px;
+  min-height: 40px;
+}
+.dw .dw-controls button[aria-pressed='true'] {
+  background: var(--mint);
+  color: #08251c;
+  border-color: transparent;
+}
+@media (max-width: 900px) {
+  .dw .dw-bar div {
+    margin: 0;
+  }
+  .dw .dw-cues {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .dw .dw-cues li {
+    font-size: 18px;
+  }
+  .dw .dw-cues b {
+    display: inline;
+    margin-right: 10px;
+  }
+  .dw .dw-cues li + li {
+    padding: 0;
+    border: 0;
+  }
+  .dw > main .dw-body {
+    flex-direction: column;
+    flex: auto;
+    min-height: auto;
+  }
+  .dw .dw-desktop {
+    display: block;
+    container-type: normal;
+  }
+  .dw .dw-wrap {
+    width: 100%;
+  }
+  .dw .dw-body aside {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 64% 30%;
+    gap: 3%;
+  }
+  .dw .dw-tall {
+    grid-row: 1/4;
+    grid-column: 2;
+    max-height: 38vw;
+    margin: 0;
+    border: 0;
+    padding: 0;
+  }
+  .dw .dw-tall div + div {
+    display: none;
+  }
+  .dw .dw-phone {
+    max-width: 100%;
+  }
+  .dw .dw-bar button {
+    font-size: 12px;
+    padding: 8px;
+  }
+}
+.dw > main .dw-body {
+  min-height: 320px;
+}
+.dw .dw-body aside {
+  container-type: size;
+}
+.dw .dw-tall {
+  flex: 0 1 auto;
+  height: min(46cqh, 87cqw);
+  min-height: 0;
+}
+.dw .dw-phone {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: 100%;
+  width: auto;
+  max-height: none;
+  max-width: none;
+}
+.dw .dw-tall .dw-phone > .dw-screen {
+  min-width: 0;
+}
+.dw .dw-bar,
+.dw .dw-controls {
+  padding-block: 7px;
+}
+@media (min-width: 2600px) and (min-height: 1400px) {
+  .dw .dw-cues {
+    padding-block: 8px;
+    font-size: 28px;
+  }
+  .dw .dw-cues li {
+    font-size: 28px;
+  }
+  .dw > main .dw-body {
+    padding-block: 0;
+    gap: 2.6vw;
+  }
+  .dw .dw-wrap {
+    width: min(100cqw, calc(100cqh * 16 / 9));
+  }
+  .dw .dw-wrap > header,
+  .dw .dw-wrap > p {
+    display: none;
+  }
+  .dw .dw-screen {
+    outline-offset: -1px;
+  }
+  .dw .dw-viewer {
+    width: 100%;
+  }
+}
+@media (max-width: 900px) {
+  .dw .dw-body aside {
+    container-type: normal;
+  }
+  .dw .dw-tall {
+    height: 38vw;
+  }
+}
+@media (max-height: 780px) and (min-width: 901px) {
+  .dw .dw-bar,
+  .dw .dw-controls {
+    padding-block: 4px;
+  }
+  .dw .dw-cues {
+    padding-block: 7px;
+  }
+  .dw .dw-cues li {
+    font-size: 19px;
+  }
+  .dw > main .dw-body {
+    padding-block: 6px;
+    min-height: 310px;
+  }
+}
