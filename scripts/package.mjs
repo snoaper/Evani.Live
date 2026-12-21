@@ -23,6 +23,7 @@ const files = [
     'assets/evani-phonecam.jar',
     'assets/evani-phonecam.json',
     'dist/desktop.cjs',
+    'dist/camera',
     'dist/index.html',
     'dist/linkLane.cjs',
     'dist/roomService.cjs',

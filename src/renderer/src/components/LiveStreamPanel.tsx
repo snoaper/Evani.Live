@@ -43,7 +43,9 @@ import { watchLinkText } from '../../../shared/liveWatchLink'
 import { isLiveStep } from '../../../shared/liveGoLive'
 import { isTypingTarget } from '../../../shared/liveDevices'
 const goToProject = () => window.focus()
+import type { Destination } from './StudioHome'
 import LiveStudio, { EditDetails, EndConfirm, ReviewModal, clockWords, type Act, type Busy, type LiveTab } from './LiveStudio'
+import { VerticalStatus } from './WindowsVertical'
 import LiveGroup from './LiveGroup'
 import { ComputerSetup, ProjectSetup } from './LiveSetup'
 import { introCall } from './LiveIntroVideo'
@@ -98,7 +100,15 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
   const [busy, setBusy] = useState<Busy>({})
   const got = useRef(Date.now()) // when the last view arrived (the uptime counts on from it)
   const [, tick] = useState(0)
+  const [advanced, setAdvanced] = useState(false)
   const [tab, setTabState] = useState<LiveTab>(lastTab)
+  // Seed the shared list once, regardless of whether the host opens Setup or Studio first.
+  const sceneInit = useRef<string | null>(null)
+  useEffect(() => {
+    if (!visible || !view?.scene || view.projectId !== pid || view.lockedBy || view.scene.scenesReady || sceneInit.current === pid) return
+    sceneInit.current = pid
+    void api.liveScene(pid, { op: 'standard' }).catch(() => { sceneInit.current = null })
+  }, [pid, visible, view?.scene?.scenesReady, !!view?.scene, !!view?.lockedBy, view?.projectId])
   const setTab = (t: LiveTab) => {
     lastTab = t
     setTabState(t)
@@ -137,11 +147,18 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
   const [projectPage, setProjectPage] = useState<{n:number; sub:'setup'|'planner'|'scripts'; sheet?:'branding'|'scenes'|'deck'|'intro'}>()
   useEffect(() => {
     musicEngine.attach(pid)
-    return api.onIntroChanged(() => { void introCall({kind:'get'}) })
+    const refresh = () => { void introCall({ kind: 'get' }).catch(() => undefined) }
+    const unsubscribe = api.onIntroChanged(refresh)
+    refresh()
+    return unsubscribe
   }, [pid])
   useEffect(() => api.onNavigate(page => {
-    if (page === 'help') { void startTour(); return }
+    if (page === 'guests') { setTab('group'); return }
+    if (page === 'advanced') { setAsk(undefined); setAdvanced(true); setTab('studio'); return }
+    if (page === 'studio') setAdvanced(false)
+    if (page === 'help') { setAdvanced(true); void startTour(); return }
     if (['focus','minimize','maximize','restore'].includes(page)) return
+    if (['mic','camera','mixer','health','chat','share'].includes(page)) setAdvanced(true)
     if (page === 'apiKey') setLocateKey(true)
     if (page === 'computer' || page === 'youtube' || page === 'apiKey') {
       setTab('computer')
@@ -354,26 +371,38 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
   const planScene = planId ? (view.show?.plans.find((x) => x.id === planId)?.scene ?? null) : null
   const startScene = planScene ?? view.settings.startScene ?? ''
   const status = phase === 'starting' ? { word: 'Connecting', tone: 'connecting' } : live ? { word: `LIVE ${clockWords(uptime)}`, tone: 'live' } : phase === 'stopping' ? { word: 'Ending…', tone: 'connecting' } : phase === 'error' ? { word: 'Stopped', tone: 'offline' } : { word: 'Offline', tone: 'offline' }
-  // Review & go live: the starting scene goes on first (Project Setup › Show setup), then the review asks main.
-  const openReview = (sceneFor?: string) => {
-    const first = sceneFor ?? startScene
+  // Main prepares the same opening scene and intro for both Review and Codex.
+  const openReview = () => {
     setTab('studio')
-    act('review', async () => {
-      if (first === 'intro') await introCall({ kind: 'play' }).catch(() => undefined)
-      else if (first && view.scene?.scenes.some((x) => x.id === first) && first !== view.scene.sceneId) await api.liveScene(pid, { op: 'pick', id: first }).catch(() => undefined)
-      setReview(true)
-      return { ok: true }
-    })
+    setReview(true)
   }
-  const reviewOpen = !locked && (review || view.confirm?.kind === 'goLive')
+  const reviewOpen = !locked && ((review && !busy.answer) || view.confirm?.kind === 'goLive')
   const onFix = (what: 'share' | 'mic' | 'youtube') => {
     if (what === 'youtube') return setTab('computer')
     setTab('studio')
+    setAdvanced(true)
     setAsk((a) => ({ what, n: (a?.n ?? 0) + 1 }))
   }
 
+  const simple = tab === 'studio' && !advanced && !locked && !view.strip?.missing
+  const navigate = (to: Destination) => {
+    if (to === 'guests') setTab('group')
+    else if (to === 'settings') setTab('computer')
+    else if (to === 'project' || to === 'layout') {
+      setProjectPage((prev) => ({ n: (prev?.n ?? 0) + 1, sub: 'setup', sheet: to === 'layout' ? 'scenes' : undefined }))
+      setTab('project')
+    } else if (to === 'details') setDetails(true)
+    else if (to === 'advanced') {
+      setAsk(undefined)
+      setAdvanced(true)
+    } else {
+      if (to !== 'fullPreview') setAdvanced(true)
+      setAsk((prev) => ({ what: to, n: (prev?.n ?? 0) + 1 }))
+    }
+  }
   return (
-    <div className={`live-panel live-v3${narrow ? ' ls-narrow' : ''}`} data-test="live-panel" data-phase={phase} data-tab={tab} ref={panelRef}>
+    <div className={`live-panel live-v3${simple ? ' ev-simple' : ''}${narrow ? ' ls-narrow' : ''}`} data-test="live-panel" data-phase={phase} data-tab={tab} ref={panelRef}>
+      {!simple && <>
       <header className="live-head live-v3-head" data-test="live-head" ref={headRef}>
         <button type="button" className="live-help" onClick={() => startTour()} title="Set up Evani Live with Codex" aria-label="Set up Evani Live" data-test="live-help" data-tour="live-help">
           <span aria-hidden="true">?</span>
@@ -423,11 +452,11 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
 
       <nav className="live-v3-tabs" role="tablist" aria-label="Evani Live">
         {TABS.map((t) => (
-          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={`live-v3-tab${tab === t.id ? ' on' : ''}`} onClick={() => setTab(t.id)} data-test={`live-tab-${t.id}`}>
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={`live-v3-tab${tab === t.id ? ' on' : ''}`} onClick={() => {setAdvanced(false); setAsk(undefined); setTab(t.id)}} data-test={`live-tab-${t.id}`}>
             <span className="live-v3-tab-ico" aria-hidden="true">
               {t.icon}
             </span>
-            <span className="ellipsis">{t.label}</span>
+            <span className="ellipsis">{t.id === 'studio' && advanced ? 'Simple studio' : t.label}</span>
           </button>
         ))}
         {lockLive && locked && (
@@ -443,7 +472,9 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
           </button>
         )}
       </nav>
+      </>}
 
+      {view.vertical && <VerticalStatus output={view.vertical} open={view.watchUrl ? () => act('studio', () => api.liveOpen(pid, 'studio')) : undefined} />}
       {view.cameraStale && (
         <p className="live-cam-stale" role="status" data-test="live-cam-stale" title="No new camera picture for a few seconds. Evani Live is asking the camera for a fresh picture; the stream keeps going.">
           <span aria-hidden="true">⚠</span>
@@ -471,6 +502,12 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
         </p>
       )}
       {said && !error && <p className="info-line live-msg">{said}</p>}
+      {!locked && tab !== 'computer' && view.camera?.test.state === 'recording' && (
+        <p className="info-line live-msg" role="status" data-test="live-test-recording">
+          Local test video · {view.camera.test.note}
+          {view.camera.test.left < view.camera.test.seconds && ` ${view.camera.test.left} s`}
+        </p>
+      )}
       {view.phaseNote && !view.ended && streaming && <p className="muted small live-msg">{view.phaseNote}</p>}
 
       <div className="live-v3-body" role="tabpanel" data-test={`live-body-${tab}`}>
@@ -493,6 +530,8 @@ export default function LiveStreamPanel({ project, visible }: { project: Project
               onEnd={() => setEnding(true)}
               setTab={setTab}
               onEditDetails={() => setDetails(true)}
+              onEditScenes={() => navigate('layout')}
+              home={simple ? {navigate, status:status.word, dismiss:details || reviewOpen || ending || !!error} : undefined}
               ask={ask}
             />
           ))}

@@ -1,10 +1,21 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, protocol, safeStorage, session, type DesktopCapturerSource } from 'electron'
+import { createPlannerBridge } from './plannerBridge'
+import { configureWindowsProducerKey, windowsProducerKey } from './windowsProducerKey'
+import { configureWindowsSpeakingProfile } from './windowsSpeakingProfile'
+import { createWindowsLineupBuilder } from './windowsBuildLineup'
+import type { SpeakingRequest } from '../shared/speakingProfile'
+import { generateThumbnails } from './codexThumbnails'
+import { createThumbnailPicker } from './windowsPlanThumbnails'
+import { thumbCrop, PLAN_THUMB_W, PLAN_THUMB_H } from '../shared/liveShow'
+import type { PlannerRequest } from '../shared/plannerIPC'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, protocol, safeStorage, screen, session, type DesktopCapturerSource } from 'electron'
+import { segmentWindow } from './segmentWindow'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { selectProject, headless } from './store'
-import { registerLive, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost } from './liveStream'
+import { registerLive, studioLineup, applyProducerThumbnail, voicePlanningAvailable, registerPlanThumbnails, studioTools, setLiveUi, stopLive, liveStreamOnAir, expediteControlUpdate, askGroupGoLive, groupConnectionLost, producerDisconnected } from './liveStream'
 import { registerStreamDeck, initStreamDeck } from './streamDeck'
 import { endpoint, pipePrefix, readEndpoint, userData } from '../paths'
 import { registerMedia } from './assetProtocol'
@@ -146,9 +157,101 @@ async function start() {
     return !!state?.room?.members.find((m) => m.id === state.profile.id)?.permissions[kind]
   }
   const grants = { camera: 0, microphone: 0 }
+  const planningAllowed = () => !headless && voicePlanningAvailable() && !room.state()?.room
+  const keySettings = !headless && process.platform === 'win32'
+    ? configureWindowsProducerKey(process.env.LOCALAPPDATA, safeStorage)
+    : null
+  const studioURL = pathToFileURL(path.join(__dirname, 'index.html')).href
+  const canPrepare = () => !headless && process.platform === 'win32' && !exiting && !win.isDestroyed() &&
+    !win.webContents.isDestroyed() && !win.webContents.isCrashed() && win.webContents.getURL() === studioURL && !liveStreamOnAir()
+  if (!headless && process.platform === 'win32') {
+    segmentWindow.configure({
+      studio: win,
+      create: options => new BrowserWindow(options),
+      display: () => {
+        const here = screen.getDisplayMatching(win.getBounds())
+        return screen.getAllDisplays().find(d => d.id !== here.id) ?? here
+      },
+    })
+    screen.on('display-metrics-changed', () => segmentWindow.fit())
+    screen.on('display-removed', () => segmentWindow.fit())
+  }
+  handle('studio:lineup', studioLineup(project, canPrepare))
+  handle('studio:buildLineup', createWindowsLineupBuilder(() => canPrepare() && planningAllowed()))
+  handle('studio:segmentWindow', async (action: unknown, url?: unknown) => {
+    const status = (error?:string) => ({ open: segmentWindow.opened(), ready: segmentWindow.ready(), id: segmentWindow.sourceId(), error })
+    if (headless || process.platform !== 'win32' || win.webContents.getURL() !== studioURL)
+      return { open:false, ready:false, error:'Use the Windows studio to prepare a show window.' }
+    if (action === 'status') return status()
+    if (!canPrepare()) return status('Prepare links before starting the stream.')
+    try {
+      if (action === 'close') segmentWindow.close()
+      else if (action === 'show') {
+        if (!segmentWindow.bringForward()) return status('Prepare a show window first.')
+      } else if (action === 'prepare' || (action === 'preview' && typeof url === 'string')) {
+        await segmentWindow.prepare()
+        if (action === 'preview' && typeof url === 'string') await segmentWindow.navigate(url, canPrepare)
+      } else return status('Choose an HTTPS link to preview.')
+      return status()
+    } catch {
+      return status('Could not prepare the show window. Check the public HTTPS link and try again.')
+    }
+  })
+  handle('studio:openAIKey', (action: unknown, value?: unknown) => {
+    if (!keySettings || win.webContents.getURL() !== studioURL)
+      return { configured: false, saved: false, error: 'Open Producer settings in the Windows studio.' }
+    return keySettings(action, value)
+  })
+  const speakingSettings = !headless && process.platform === 'win32'
+    ? configureWindowsSpeakingProfile(process.env.LOCALAPPDATA, async () => {
+        const result = await dialog.showOpenDialog(win, {
+          title: 'Choose past stream transcripts',
+          properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+          filters: [{ name: 'Stream transcripts', extensions: ['txt', 'srt', 'vtt'] }],
+        })
+        return result.canceled ? undefined : result.filePaths
+      })
+    : null
+  handle('studio:speakingProfile', (request: SpeakingRequest) => {
+    if (!speakingSettings || win.webContents.getURL() !== studioURL)
+      return { error: 'Open Speak like me in the Windows studio.' }
+    return speakingSettings(request)
+  })
+  const planning = createPlannerBridge(planningAllowed, windowsProducerKey)
+  const thumbnails = createThumbnailPicker(
+    planningAllowed,
+    async (title) => {
+      const images = await generateThumbnails(title)
+      return images.map((url) => {
+        const image = nativeImage.createFromDataURL(url)
+        const { width, height } = image.getSize()
+        const crop = image.isEmpty() ? null : thumbCrop(width, height)
+        if (!crop) throw Error('Could not read the thumbnail from Codex.')
+        const fitted = image.crop(crop).resize({ width: PLAN_THUMB_W, height: PLAN_THUMB_H, quality: 'best' })
+        return 'data:image/jpeg;base64,' + fitted.toJPEG(90).toString('base64')
+      })
+    },
+    (target, data) => applyProducerThumbnail(project, target, data, planningAllowed),
+  )
+  handle('studio:makeThumbnails', thumbnails.generate)
+  handle('studio:chooseThumbnail', thumbnails.choose)
+  let planningMicUntil = 0
+  handle('studio:planVoice', async (request: PlannerRequest) => {
+    const result = await planning.receive(request, 'studio')
+    if (request?.type === 'begin' && result.active) planningMicUntil = Date.now() + 10000
+    if (request?.type === 'stop' || request?.type === 'offer') planningMicUntil = 0
+    return result
+  })
+  function endPlanning() {
+    planningMicUntil = 0
+    planning.stop()
+  }
+  win.webContents.on('render-process-gone', endPlanning)
+  win.webContents.on('destroyed', endPlanning)
   const fromStudio = (url: string) => url === win.webContents.getURL() && url.startsWith('file:')
   const allowMedia = (types: readonly string[]) => types.length > 0 && types.every((track) => {
     const kind = track === 'video' ? 'camera' : track === 'audio' ? 'microphone' : null
+    if (kind === 'microphone' && planningMicUntil > Date.now() && planningAllowed()) return true
     return !!kind && mayUse(kind) && grants[kind] > Date.now()
   })
   session.defaultSession.setPermissionRequestHandler((contents, permission, done, details) => {
@@ -243,6 +346,14 @@ async function start() {
       writeRoomProgram(kind, data)
   })
   win.webContents.on('render-process-gone', () => { if (activeGroup) groupConnectionLost(activeGroup) })
+  win.webContents.on('render-process-gone', producerDisconnected)
+  win.webContents.on('unresponsive', producerDisconnected)
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      endPlanning()
+      producerDisconnected()
+    }
+  })
   app.on('before-quit', () => { files.close(); room.disconnect(); localService?.close() })
   setLiveUi(win)
   onRequests((n) => send('studio:requests', n))
@@ -337,6 +448,7 @@ async function start() {
 }
 app.on('before-quit', () => {
   exiting = true
+  segmentWindow.close()
   listener?.close()
   if (locked && readEndpoint()?.id === address.id) fs.rmSync(endpoint, { force: true })
   if (locked) stopLive()

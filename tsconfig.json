@@ -22,6 +22,7 @@
   },
   "include": [
     "src",
+    "preview",
     "scripts/linkPipe.mjs"
   ]
 }

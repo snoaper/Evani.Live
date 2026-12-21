@@ -9,6 +9,9 @@
 // A layout with no camera, no banner and no tilt is "classic": the stream is built exactly as it
 // always was (one picture, fitted to the whole frame).
 
+import { cleanCrop, type CameraCrop } from './cameraFrame'
+import { isWebcamSourceId } from './phoneCam'
+
 export interface LayoutBox {
   x: number
   y: number
@@ -37,7 +40,9 @@ export interface LiveLayout {
   camera: {
     on: boolean
     sourceId: string | null // a camera (src/shared/phoneCam.ts) shown over the screen
+    secondId?: string // only the explicit Two cameras scene owns a second capture
     box: LayoutBox
+    crop?: CameraCrop // unset on saved layouts that fit the whole camera
   }
   banner: {
     on: boolean
@@ -138,7 +143,9 @@ export function cleanLayout(raw: unknown, base: LiveLayout = DEFAULT_LAYOUT): Li
     camera: {
       on: typeof cam.on === 'boolean' ? cam.on : base.camera.on,
       sourceId: cam.sourceId === null ? null : typeof cam.sourceId === 'string' && cam.sourceId.length <= 400 ? cam.sourceId : base.camera.sourceId,
-      box: cam.box !== undefined ? cleanBox(cam.box, base.camera.box) : base.camera.box
+      box: cam.box !== undefined ? cleanBox(cam.box, base.camera.box) : base.camera.box,
+      ...(cam.crop === null || (!base.camera.crop && (!cam.crop || typeof cam.crop !== 'object'))
+        ? {} : { crop: cleanCrop(cam.crop, base.camera.crop) })
     },
     banner: {
       on: typeof ban.on === 'boolean' ? ban.on : base.banner.on,
@@ -162,12 +169,14 @@ export function isClassicLayout(l: LiveLayout): boolean {
 // independent: with something shared the camera sits in its spot with it; with nothing shared, the
 // camera spot's camera fills the picture on its own.
 export function mainPictureOf(shareId: string | null, l: LiveLayout): string | null {
+  if (l.camera.secondId !== undefined) return cameraPairProblem(l, () => true) ? null : l.camera.sourceId
   if (shareId) return shareId
   return l.camera.on && l.camera.sourceId ? l.camera.sourceId : null
 }
 
 // The camera spot's camera while something else is the picture (one camera is never shown twice).
 export function spotCameraOf(l: LiveLayout, main: string | null, isCamera: (id: string) => boolean, available: (id: string) => boolean = () => true): string | null {
+  if (l.camera.secondId !== undefined) return null
   const id = l.camera.sourceId
   if (!l.camera.on || !id || !isCamera(id) || !available(id)) return null
   if (main && isCamera(main)) return null
@@ -223,6 +232,26 @@ export interface LiveScene {
 export const SCENES_MAX = 9
 export const SCENE_NAME_MAX = 40
 export const DEFAULT_SCENE_ID = 'main'
+export const PAIR_SCENE_ID = 'two-cameras'
+
+// Only this scene can restore a second camera. Ordinary layout patches (including presets) cannot
+// open another device. A broken saved pair stays in camera mode and is blocked at validation.
+export function pairLayout(primary: unknown, secondary: unknown): LiveLayout {
+  const l = cleanLayout({ order: ['screen', 'camera', 'banner'], camera: { on: true, box: FULL_BOX } })
+  l.camera.sourceId = isWebcamSourceId(primary) ? primary : null
+  l.camera.secondId = isWebcamSourceId(secondary) ? secondary : ''
+  return l
+}
+
+export function cameraPairProblem(layout: LiveLayout, visible: (id: string) => boolean): string | null {
+  const { on, sourceId, secondId } = layout.camera
+  if (secondId === undefined) return null
+  if (!on || !isWebcamSourceId(sourceId) || !isWebcamSourceId(secondId) || sourceId === secondId) {
+    return 'Choose two different webcams for Two cameras.'
+  }
+  if (!visible(sourceId) || !visible(secondId)) return 'Both webcams must be connected and visible for Two cameras.'
+  return null
+}
 export const defaultScenes = (): LiveScene[] => [{ id: DEFAULT_SCENE_ID, name: 'Main', layout: cleanLayout({}), share: null, hotkey: sceneKeyDefault(1) }]
 
 // The default keys: Ctrl+Alt+1…9. Not plain Ctrl+1…9, which browsers and many apps use to switch
@@ -275,8 +304,10 @@ export function cleanScenes(raw: unknown, taken: Iterable<string> = []): LiveSce
     if (!s || typeof s !== 'object' || !SCENE_ID.test(s.id) || out.some((x) => x.id === s.id)) continue
     let hotkey = s.hotkey === undefined ? null : cleanSceneKey(s.hotkey)
     if (hotkey && (others.has(hotkey) || out.some((x) => x.hotkey === hotkey))) hotkey = null
-    if (s.hotkey === undefined) pending.push(out.length)
-    out.push({ id: s.id, name: cleanSceneName(s.name) || 'Scene', layout: cleanLayout(s.layout), share: isShareId(s.share) ? s.share : null, hotkey })
+    const pair = s.id === PAIR_SCENE_ID
+    if (s.hotkey === undefined && !pair) pending.push(out.length)
+    const layout = pair ? pairLayout(s.layout?.camera?.sourceId, s.layout?.camera?.secondId) : cleanLayout(s.layout)
+    out.push({ id: s.id, name: cleanSceneName(s.name) || 'Scene', layout, share: !pair && isShareId(s.share) ? s.share : null, hotkey })
   }
   for (const i of pending) out[i].hotkey = freeSceneKey(out, others)
   if (!out.length) {
@@ -302,6 +333,30 @@ export const STANDARD_SCENES = [
 export type StandardSceneId = (typeof STANDARD_SCENES)[number]['id']
 export const isStandardScene = (id: unknown): id is StandardSceneId => STANDARD_SCENES.some((s) => s.id === id)
 
+// Keep the familiar starter order while respecting the host's own names, additions and removals.
+// The studio, project setup and Dynamic deck all read the same saved rows.
+export function orderedScenes<T extends Pick<LiveScene, 'id'>>(scenes: readonly T[]): T[] {
+  const first = STANDARD_SCENES.flatMap(s => scenes.filter(row => row.id === s.id))
+  return [...first, ...scenes.filter(row => !isStandardScene(row.id))]
+}
+
+export function sceneToolsFor(scenes: readonly Pick<LiveScene, 'id' | 'name'>[], id: string, live: boolean) {
+  const current = scenes.find(row => row.id === id)
+  const paired = id === PAIR_SCENE_ID
+  const solo = scenes.filter(row => row.id !== PAIR_SCENE_ID).length
+  const targets = orderedScenes(scenes).map(row => ({
+    id: row.id,
+    name: row.name,
+    canRemove: row.id === PAIR_SCENE_ID ? solo > 0 && !(live && paired) : solo > 1
+  }))
+  return {
+    id, name: current?.name ?? '', paired, targets,
+    canAdd: !!current && !paired && scenes.length < SCENES_MAX,
+    canRename: !!current,
+    canRemove: targets.some(row => row.id === id && row.canRemove)
+  }
+}
+
 // The camera fills the whole picture, in front of the shared screen (the banner stays on top).
 export const FULL_BOX: LayoutBox = { x: 0, y: 0, w: 1, h: 1 }
 
@@ -310,7 +365,7 @@ export function standardLayout(id: StandardSceneId, base: LiveLayout, cameraId: 
   if (id === 'screen-only') return cleanLayout({ camera: { on: false } }, base)
   if (id === 'camera-only') {
     const order = cleanOrder(['screen', 'camera', 'banner'])
-    return cleanLayout({ order, camera: { on: !!cam, sourceId: cam, box: FULL_BOX } }, base)
+    return cleanLayout({ order, camera: { on: !!cam, sourceId: cam, box: FULL_BOX, crop: null } }, base)
   }
   const off = cleanLayout({ camera: { on: false } }, base)
   const boxed = sameBox(base.camera.box, FULL_BOX) ? { ...CAMERA_CORNER_BOX } : base.camera.box
@@ -441,7 +496,10 @@ export function layoutPixels(o: { layout: LiveLayout; width: number; height: num
   const area = screenArea(l, W, H)
   const screen = evenRect(containRect(o.screenAspect, area))
   const tilt = l.screen.tilt.on && Math.abs(l.screen.tilt.deg) >= 0.5 ? tiltPlan({ content: { w: screen.w, h: screen.h }, box: area, deg: l.screen.tilt.deg, canvas: { w: W, h: H } }) : null
-  const camera = l.camera.on && o.cameraOk !== false ? evenRect(containRect(o.cameraAspect ?? 16 / 9, toPx(l.camera.box, W, H))) : null
+  const cameraBox = toPx(l.camera.box, W, H)
+  const camera = l.camera.on && o.cameraOk !== false
+    ? evenRect(l.camera.crop ? cameraBox : containRect(o.cameraAspect ?? 16 / 9, cameraBox))
+    : null
   const banner = l.banner.on ? evenRect(bannerRect(l, W, H)) : null
   if (banner) {
     // a docked strip sits flush on its edge (the even size may have taken a pixel off), and nothing
@@ -593,6 +651,7 @@ export function quadMatrix3d(w: number, h: number, quad: readonly (readonly [num
 // ---- Plain words for the tab and the Go live question ----
 
 export function layoutWords(l: LiveLayout, templateName: string | null): string {
+  if (l.camera.secondId !== undefined) return 'Two cameras side by side, stacked in portrait. No screen share.'
   if (isClassicLayout(l)) return 'The shared picture fills the stream'
   const parts = [l.screen.tilt.on ? `screen tilted ${Math.abs(l.screen.tilt.deg)}°` : 'screen']
   if (l.camera.on) parts.push('camera')

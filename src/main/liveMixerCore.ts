@@ -8,7 +8,7 @@
 //     exactly the set amount, with the set attack and release. Off is an exact x1.0;
 //   - every change while live is one line on ffmpeg's input (one line is taken every 0.1 s).
 
-import { DEFAULT_MIXER, channelGain, cleanVolume, type DuckSettings, type LiveMixer } from '../shared/liveMixer'
+import { DEFAULT_VOICE, DEFAULT_MIXER, channelGain, cleanVolume, type DuckSettings, type LiveMixer } from '../shared/liveMixer'
 
 export const DESK_VOLUME = 'volume@desk'
 export const MIC_VOLUME = 'volume@mic'
@@ -95,7 +95,10 @@ export function mixerChains(m: LiveMixer, at: MixerInputs, labels: { desktop: st
     } else out.push(`${pre}[${labels.desktop}]`)
   }
   if (at.mic !== null) {
-    const pre = `[${at.mic}:a]${AFMT},${MIC_VOLUME}=volume=${f(channelGain(m.mic), 4)}`
+    const voice=m.voice??DEFAULT_VOICE
+    const eq = `equalizer@bass=f=120:t=q:w=0.8:g=${voice.bass},equalizer@mid=f=1200:t=q:w=0.8:g=${voice.mid},equalizer@treble=f=6500:t=q:w=0.8:g=${voice.treble}`
+    const compressor = `acompressor@voice=threshold=0.063096:ratio=${voice.steady?4:1}:attack=8:release=250:makeup=${voice.steady?2:1}:knee=2`
+    const pre = `[${at.mic}:a]${AFMT},${eq},${compressor},${MIC_VOLUME}=volume=${f(channelGain(m.mic), 4)}`
     if (duck || duckMusic) {
       out.push(`${pre},asplit=2[${labels.mic}][mic_sc]`)
       // the gate reads pure digital silence (a muted mic) as open: a 1e-5 floor keeps it shut
@@ -134,6 +137,15 @@ export function mixerCommands(prev: LiveMixer, next: LiveMixer, has: MixerPresen
     if (a !== b) lines.push(cmd(target, 'volume', f(b, 4)))
   }
   if (has.desktop) vol(DESK_VOLUME, channelGain(prev.desktop), channelGain(next.desktop))
+  if (has.mic) {
+    const a=prev.voice??DEFAULT_VOICE,b=next.voice??DEFAULT_VOICE
+    for(const band of ['bass','mid','treble'] as const)if(a[band]!==b[band])lines.push(cmd('equalizer@'+band,'gain',f(b[band])))
+    if(a.steady!==b.steady){
+      if(!b.steady)lines.push(cmd('acompressor@voice','makeup','1'))
+      lines.push(cmd('acompressor@voice','ratio',b.steady?'4':'1'))
+      if(b.steady)lines.push(cmd('acompressor@voice','makeup','2'))
+    }
+  }
   if (has.mic) vol(MIC_VOLUME, channelGain(prev.mic), channelGain(next.mic))
   if (has.music) vol(MUSIC_VOLUME, cleanVolume(prev.music.volume), cleanVolume(next.music.volume))
   // turning on: the times and the ratio first, the threshold last (it is what starts the dip);

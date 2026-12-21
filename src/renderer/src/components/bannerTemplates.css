@@ -1,0 +1,27 @@
+.ev-template-library {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-size: 12px;
+}
+.ev-template-library > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ev-template-library :is(input, select, span) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ev-template-library button {
+  white-space: nowrap;
+}
+.ev-template-library button,
+.ev-template-library input,
+.ev-template-library select {
+  font: inherit;
+}
+.ev-template-library [role='status'] {
+  line-height: 1.35;
+}

@@ -1,0 +1,95 @@
+.ev-console .ev-banners {
+  grid-column: 1/-1;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+  min-width: 0;
+}
+.ev-console .ev-banners-head,
+.ev-banners-format {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ev-console .ev-banners button {
+  display: flex;
+  flex-direction: row;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-radius: 6px;
+  background: #24303b;
+  color: #e4edf7;
+  border: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 600;
+}
+.ev-console .ev-banners .ev-banners-open {
+  flex: 1;
+  gap: 6px;
+  padding: 3px 0;
+  background: transparent;
+}
+.ev-banners-open[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.ev-console .ev-banners-open span {
+  margin-left: auto;
+  font-weight: 500;
+}
+.ev-banners-body {
+  padding: 8px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+}
+.ev-console .ev-banners-body label {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 5px;
+  align-items: center;
+}
+.ev-console .ev-banners-body :is(input, select) {
+  min-width: 0;
+  font: inherit;
+  background: #131a23;
+  color: #eef5fb;
+  border: 1px solid #3c4654;
+  border-radius: 6px;
+  padding: 6px;
+}
+.ev-console .ev-banners-body input[type='color'] {
+  flex: none;
+  width: 32px;
+  height: 29px;
+  padding: 2px;
+  cursor: pointer;
+}
+.ev-banners-format select {
+  flex: auto;
+}
+.ev-console .ev-banners-body .ev-banners-show {
+  background: var(--mint);
+  color: #08251c;
+}
+.ev-console .ev-banners-body span {
+  font-size: 12px;
+  line-height: 1.35;
+}
+.ev-console .ev-banners button:enabled:hover {
+  filter: brightness(1.2);
+}
+.ev-console .ev-banners button:disabled {
+  cursor: default;
+}
+.ev-banners-body canvas {
+  width: 100%;
+  border-radius: 6px;
+  background: linear-gradient(120deg, #406561, #42546b 48%, #694858);
+}
+.ev-banners-body .ev-template-library {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}

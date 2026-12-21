@@ -5,12 +5,27 @@ function listen(channel:string, callback:Function) {
   ipcRenderer.on(channel, receive)
   return () => { ipcRenderer.removeListener(channel, receive) }
 }
+const buildLineup: import('./shared/lineupProducer').BuildLineup = (input) => invoke('studio:buildLineup', input)
 export const bridge = {
   project: () => invoke('studio:project'),
   guide: () => invoke('studio:guide'),
+  lineup: (request: import('./shared/windowsLineup').LineupRequest): Promise<import('./shared/windowsLineup').LineupResult> =>
+    invoke('studio:lineup', request),
+  buildLineup,
   onRequests: (fn:Function) => listen('studio:requests',fn),
   onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
   onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),
+  openAIKey: (action: 'status' | 'save' | 'remove', value?: string): Promise<{ configured: boolean; saved: boolean; error?: string }> =>
+    invoke('studio:openAIKey', action, action === 'save' ? value : undefined),
+  speakingProfile: (request: import('./shared/speakingProfile').SpeakingRequest): Promise<import('./shared/speakingProfile').SpeakingResponse> =>
+    invoke('studio:speakingProfile', request),
+  segmentWindow: (action: 'status' | 'prepare' | 'preview' | 'show' | 'close', url?: string): Promise<{open:boolean;ready:boolean;id?:string;error?:string}> =>
+    invoke('studio:segmentWindow', action, action === 'preview' ? url : undefined),
+  planVoice: (request: import('./shared/plannerIPC').PlannerRequest): Promise<import('./shared/plannerIPC').PlannerResponse> => invoke('studio:planVoice', request),
+  makeThumbnails: (title: string): Promise<string[]> => invoke('studio:makeThumbnails', title),
+  chooseThumbnail: (target: import('./shared/producerThumbnails').ThumbnailTarget, image: string): Promise<void> => invoke('studio:chooseThumbnail', target, image),
+  onProducerCommand: (fn: (command: import('./shared/windowsProducerIPC').ProducerCommand) => void) => listen('live:producerCommand', fn),
+  producerReply: (reply: import('./shared/windowsProducerIPC').ProducerReply): Promise<string | null> => invoke('live:producerReply', reply),
 
   roomSettings: (): Promise<{ url: string; name: string; hostingHere: boolean }> => invoke('room:settings'),
   roomState: (): Promise<import('./shared/liveRoom').RoomState | null> => invoke('room:state'),
@@ -48,8 +63,9 @@ export const bridge = {
   liveSetMeta: (projectId: string, meta: { title?: string; description?: string; tagline?: string }): Promise<import('./shared/liveStream').LiveResult> =>
     invoke('live:meta', projectId, meta),
   liveIntro: (op: Record<string, unknown>): Promise<unknown> => invoke('live:intro', op),
+  liveBackgroundVideo: (): Promise<{ id: string } | null> => invoke('live:backgroundVideo'),
   // "Save as default" / "Reset to defaults" (the Live tab's top right; src/main/liveStudioCore.ts LiveDefaults)
-  liveDefaults: (projectId: string, op: 'save' | 'reset'): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:defaults', projectId, op),
+  liveDefaults: (projectId: string, op: 'save' | 'reset' | 'restoreSettings'): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:defaults', projectId, op),
   // Live Studio's music player (src/shared/liveMusicPlayer.ts): its playlist (op.kind get, pick, remove,
   // move, clear), what it is doing (for the panels and the stream deck), its sound for the stream while
   // viewers hear it down the music pipe (16-bit stereo, 48 kHz), and the panels' play and stop.
@@ -60,7 +76,14 @@ export const bridge = {
   livePickThumbnail: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:pickThumbnail', projectId),
   liveGoLive: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:goLive', projectId),
   liveStop: (projectId: string): Promise<import('./shared/liveStream').LiveResult> => invoke('live:stop', projectId),
-  liveAnswer: (projectId: string, id: string, yes: boolean): Promise<import('./shared/liveStream').LiveResult> => invoke('live:answer', projectId, id, yes),
+  liveVerticalOptions: (projectId: string, confirmId: string): Promise<import('./shared/liveStream').LiveVerticalOptions> =>
+    invoke('live:verticalOptions', projectId, confirmId),
+  liveVerticalEvents: (projectId: string, confirmId: string, eventId?: string): Promise<import('./shared/liveStream').LiveVerticalEvents> =>
+    invoke('live:verticalEvents', projectId, confirmId, eventId),
+  liveVerticalPick: (projectId: string, confirmId: string, eventId: string): Promise<import('./shared/liveStream').LiveResult> =>
+    invoke('live:verticalPick', projectId, confirmId, eventId),
+  liveAnswer: (projectId: string, id: string, yes: boolean, withPoll?: boolean, listing?: import('./shared/liveSeo').StreamListing, vertical?: import('./shared/liveStream').LiveVerticalChoice): Promise<import('./shared/liveStream').LiveResult> =>
+    invoke('live:answer', projectId, id, yes, withPoll, listing, vertical),
 
   liveDownloadTool: (): Promise<import('./shared/liveStream').LiveResult> => invoke('live:downloadTool'),
   liveCheckTool: (): Promise<{ ok: boolean }> => invoke('live:checkTool'),
@@ -91,7 +114,7 @@ export const bridge = {
   liveTyping: (on: boolean): Promise<{ ok: true }> => invoke('live:typing', on),
   // The Layout panel (src/main/liveStream.ts): the scene's layout, the scenes, the banner.
   liveSetLayout: (projectId: string, patch: { layout?: unknown; preset?: 'full' | 'cameraLeft' | 'cameraRight' } | Record<string, unknown>): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:layout', projectId, patch),
-  liveScene: (projectId: string, op: { op: 'pick' | 'add' | 'rename' | 'remove' | 'key' | 'hold' | 'standard'; id?: string; name?: string; key?: string | null; on?: boolean }): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:scene', projectId, op),
+  liveScene: (projectId: string, op: { op: 'pick' | 'pair' | 'add' | 'rename' | 'remove' | 'key' | 'hold' | 'standard'; id?: string; name?: string; key?: string | null; on?: boolean; confirmed?: boolean; revision?: number }): Promise<{ ok: true; words: string } | { ok: false; error: string }> => invoke('live:scene', projectId, op),
   liveBanner: (
     projectId: string,
     patch: {

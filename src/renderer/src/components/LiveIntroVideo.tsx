@@ -5,9 +5,13 @@
 // never doubles it.
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../util'
+import type { IntroTemplate } from '../../../shared/introTemplates'
+import { IntroTemplates } from './IntroTemplates'
 
 export interface IntroView {
+  templates?: IntroTemplate[]
   ok: true
+  canceled?: true
   file: string | null
   name: string | null
   volume: number
@@ -40,6 +44,27 @@ export function useIntro(): IntroView | null {
     return () => window.removeEventListener(EVENT, on)
   }, [])
   return v
+}
+
+export function WindowsIntroTemplates({ intro, disabled }: { intro: IntroView | null; disabled: boolean }) {
+  const [problem, setProblem] = useState('')
+  if (!intro || intro.live) return null
+  return (
+    <>
+      <IntroTemplates
+        templates={intro.templates}
+        canSave={!!intro.file}
+        disabled={disabled || intro.armed || intro.playing}
+        edit={async action => {
+          const result = await introCall({ ...action, expectedUrl: intro.url, expectedVolume: intro.volume })
+          setProblem(result.ok ? '' : result.error)
+          if (!result.ok) await introCall({ kind: 'get' })
+          return result.ok
+        }}
+      />
+      {problem && <small role="alert">{problem}</small>}
+    </>
+  )
 }
 
 export function LiveIntroVideo(): React.JSX.Element {
@@ -95,6 +120,7 @@ export function LiveIntroVideo(): React.JSX.Element {
         </button>
       )}
       <span className="muted small">{v?.playing ? 'Playing in the stream' : v?.armed ? 'Plays as soon as you go live' : ''}</span>
+      <WindowsIntroTemplates intro={v} disabled={busy} />
       {err && <span className="small" style={{ color: 'var(--danger, #e66)' }}>{err}</span>}
     </div>
   )
@@ -110,6 +136,10 @@ export function LiveIntroStage(): React.JSX.Element | null {
     if (!el || !v) return
     el.volume = v.live ? 0 : Math.min(1, v.volume)
     el.muted = v.live
+    if (v.playing && !v.startedAt) {
+      el.pause()
+      return
+    }
     if (v.playing && v.startedAt) {
       const at = (Date.now() - v.startedAt) / 1000
       if (Math.abs(el.currentTime - at) > 1.5) el.currentTime = at

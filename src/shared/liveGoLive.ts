@@ -13,6 +13,7 @@
 
 import type { LiveLatency, LiveView } from './liveStream'
 import { isCameraSourceId } from './phoneCam'
+import { cameraPairProblem } from './liveLayout'
 import { POOR_AT } from './liveBitrate'
 
 export type LiveStep = 'share' | 'banner' | 'numbers' | 'golive'
@@ -47,7 +48,15 @@ export function readyChecks(v: LiveView): ReadyCheck[] {
   const cam = v.scene?.layout.camera
   const camOn = !!cam?.on && !!cam.sourceId
   const camTitle = (id: string) => v.camera?.choices.find((c) => c.id === id)?.title ?? v.scene?.cameras.find((c) => c.id === id)?.title ?? null
-  if (v.sourceId && isCameraSourceId(v.sourceId)) out.push({ id: 'share', name: 'What to share', state: camTitle(v.sourceId) ? 'ok' : 'bad', words: camTitle(v.sourceId) ?? 'The camera you picked isn’t plugged in.', ...(camTitle(v.sourceId) ? {} : { fix: { label: 'Pick something', action: 'share' as const } }) })
+  if (v.scene && cam?.secondId !== undefined) {
+    const cameras = v.scene.cameras
+    const error = cameraPairProblem(v.scene.layout, id => cameras.some(c => c.id === id))
+    out.push({ id: 'share', name: 'What to share', state: 'ok', words: 'Two cameras · No screen share' })
+    out.push(error
+      ? { id: 'camera', name: 'Cameras', state: 'bad', words: error, fix: { label: 'Check cameras', action: 'camera' } }
+      : { id: 'camera', name: 'Cameras', state: 'ok', words: `${camTitle(cam.sourceId!)} + ${camTitle(cam.secondId)}` })
+  }
+  else if (v.sourceId && isCameraSourceId(v.sourceId)) out.push({ id: 'share', name: 'What to share', state: camTitle(v.sourceId) ? 'ok' : 'bad', words: camTitle(v.sourceId) ?? 'The camera you picked isn’t plugged in.', ...(camTitle(v.sourceId) ? {} : { fix: { label: 'Pick something', action: 'share' as const } }) })
   else if (v.sourceId && (src || v.sourceId === 'test:bars' || !v.sources.length)) out.push({ id: 'share', name: 'What to share', state: 'ok', words: src ? src.title : v.sourceId === 'test:bars' ? 'The test picture (colour bars)' : 'Picked' })
   // A picked window that is gone (closed, or from before a restart: windows get new numbers) never
   // leaves Go live dead-ended: one click shares the whole screen instead and goes on to Go live.
@@ -61,7 +70,7 @@ export function readyChecks(v: LiveView): ReadyCheck[] {
     })
   else if (camOn) out.push({ id: 'share', name: 'What to share', state: 'ok', words: 'Your camera, filling the picture' })
   else out.push({ id: 'share', name: 'What to share', state: 'bad', words: 'Nothing picked yet.', fix: { label: 'Pick something', action: 'share' } })
-  if (camOn) {
+  if (camOn && cam?.secondId === undefined) {
     const c = v.scene?.cameras.find((x) => x.id === cam!.sourceId)
     out.push(c ? { id: 'camera', name: 'Camera', state: 'ok', words: c.title } : { id: 'camera', name: 'Camera', state: 'bad', words: 'The camera isn’t plugged in.', fix: { label: 'Check the camera', action: 'camera' } })
   }

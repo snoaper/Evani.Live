@@ -141,6 +141,7 @@ export interface LiveSaved {
   sourceId: string | null
   scenes: LiveScene[] // a screen layout each (src/shared/liveLayout.ts)
   sceneId: string
+  scenesReady?: true // the starter scenes have been installed, including any subsequent user edits
   banner: LiveBannerPrefs
   // What each picked window was (its program and title), so the same window is found again when it
   // comes back with a new number (after it or Evani.App restarts): refindWindow.
@@ -262,7 +263,7 @@ export function cleanSaved(raw: unknown): LiveSaved {
   // looks the same (the camera fills it), and picking a screen now keeps the camera.
   if (sourceId && isCameraSourceId(sourceId)) {
     const sc = scenes.find((s) => s.id === sceneId) ?? scenes[0]
-    sc.layout = cleanLayout({ camera: { on: true, sourceId } }, sc.layout)
+    if (sc.layout.camera.secondId === undefined) sc.layout = cleanLayout({ camera: { on: true, sourceId } }, sc.layout)
     sourceId = null
   }
   return {
@@ -277,6 +278,7 @@ export function cleanSaved(raw: unknown): LiveSaved {
     sourceId,
     scenes,
     sceneId,
+    ...(r.scenesReady === true && { scenesReady: true as const }),
     banner: cleanBannerPrefs(r.banner),
     windows: cleanKnownWindows(r.windows),
     ...(r.defaults ? defaultsField(r.defaults) : {})
@@ -350,12 +352,35 @@ export function withDefaults(saved: LiveSaved, d: LiveDefaults, o: { keepTicks?:
   if (saved.settings.hiddenCameras?.length) settings.hiddenCameras = structuredClone(saved.settings.hiddenCameras)
   else delete settings.hiddenCameras
   if (o.keepTicks) {
+    // On launch remember the latest intro choice, even when it postdates the
+    // default setup. An explicit reset still restores the saved defaults.
+    if (settings.startScene === 'intro' || saved.settings.startScene === 'intro' || saved.settings.introThen) {
+      for (const key of ['startScene', 'introThen'] as const) {
+        const value = saved.settings[key]
+        if (value) settings[key] = value
+        else delete settings[key]
+      }
+    }
     const strip = { ...settings.strip }
     if (saved.settings.strip?.hidden?.length) strip.hidden = [...saved.settings.strip.hidden]
     else delete strip.hidden
     settings.strip = strip
   }
-  const scenes = cleanScenes(structuredClone(d.scenes), Object.values(settings.hotkeys))
+  // Scene edits save immediately. On launch retain the edited collection and use the project's
+  // preferred starting scene if it still exists. Explicit Reset still restores the original copy.
+  const startingScenes = structuredClone(o.keepTicks && saved.scenesReady ? saved.scenes : d.scenes)
+  if (o.keepTicks && settings.introThen && !startingScenes.some((scene) => scene.id === settings.introThen)) {
+    // A scene added after saving defaults still needs to exist at handoff.
+    const target = saved.scenes.find((scene) => scene.id === settings.introThen)
+    if (target) startingScenes.push(target)
+  }
+  const scenes = cleanScenes(startingScenes, Object.values(settings.hotkeys))
+  if (o.keepTicks && saved.scenesReady) {
+    for (const key of ['startScene', 'introThen'] as const) {
+      const target = settings[key]
+      if (target && target !== 'intro' && !scenes.some(scene => scene.id === target)) delete settings[key]
+    }
+  }
   return {
     ...saved,
     settings,

@@ -8,6 +8,10 @@ The desktop runtime is [Electron](https://github.com/electron/electron) 44.5.1. 
 
 The Windows display helper uses [webview2-com](https://github.com/wravery/webview2-rs), the Microsoft WebView2 loader, windows-rs and the other crates listed in native/strip/Cargo.lock. See [native licenses](NATIVE-LICENSES.txt) and the [Microsoft WebView2 SDK](https://aka.ms/webview2).
 
+## Camera backgrounds
+
+The Windows app uses [MediaPipe Tasks Vision](https://www.npmjs.com/package/@mediapipe/tasks-vision) 1.5.0 with the [Selfie Segmenter model](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite) from Google. The WebAssembly runtime, model, LICENSE and NOTICE files are bundled in `dist/camera`. Inference runs locally. No camera images go to a segmentation service.
+
 ## scrcpy (adapted code in the phone camera server)
 
 - What it does in Evani Live: the Live Stream tab's phone camera. A small

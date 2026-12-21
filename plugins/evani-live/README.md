@@ -2,10 +2,21 @@
 
 Ask Codex **“Open Evani Live for this project.”** The standalone studio opens in its own window. It works on Windows x64 with Node.js 22.12 or later. Each project has its own scenes, title, planner, scripts and polls. One project can use the studio at a time. Close the window to switch projects.
 
+## Controls and voice
+
+- **Screen** opens a picker. Choose a picture, then **Use source**. **Guests** opens Group Studio. You decide whether to connect, invite people or share media there.
+- **Stream details** shows your thumbnail, title, description and visibility. Click **Edit** for the full text, replacement artwork and audience. **Output quality** shows resolution and frame rate, plus target bitrate offline or actual bitrate and drops on air. Open it for settings or diagnostics.
+- **Mic** controls the broadcast input. With it enabled, select **Check mic level** for a local input reading during rehearsal. On air the input meter runs while the simple studio is visible. This measures the selected input before mixing. Select the mic and adjust gain, desktop audio, ducking, voice compression and EQ in **Settings**. **Chat** shows messages, emoji and polls. Click a paired shared screen in **Sources** to switch to it. A device the window cannot identify or read shows an unavailable level.
+- Use the sliders in the header for advanced controls, device selection, readiness, music, chat and health. The gear opens Computer Setup. Use the studio tab to return.
+- Talk to Codex in the project chat or type your request there. The plugin uses its MCP connection. Dictation is separate from the broadcast mic. Your audience may hear spoken commands via that mic, desktop audio or room audio. Check all audio paths before saying anything private.
+- **Review & go live** opens the review. Only your final **Go live** click starts the broadcast.
+- On Windows, **Settings → Intro video → + Add video** remembers the file for this project. Keep the original in place. Expand the row to preview the clip or choose **After intro**. The clip plays once with its own sound before the selected scene and audio take over. **Skip intro** switches early. Check the opening scene in Review when using a show plan.
+- **Auto SEO** is on at each review, including Group Studio. It prepares the title, description and keyword tags from your saved details. Click the tag count to review them, or enter **Today’s topic** to replace the previous episode’s text and links. **Done** keeps edits for this broadcast only. Uncheck **Auto SEO** to use the saved text. You can also give Codex your topic in chat before opening Review.
+
 ## Rehearse
 
 1. Open **Computer Setup**. Check the streaming tool, microphone and camera. If FFmpeg is missing, use the built-in download button.
-2. In **Live Studio**, choose **Share source** and the test picture. Switch off the microphone, camera and desktop audio for a silent rehearsal.
+2. In **Live Studio**, choose **Screen** and the test picture. Switch off the microphone, camera and desktop audio for a silent rehearsal.
 3. Ask Codex to test the encoder or measure local delay. The delay test sends the picture to a receiver on this computer.
 4. Save scenes, add music, edit the layout and prepare your show. To use a planner or banner draft button, ask Codex **“Handle pending Evani Live requests.”** Drafts wait for up to 15 minutes. You review the banner preview in the studio.
 
@@ -37,9 +48,21 @@ Choose the account for your channel and review access on Google's page. Codex re
 
 Evani Live keeps the client and sign-in encrypted on this PC. Select the file only in the studio picker. Keep JSON, login codes and passwords out of chat. The optional API key can read public data but cannot authorize a broadcast.
 
+## Private planning and camera effects
+
+Open **Planner → Producer** before streaming. **Talk to Producer** starts a GPT-Live 1.2 audio call. Use **Draft my shows** and let Producer finish reading the ideas back. End the call, check times and agendas, then save the local drafts you want. Choose **Schedule on YouTube** separately. Planning uses your computer microphone and plays replies locally. Each conversation is limited to about $1 (just under 20 minutes).
+
+Use **Layout → Camera background** for local blur or a replacement image. Rehearse with the selected effect. The app saves a resized copy on this PC. Choose **Off** for the original picture.
+
+To use two local webcams on Windows, set the first one in **Computer Setup**, then open **Scenes → Set up two cameras**. Choose the second webcam and click **Use both cameras**. Both pictures appear side by side, or stacked in Evani’s custom portrait output. The desktop picture stays hidden. The audio mix stays the same. Switch scenes to return to a single camera or a screen share.
+
 ## Broadcast
 
 Verify the title, visibility, source, sound and camera before you click **Go live**. The initial setting is Unlisted, which means anyone with the link can watch. Pick Private for a private broadcast. The final confirmation is in the studio window. Use **End stream** there to stop. Closing a Codex conversation does not end a broadcast.
+
+For dual-format shows, choose **Add 9:16 · Find stream** in Review. Select the Studio event, then match the Vertical canvas settings. Choose YouTube Fit or Crop for a single upload. **Wide + custom 9:16** requires a separate vertical key assigned to the same event in Studio. Check the Studio previews and allow twice the upload bitrate. [Mobile Shorts viewers see portrait](https://support.google.com/youtube/answer/2474026?hl=en), while a regular phone watch page stays wide. [Scheduled shows are excluded from the vertical live feed](https://support.google.com/youtube/answer/13822251?hl=en).
+
+**Agenda** in the private Dynamic panel keeps notes and completion marks off the program. Enable Producer to send the PC microphone, current and next topics, stream title and recent viewer chat to GPT-Live 1.2. Screen input is optional. The private cues expire in 15 seconds. Producer stops near $20 estimated spend per broadcast. Both Producer modes need a host API key in `EVANI_OPENAI_API_KEY` or `OPENAI_API_KEY`. Never enter the key in chat.
 
 ## Stream together
 

@@ -1,0 +1,141 @@
+.ev-console .ev-intro {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+}
+.ev-console .ev-intro-line.ev-line {
+  flex-wrap: nowrap;
+  min-height: 24px;
+  gap: 8px;
+}
+.ev-console .ev-intro button {
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  font: inherit;
+  font-weight: 600;
+  color: #e6edf5;
+  background: #222b35;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ev-console .ev-intro button:hover:not(:disabled),
+.ev-console .ev-intro button:focus-visible {
+  color: var(--mint);
+  background: #173a32;
+}
+.ev-console .ev-intro button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.ev-console .ev-intro .ev-intro-add {
+  color: var(--mint);
+  background: #17332d;
+  font-size: 12px;
+}
+.ev-console .ev-intro .ev-intro-open {
+  display: flex;
+  justify-content: flex-start;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  background: transparent;
+  white-space: nowrap;
+}
+.ev-intro-open[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.ev-intro-open span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted, #b9c3cf);
+}
+.ev-console .ev-intro-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  font-size: 12px;
+  padding: 6px 0;
+}
+.ev-intro-body > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.ev-intro-title strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.ev-console .ev-intro-title span {
+  flex: none;
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+}
+.ev-intro-body button {
+  flex: 1;
+}
+.ev-console .ev-intro small {
+  display: block;
+  -webkit-line-clamp: unset;
+  white-space: normal;
+  overflow: visible;
+  line-height: 1.4;
+  color: #c3ceda;
+  font-size: 12px;
+}
+.ev-intro small[role='alert'] {
+  color: #ffd2a5;
+}
+.ev-demo .ev-intro-now {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid #416056;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+.ev-demo .ev-intro-now button {
+  color: var(--mint);
+  margin-left: 0;
+}
+.ev-intro-now strong {
+  color: #ffe3a3;
+}
+.ev-checkout .ev-review-intro {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  color: #dce5ec;
+  font-size: 12px;
+}
+.ev-review-intro span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ev-review-intro input {
+  accent-color: var(--mint);
+  margin: 0;
+}
+@media (min-width: 821px) and (max-height: 840px) {
+  .ev-console .ev-intro {
+    padding-top: 2px;
+  }
+  .ev-console .ev-intro-line.ev-line {
+    min-height: 21px;
+  }
+  .ev-console .ev-intro .ev-intro-add,
+  .ev-console .ev-intro .ev-intro-open {
+    padding-block: 3px;
+  }
+}

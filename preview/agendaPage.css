@@ -1,0 +1,126 @@
+.ev-monitor .ev-producer .eap-panel [role='group'] {
+  display: inline-flex;
+}
+.ev-monitor .ev-producer .eap-panel [aria-pressed]:first-child {
+  border-radius: 7px 0 0 7px;
+}
+.ev-monitor .ev-producer .eap-panel [aria-pressed]:last-child {
+  border-radius: 0 7px 7px 0;
+}
+.ev-monitor .ev-producer .eap-panel [aria-pressed='true'] {
+  background: #193832;
+  color: var(--mint);
+  border-color: #428577;
+}
+.ev-monitor .ev-producer .eap-panel [role='status'] {
+  color: #ffce90;
+}
+.ev-agenda-preview {
+  width: min(94vw, 1560px);
+  height: 91dvh;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid #485565;
+  border-radius: 15px;
+  background: #191f27;
+  color: #f5f8fc;
+  font:
+    550 14px/1.35 system-ui,
+    sans-serif;
+  overflow: hidden;
+  box-shadow: 0 20px 70px #0008;
+}
+.ev-agenda-preview[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.ev-agenda-preview::backdrop {
+  background: #060c14cd;
+}
+.ev-agenda-preview header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+.ev-agenda-preview strong {
+  margin-right: auto;
+  color: #6cf1ce;
+}
+.ev-agenda-preview strong[data-air='true'] {
+  color: #ff9087;
+}
+.ev-agenda-preview span {
+  color: #b6c3d2;
+  font-size: 13px;
+}
+.ev-agenda-preview button {
+  background: #242c36;
+  color: inherit;
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid #445063;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.ev-agenda-preview .eap-close {
+  background: #60e7c1;
+  border-color: transparent;
+  color: #0c2621;
+}
+.ev-agenda-preview button:hover {
+  border-color: #7effd7;
+  filter: brightness(1.1);
+}
+.ev-agenda-preview iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+@media (max-width: 650px) {
+  .ev-agenda-preview span {
+    display: none;
+  }
+  .ev-agenda-preview header {
+    padding: 8px;
+    gap: 6px;
+  }
+  .ev-agenda-preview button {
+    padding: 7px;
+    font-size: 12px;
+  }
+}
+.ev-monitor .ev-producer .eap-templates {
+  border-block: 1px solid var(--line);
+  padding-block: 7px;
+  min-width: 0;
+}
+.eap-templates summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #c8d6e5;
+}
+.eap-templates > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.ev-monitor .ev-producer .eap-templates :is(input, select) {
+  flex: 1 1 110px;
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  background: #10151b;
+  border: 1px solid #425164;
+  border-radius: 7px;
+  padding: 7px 8px;
+  font: inherit;
+}
+.ev-monitor .ev-producer .eap-templates p {
+  margin-top: 7px;
+}

@@ -4,6 +4,7 @@ import './themeColors.css'
 import './styles.css'
 import LiveStreamPanel from './components/LiveStreamPanel'
 import './studio.css'
+import { attachWindowsProducer } from './windowsProducerBridge'
 
 function Studio({ project }: { project: import('../../shared/types').Project }) {
   const [count, setCount] = useState(0)
@@ -21,6 +22,8 @@ function Studio({ project }: { project: import('../../shared/types').Project }) 
     </>
   )
 }
+const stopProducer = attachWindowsProducer(window.studio)
+window.addEventListener('pagehide', stopProducer, { once: true })
 window.studio.project().then((project) => {
   document.title = 'Evani Live · ' + project.name
   createRoot(document.getElementById('root')!).render(<Studio project={project} />)

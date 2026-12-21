@@ -34,7 +34,7 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
   for (const width of [1280, 700, 2560]) {
     win.setContentSize(width, Math.max(800, width / 2))
     for (const tab of ['studio', 'project', 'computer']) {
-      await js("document.querySelector('[data-test=live-tab-" + tab + "]')?.click()")
+      studioWindow(tab)
       await wait(350)
       const state = await js(
         "(()=>{const p=document.querySelector('.live-panel');return {width:innerWidth,tab:p?.dataset.tab,overflow:p?p.scrollWidth-p.clientWidth:-1,words:document.body.innerText.slice(0,200)}})()",
@@ -93,7 +93,7 @@ export async function checkWindow(win: BrowserWindow, dir: string) {
   // Exercise the same navigation messages as live_window, including changing
   // pages within a single tab. There is no generic DOM control exposed to MCP.
   for (const [page, target] of [
-    ['planner', 'lpl-planner'], ['scripts', 'lsc-scripts'], ['branding','lsu-branding-sheet'],
+    ['guests', 'live-group'], ['advanced', 'ls-controls'], ['planner', 'lpl-planner'], ['scripts', 'lsc-scripts'], ['branding','lsu-branding-sheet'],
     ['deck','lsu-deck-sheet'], ['scenes','lsu-scenes-sheet'], ['intro','lsu-intro-sheet'],
     ['apiKey','public-key-panel'], ['mixer','ls-mixer-body'], ['fullPreview','live-stage-big-view'],
     ['studio','live-studio'], ['computer','live-body-computer']

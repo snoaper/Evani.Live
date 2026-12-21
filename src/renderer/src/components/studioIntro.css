@@ -1,0 +1,62 @@
+.ev-native-intro {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  grid-column: 1 / -1;
+}
+section.ev-native-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.ev-native-intro .ev-line span {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ev-console .ev-native-intro .ev-line {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.ev-native-intro .ev-line input[role='switch'] {
+  flex-shrink: 0;
+}
+.ev-monitor .ev-native-intro button {
+  flex-shrink: 0;
+  padding: 4px 7px;
+  color: #51f8c7;
+  background: #19282c;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+}
+.ev-monitor .ev-native-intro button:hover:enabled {
+  background: #21423c;
+}
+.ev-monitor .ev-native-intro .ev-native-intro-open {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  padding: 3px 0;
+  background: none;
+  color: inherit;
+}
+.ev-native-intro-open:before {
+  content: '';
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  height: 5px;
+  width: 5px;
+  transform: rotate(-45deg);
+}
+.ev-native-intro-open[aria-expanded='true']:before {
+  transform: rotate(45deg);
+}
+.ev-native-intro video {
+  max-height: 120px;
+  width: 100%;
+  background: #000;
+  border-radius: 6px;
+}

@@ -12,6 +12,7 @@
 // Pure: no Electron (tests/phoneCam.test.mjs).
 
 import { z } from 'zod'
+import { cleanCrop, type CameraCrop } from '../shared/cameraFrame'
 import { PC_CAMERA_WORDS, phoneSourceId, webcamSourceId, type CamChoice, type CamControls, type PcCameraNote } from '../shared/phoneCam'
 
 // ---- The manifest ----
@@ -485,13 +486,31 @@ const even = (n: number) => Math.max(2, Math.round(n / 2) * 2)
 export interface CamCanvas {
   width: number
   height: number
+  crop?: CameraCrop
 }
+
+// Crop in the input's own pixels before scaling, even for large zooms. The
+// alpha mask is computed once, then reused for every frame of this capture.
+function croppedSpot(w: number, h: number, value: CameraCrop): string {
+  const { zoom, focusX, focusY, radius } = cleanCrop(value)
+  const width = `min(iw,ih*${w}/${h})/${zoom}`
+  const height = `min(ih,iw*${h}/${w})/${zoom}`
+  const fit = `crop='${width}':'${height}':(iw-ow)*${focusX}:(ih-oh)*${focusY}:exact=1,scale=${w}:${h}:flags=bicubic,setsar=1,format=rgba`
+  if (!radius) return fit
+  const r = Math.min(w, h) * radius / 100
+  const dx = `max(abs(X+0.5-W/2)-(W/2-${r}),0)`
+  const dy = `max(abs(Y+0.5-H/2)-(H/2-${r}),0)`
+  const mask = `clip(${r + 0.5}-hypot(${dx},${dy}),0,1)*255`
+  return `${fit},split[picture][mask];[mask]trim=end_frame=1,alphaextract,geq=lum='${mask}'[alpha];[picture][alpha]alphamerge=repeatlast=1,format=rgba`
+}
+
 export function fitFilter(w: number, h: number, turn: boolean, canvas?: CamCanvas | null): string {
   const W = even(w)
   const H = even(h)
   const fit = `${turn ? 'hflip,vflip,' : ''}scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`
   if (!canvas) return `${fit},format=nv12`
-  return `${fit},format=rgba,pad=${Math.max(W, even(canvas.width))}:${Math.max(H, even(canvas.height))}:0:0:color=black@0`
+  const spot = canvas.crop ? (turn ? 'hflip,vflip,' : '') + croppedSpot(W, H, canvas.crop) : fit + ',format=rgba'
+  return `${spot},pad=${Math.max(W, even(canvas.width))}:${Math.max(H, even(canvas.height))}:0:0:color=black@0`
 }
 const camPixFmt = (canvas?: CamCanvas | null): string => (canvas ? 'rgba' : 'nv12')
 
@@ -502,9 +521,13 @@ export function phoneCaptureArgs(o: { codec: 'h264' | 'h265'; width: number; hei
   return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-hwaccel', 'auto', '-fflags', 'nobuffer', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-use_wallclock_as_timestamps', '1', '-f', o.codec === 'h265' ? 'hevc' : 'h264', '-i', 'pipe:0', '-vf', fitFilter(o.width, o.height, o.turn, o.canvas), '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
 }
 
-export function webcamCaptureArgs(o: { name: string; width: number; height: number; fps: number; turn: boolean; output: string; canvas?: CamCanvas | null }): string[] {
+export function webcamCaptureArgs(o: { name: string; width: number; height: number; fps: number; turn: boolean; output: string; canvas?: CamCanvas | null; cover?: boolean }): string[] {
   if (/["\u0000-\u001f]/.test(o.name)) throw new Error('bad camera name')
-  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '64M', '-framerate', String(Math.round(o.fps)), '-i', `video=${o.name}`, '-vf', fitFilter(o.width, o.height, o.turn, o.canvas), '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
+  const { width: w, height: h } = o
+  const fit = o.cover
+    ? `${o.turn ? 'hflip,vflip,' : ''}crop='min(iw,ih*${w}/${h})':'min(ih,iw*${h}/${w})',scale=${w}:${h}:flags=bicubic,setsar=1,format=nv12`
+    : fitFilter(w, h, o.turn, o.canvas)
+  return ['-hide_banner', '-nostdin', '-loglevel', 'error', '-f', 'dshow', '-rtbufsize', '64M', '-framerate', String(Math.round(o.fps)), '-i', `video=${o.name}`, '-vf', fit, '-fps_mode', 'passthrough', '-flush_packets', '1', '-f', 'rawvideo', '-pix_fmt', camPixFmt(o.canvas), '-y', o.output]
 }
 
 // A webcam's small live preview: 8 JPEG pictures a second, each with its length (multipart).
@@ -528,7 +551,7 @@ export type TestAudio = { kind: 'pipe'; path: string; rate: number; channels: nu
 // the moment its first sample was taken (for this PC's microphone, the start ffmpeg reports for it,
 // micStartOf; for the phone's, the moment ffmpeg connects to it), so both streams start at 0 and
 // last the full length. ffmpeg's "info" level is what reports that start.
-export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h265' } | { kind: 'webcam'; name: string; encoder: string[] }; audio: TestAudio; seconds: number; output: string }): string[] {
+export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h265' } | { kind: 'webcam'; name: string; encoder: string[] } | { kind: 'effect'; encoder: string[] }; audio: TestAudio; seconds: number; output: string }): string[] {
   const phone = o.video.kind === 'phone'
   const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', phone ? 'info' : 'error']
   const audioArgs: string[] = []
@@ -543,8 +566,15 @@ export function testRecordArgs(o: { video: { kind: 'phone'; codec: 'h264' | 'h26
     if (o.audio) args.push('-map', '0:a:0', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000')
     args.push('-c:v', 'copy')
   } else {
-    if (/["\u0000-\u001f]/.test(o.video.name)) throw new Error('bad camera name')
-    args.push('-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${o.video.name}`, ...audioArgs, '-map', '0:v:0')
+    if (o.video.kind === 'effect') {
+      // Only composited pictures on stdin. Probe the first picture before opening
+      // the microphone so loading the model adds no silent lead-in or clock drift.
+      args.push('-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-f', 'mjpeg', '-framerate', '30', '-i', 'pipe:0')
+    } else {
+      if (/["\u0000-\u001f]/.test(o.video.name)) throw new Error('bad camera name')
+      args.push('-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${o.video.name}`)
+    }
+    args.push(...audioArgs, '-map', '0:v:0')
     if (o.audio) args.push('-map', '1:a:0', '-c:a', 'aac', '-b:a', '160k', '-ar', '48000')
     args.push(...o.video.encoder, '-pix_fmt', 'yuv420p')
   }

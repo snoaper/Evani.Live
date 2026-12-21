@@ -5,9 +5,9 @@
 //   - the signed-in channel (channels.list mine);
 //   - one reusable stream (liveStreams.insert, kept for next time): its RTMPS address and key;
 //   - a broadcast per go-live (liveBroadcasts.insert) with the chosen delay (ultraLow, low or
-//     normal), starting and ending itself when the picture starts and stops (autoStart, autoStop),
-//     viewer rewind (DVR) as chosen when it is made (YouTube refuses to change it once live, so it is
-//     never updated), no preview stage; bound to the stream (bind); its state (list) and an explicit end
+//     normal), starting when the picture arrives and optionally ending itself when it stops,
+//     viewer rewind (DVR) requested at creation and checked in the response, no preview stage,
+//     bound to the stream (bind), its state (list) and an explicit end
 //     (transition complete);
 //   - its title and description (update) and its thumbnail (thumbnails.set);
 //   - the live chat: read by polling liveChatMessages.list at the pace YouTube asks for (never
@@ -92,13 +92,20 @@ export function ytProblem(status: number, reason: string, message = '', byKey = 
   return m ? `YouTube said: ${m.slice(0, 200)}` : `YouTube answered with an error (${status}).`
 }
 
-async function call(c: YtClient, method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: unknown, raw?: { data: Uint8Array; type: string }): Promise<any> {
+async function call(
+  c: YtClient,
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  url: string,
+  body?: unknown,
+  options?: { data: Uint8Array; type: string } | { ifMatch?: string }
+): Promise<any> {
   const f = c.fetch ?? fetch
   const headers: Record<string, string> = { ...(await authHeaders(c)), Accept: 'application/json' }
+  if (options && 'ifMatch' in options && options.ifMatch) headers['If-Match'] = options.ifMatch
   let payload: BodyInit | undefined
-  if (raw) {
-    headers['Content-Type'] = raw.type
-    payload = raw.data as unknown as BodyInit
+  if (options && 'data' in options) {
+    headers['Content-Type'] = options.type
+    payload = options.data as unknown as BodyInit
   } else if (body !== undefined) {
     headers['Content-Type'] = 'application/json; charset=utf-8'
     payload = JSON.stringify(body)
@@ -141,6 +148,7 @@ const checkId = (id: string, what: string): string => {
   return id
 }
 const s = (v: unknown, max = 500): string => (typeof v === 'string' ? v.slice(0, max) : '')
+const videoTitle = (v: string) => [...v].slice(0, 100).join('')
 
 // ---- The channel ----
 
@@ -205,11 +213,23 @@ export function ingestUrlOf(raw: any): string | null {
   return `${addr}/${key}`
 }
 
+export function hasBlockingStreamIssue(reports: unknown): boolean {
+  return reports != null && (!Array.isArray(reports) ||
+    reports.some((r) => r?.severity !== 'info' && r?.severity !== 'warning'))
+}
+
 function streamOf(raw: any): YtStream | null {
-  const id = s(raw?.id, 128)
+  const id = raw?.id
   const url = ingestUrlOf(raw)
-  if (!ID.test(id) || !url) return null
-  return { id, ingestUrl: url, health: s(raw?.status?.healthStatus?.status, 40) || null, issues: healthIssuesOf(raw?.status?.healthStatus?.configurationIssues), status: s(raw?.status?.streamStatus, 40) || null }
+  if (typeof id !== 'string' || !ID.test(id) || !url) return null
+  const reports = raw?.status?.healthStatus?.configurationIssues
+  const issues = healthIssuesOf(reports)
+  // The display parser limits and deduplicates messages. Key assignment also
+  // needs to reject a later blocking error, or an unrecognizable severity.
+  if (hasBlockingStreamIssue(reports) && !issues.some((issue) => issue.severity === 'error')) {
+    issues.push({ type: 'configurationIssue', severity: 'error', words: 'Check the encoder settings in YouTube Studio.' })
+  }
+  return { id, ingestUrl: url, health: s(raw?.status?.healthStatus?.status, 40) || null, issues, status: s(raw?.status?.streamStatus, 40) || null }
 }
 
 // A stream that can be used again for every broadcast: its key stays the same.
@@ -225,9 +245,23 @@ export async function createStream(c: YtClient, title = 'Evani.Live Stream'): Pr
 }
 
 export async function getStream(c: YtClient, id: string): Promise<YtStream | null> {
-  const r = await call(c, 'GET', `${YT_API}/liveStreams?${q({ part: 'cdn,status', id: checkId(id, 'stream') })}`)
-  const item = Array.isArray(r?.items) ? r.items[0] : null
-  return item ? streamOf(item) : null
+  return (await getStreamsById(c, [id])).get(id) ?? null
+}
+
+// Check the two ingests together without doubling the normal API polling
+// budget. liveStreams.list may reorder or omit IDs. Never match by position.
+export async function getStreamsById(c: YtClient, ids: readonly string[]): Promise<Map<string, YtStream>> {
+  const wanted = new Set(ids.map((id) => checkId(id, 'stream')))
+  if (!wanted.size || wanted.size > 50) throw new YtError('Check the stream IDs.', 0, 'badId')
+  const r = await call(c, 'GET', `${YT_API}/liveStreams?${q({ part: 'cdn,status', id: [...wanted].join(',') })}`)
+  const result = new Map<string, YtStream>()
+  for (const raw of Array.isArray(r?.items) ? r.items : []) {
+    const stream = streamOf(raw)
+    if (!stream || !wanted.has(stream.id)) continue
+    if (result.has(stream.id)) throw new YtError('YouTube returned duplicate stream IDs.', 0, 'badStream')
+    result.set(stream.id, stream)
+  }
+  return result
 }
 
 // ---- The broadcast (what viewers see) ----
@@ -237,22 +271,23 @@ export interface BroadcastPlan {
   description: string
   privacy: YtPrivacy
   latency: YtLatency
-  dvr?: boolean // viewers can rewind: on unless false (written once, when the broadcast is made)
+  dvr?: boolean // request viewer rewind by default
+  enableAutoStop?: boolean // keep the event open after an encoder disconnect when false
   madeForKids?: boolean // YouTube's audience setting (Project Setup › Audience): not made for kids unless true
   record?: boolean // keep the replay on YouTube: on unless false (Project Setup › Playback)
   startAt?: Date
 }
 
-// The broadcast's settings: it starts when the picture arrives and ends when it stops, viewer rewind
-// (DVR) on unless the owner turned it off, recorded from the start, no preview stage, captions off.
-// DVR can only be chosen here: YouTube refuses to change it on a broadcast that is testing or live.
+// The broadcast starts when the picture arrives. Auto-stop and DVR default to on.
+// Recording starts with the broadcast, with no preview stage or closed captions.
+// Read the effective viewer rewind and latency settings back from YouTube.
 export function broadcastBody(p: BroadcastPlan): any {
   return {
-    snippet: { title: s(p.title, 100) || 'Live', description: s(p.description, 5000), scheduledStartTime: (p.startAt ?? new Date()).toISOString() },
+    snippet: { title: videoTitle(p.title) || 'Live', description: s(p.description, 5000), scheduledStartTime: (p.startAt ?? new Date()).toISOString() },
     status: { privacyStatus: p.privacy, selfDeclaredMadeForKids: p.madeForKids === true },
     contentDetails: {
       enableAutoStart: true,
-      enableAutoStop: true,
+      enableAutoStop: p.enableAutoStop !== false,
       enableDvr: p.dvr !== false,
       recordFromStart: p.record !== false,
       latencyPreference: p.latency,
@@ -272,12 +307,40 @@ export interface YtBroadcast {
   scheduledStart: string | null
   boundStreamId: string | null
   dvr: boolean | null // what YouTube has for viewer rewind (null: it didn't say)
+  latency?: YtLatency | null
+  madeForKids?: boolean | null
+  autoStart?: boolean | null
+  autoStop?: boolean | null
+  channelId?: string
+  scheduledEnd?: string | null
+  etag?: string
+  thumbnailUrl?: string | null
+}
+
+// Only a single, strong, opaque resource version can guard a calendar edit.
+function broadcastEtag(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const tag = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value
+  return /^[a-zA-Z0-9._~+/=-]{1,256}$/.test(tag) ? value : undefined
+}
+
+function broadcastThumbnail(thumbnails: any): string | null {
+  for (const size of ['medium', 'high', 'default', 'standard', 'maxres']) {
+    const url = thumbnails?.[size]?.url
+    if (typeof url !== 'string' || url.length > 2048 || !url.startsWith('https://i.ytimg.com/')) continue
+    if (URL.canParse(url) && new URL(url).origin === 'https://i.ytimg.com') return url
+  }
+  return null
 }
 
 function broadcastOf(raw: any): YtBroadcast | null {
-  const id = s(raw?.id, 128)
-  if (!ID.test(id)) return null
+  const id = raw?.id
+  if (typeof id !== 'string' || !ID.test(id)) return null
   const chat = s(raw?.snippet?.liveChatId, 200)
+  const latency = raw?.contentDetails?.latencyPreference
+  const declared = raw?.status?.selfDeclaredMadeForKids
+  const audience = typeof declared === 'boolean' ? declared : raw?.status?.madeForKids
+  const channelId = raw?.snippet?.channelId
   return {
     id,
     title: s(raw?.snippet?.title, 200),
@@ -286,8 +349,16 @@ function broadcastOf(raw: any): YtBroadcast | null {
     privacy: s(raw?.status?.privacyStatus, 20),
     liveChatId: /^[A-Za-z0-9_.-]{4,200}$/.test(chat) ? chat : null,
     scheduledStart: s(raw?.snippet?.scheduledStartTime, 40) || null,
+    scheduledEnd: s(raw?.snippet?.scheduledEndTime, 40) || null,
+    channelId: typeof channelId === 'string' && ID.test(channelId) ? channelId : undefined,
+    etag: broadcastEtag(raw?.etag),
+    thumbnailUrl: broadcastThumbnail(raw?.snippet?.thumbnails),
+    madeForKids: typeof audience === 'boolean' ? audience : null,
+    autoStart: typeof raw?.contentDetails?.enableAutoStart === 'boolean' ? raw.contentDetails.enableAutoStart : null,
+    autoStop: typeof raw?.contentDetails?.enableAutoStop === 'boolean' ? raw.contentDetails.enableAutoStop : null,
     boundStreamId: s(raw?.contentDetails?.boundStreamId, 128) || null,
-    dvr: typeof raw?.contentDetails?.enableDvr === 'boolean' ? raw.contentDetails.enableDvr : null
+    dvr: typeof raw?.contentDetails?.enableDvr === 'boolean' ? raw.contentDetails.enableDvr : null,
+    latency: latency === 'ultraLow' || latency === 'low' || latency === 'normal' ? latency : null
   }
 }
 
@@ -303,6 +374,16 @@ export async function bindBroadcast(c: YtClient, broadcastId: string, streamId: 
   const b = broadcastOf(r)
   if (!b) throw new YtError('YouTube didn’t confirm the broadcast and the stream were joined.', 0, 'badBind')
   return b
+}
+
+// The caller checks the binding still belongs to the failed setup. Omitting
+// streamId from liveBroadcasts.bind preserves the event and its watch URL.
+export async function unbindCalendarBroadcast(c: YtClient, id: string): Promise<void> {
+  const params = q({ id: checkId(id, 'broadcast'), part: 'id,contentDetails' })
+  const response = await call(c, 'POST', `${YT_API}/liveBroadcasts/bind?${params}`)
+  const details = response?.contentDetails
+  if (response?.id !== id || !details || typeof details !== 'object' || Array.isArray(details) || details.boundStreamId)
+    throw new YtError('Could not confirm the stream was detached. Check the event in YouTube Studio.', 0, 'unconfirmedUnbind')
 }
 
 export async function getBroadcast(c: YtClient, id: string): Promise<YtBroadcast | null> {
@@ -340,7 +421,7 @@ export async function revokeSignIn(token: string, f: typeof fetch = fetch): Prom
 
 // A new title or description: YouTube wants the whole snippet back, so the start time it has is kept.
 export async function updateBroadcastText(c: YtClient, current: YtBroadcast, change: { title?: string; description?: string }): Promise<YtBroadcast> {
-  const title = change.title !== undefined ? s(change.title, 100) : current.title
+  const title = change.title !== undefined ? videoTitle(change.title) : current.title
   const description = change.description !== undefined ? s(change.description, 5000) : current.description
   const r = await call(c, 'PUT', `${YT_API}/liveBroadcasts?${q({ part: 'snippet' })}`, {
     id: checkId(current.id, 'broadcast'),
@@ -498,6 +579,14 @@ export function chatPageOf(raw: any, quietPolls = 0): YtChatPage {
     messages.push({ id, author: clean(s(a.displayName, 120), 80) || 'Someone', text, at: Number.isFinite(at) ? at : Date.now(), owner: a.isChatOwner === true, ...(authorId && /^[A-Za-z0-9_-]{4,120}$/.test(authorId) ? { authorId } : {}), role })
   }
   const ended = Boolean(raw?.offlineAt)
+  // YouTube can put a running poll outside items, even on an empty page.
+  // Its current tally takes priority over an older copy in the event list.
+  const active = pollOfItem(raw?.activePollItem)
+  if (active?.active) {
+    const previous = polls.findIndex((poll) => poll.id === active.id)
+    if (previous !== -1) polls.splice(previous, 1)
+    polls.push(active)
+  }
   return { messages, items, ...(polls.length ? { polls } : {}), next: s(raw?.nextPageToken, 400) || null, waitMs: chatWaitMs(Number(raw?.pollingIntervalMillis), messages.length ? 0 : quietPolls), ended }
 }
 
@@ -678,8 +767,9 @@ export async function banFromChat(c: YtClient, liveChatId: string, channelId: st
 export async function startChatPoll(c: YtClient, liveChatId: string, question: string, options: readonly string[]): Promise<YtChatPoll> {
   if (!CHAT_ID.test(liveChatId)) throw new YtError('That isn’t a YouTube live chat.', 0, 'badId')
   const qt = clean(String(question ?? ''), 100)
-  const opts = options.map((o) => clean(String(o ?? ''), 35)).filter(Boolean).slice(0, 5)
-  if (!qt || opts.length < 2) throw new YtError('A poll needs a question and at least two answers.', 0, 'badPoll')
+  const opts = options.map((o) => clean(String(o ?? ''), 35)).filter(Boolean)
+  if (!qt || opts.length < 2 || opts.length > 4 || new Set(opts.map((o) => o.toLowerCase())).size !== opts.length)
+    throw new YtError('A poll needs a question and two to four different answers.', 0, 'badPoll')
   const r = await call(c, 'POST', `${YT_API}/liveChat/messages?${q({ part: 'snippet' })}`, {
     snippet: { liveChatId, type: 'pollEvent', pollDetails: { metadata: { questionText: qt, options: opts.map((optionText) => ({ optionText })) } } }
   })
@@ -692,6 +782,109 @@ export async function endChatPoll(c: YtClient, pollMessageId: string): Promise<v
 }
 
 // ---- Scheduled broadcasts and the video's category and tags ----
+
+// Unlike the planner's short list, the calendar must never treat one page as
+// the whole schedule. Stop on an inconsistent response or a runaway cursor.
+export async function listUpcomingCalendar(c: YtClient, status: 'upcoming' | 'active' = 'upcoming'): Promise<YtBroadcast[]> {
+  const invalid = () => new YtError('YouTube returned an incomplete schedule. Refresh the calendar.', 0, 'incompleteCalendar')
+  const events = new Map<string, YtBroadcast>()
+  const tokens = new Set<string>()
+  let pageToken: string | undefined
+  let total: number | undefined
+  const maxPages = 20, pageSize = 50
+  for (let page = 0; page < maxPages; page++) {
+    const params = q({
+      part: 'snippet,status,contentDetails',
+      broadcastStatus: status,
+      broadcastType: 'all',
+      maxResults: pageSize,
+      pageToken
+    })
+    const r = await call(c, 'GET', `${YT_API}/liveBroadcasts?${params}`)
+    const count = r?.pageInfo?.totalResults
+    if (count !== undefined) {
+      if (!Number.isSafeInteger(count) || count < 0 || count > maxPages * pageSize || (total !== undefined && count !== total)) throw invalid()
+      total = count
+    }
+    if (r?.items === undefined && total === 0 && !r?.nextPageToken && page === 0) return []
+    if (!Array.isArray(r?.items) || r.items.length > pageSize) throw invalid()
+    for (const raw of r.items) {
+      const event = broadcastOf(raw)
+      if (!event || !event.life || !event.privacy || !event.title || events.has(event.id)) throw invalid()
+      if (event.scheduledStart && !Number.isFinite(Date.parse(event.scheduledStart))) throw invalid()
+      events.set(event.id, event)
+    }
+    const next = r.nextPageToken
+    if (next === undefined || next === '') {
+      if (total !== undefined && total !== events.size) throw invalid()
+      const time = (b: YtBroadcast) => Date.parse(b.scheduledStart ?? '') || Infinity
+      return [...events.values()].sort((a, b) => time(a) - time(b) || a.id.localeCompare(b.id))
+    }
+    if (typeof next !== 'string' || !/^[!-~]{1,2048}$/.test(next) || tokens.has(next)) throw invalid()
+    tokens.add(next)
+    pageToken = next
+  }
+  throw invalid()
+}
+
+// liveBroadcasts.update requires scheduledStartTime for any snippet write.
+// Only send the edited parts. In particular YouTube does not allow changes
+// to selfDeclaredMadeForKids here, and writing contentDetails can reset captions.
+export async function updateCalendarBroadcast(
+  c: YtClient,
+  current: YtBroadcast,
+  d: { title: string; description: string; startAt: Date; privacy: YtPrivacy }
+): Promise<YtBroadcast> {
+  const id = checkId(current.id, 'broadcast')
+  const changed = () => new YtError('This broadcast changed on YouTube. Refresh the calendar before editing.', 412, 'calendarChanged')
+  if (!['created', 'ready'].includes(current.life)) throw changed()
+  if (!['private', 'unlisted', 'public'].includes(d.privacy)) throw new YtError('Choose a visibility.', 0, 'badPrivacy')
+  if (!d.title.trim() || [...d.title].length > 100 || [...d.description].length > 5000)
+    throw new YtError('Check the broadcast title and description.', 0, 'badListing')
+  const before = Date.parse(current.scheduledStart ?? '')
+  const after = d.startAt.getTime()
+  if (!Number.isFinite(before) || !Number.isFinite(after) || (before === 0 && after !== 0))
+    throw new YtError('This broadcast needs a scheduled start time in YouTube Studio.', 0, 'badSchedule')
+  const parts: string[] = []
+  const body: Record<string, unknown> = { id }
+  if (d.title !== current.title || d.description !== current.description || before !== after) {
+    const snippet: Record<string, string> = { scheduledStartTime: d.startAt.toISOString() }
+    if (d.title !== current.title) snippet.title = d.title
+    if (d.description !== current.description) snippet.description = d.description
+    if (before !== after && current.scheduledEnd) {
+      const duration = Date.parse(current.scheduledEnd) - before
+      const end = new Date(after + duration)
+      if (duration <= 0 || !Number.isFinite(end.getTime())) throw new YtError('Check the scheduled end time in YouTube Studio.', 0, 'badSchedule')
+      snippet.scheduledEndTime = end.toISOString()
+    }
+    parts.push('snippet')
+    body.snippet = snippet
+  }
+  if (d.privacy !== current.privacy) {
+    parts.push('status')
+    body.status = { privacyStatus: d.privacy }
+  }
+  if (!parts.length) return current
+  const etag = broadcastEtag(current.etag)
+  if (current.etag && !etag) throw changed()
+  const ifMatch = etag && (etag.startsWith('"') ? etag : `"${etag}"`)
+  let response
+  try {
+    response = await call(c, 'PUT', `${YT_API}/liveBroadcasts?${q({ part: parts.join(',') })}`, body, { ifMatch })
+  } catch (error) {
+    if (error instanceof YtError && error.status === 412) throw changed()
+    throw error
+  }
+  // The write response usually only includes the parts just written. Read
+  // the complete resource so the next edit uses the current resource ETag.
+  const saved = response?.snippet?.scheduledStartTime && response.status?.lifeCycleStatus && response.contentDetails
+    ? broadcastOf(response)
+    : await getBroadcast(c, id)
+  if (!saved || saved.id !== id || (current.channelId && saved.channelId !== current.channelId) ||
+      !saved.life || !saved.privacy || !saved.scheduledStart || saved.title !== d.title || saved.description !== d.description)
+    throw new YtError('Could not confirm the changes. Refresh the calendar before trying again.', 0, 'unconfirmedCalendar')
+  return saved
+}
 
 /** The channel's upcoming broadcasts (made in YouTube Studio or scheduled from the planner), soonest first. */
 export async function upcomingBroadcasts(c: YtClient): Promise<YtBroadcast[]> {
@@ -722,7 +915,7 @@ export async function updateScheduled(c: YtClient, id: string, d: { title: strin
   if (!['private', 'unlisted', 'public'].includes(d.privacy)) throw new YtError('That isn’t a YouTube privacy setting.', 0, 'badPrivacy')
   const r = await call(c, 'PUT', `${YT_API}/liveBroadcasts?${q({ part: 'snippet,status' })}`, {
     id: checkId(id, 'broadcast'),
-    snippet: { title: s(d.title, 100) || 'Live', description: s(d.description, 5000), scheduledStartTime: d.startAt.toISOString() },
+    snippet: { title: videoTitle(d.title) || 'Live', description: s(d.description, 5000), scheduledStartTime: d.startAt.toISOString() },
     status: { privacyStatus: d.privacy }
   })
   return broadcastOf(r)
@@ -735,10 +928,19 @@ export async function setBroadcastPrivacy(c: YtClient, id: string, privacy: YtPr
 }
 
 /** The broadcast's video: its title, description, category and tags (videos.update wants the whole snippet). */
-export async function setVideoDetails(c: YtClient, videoId: string, d: { title: string; description: string; categoryId: string; tags: readonly string[] }): Promise<void> {
-  if (!/^\d{1,3}$/.test(d.categoryId)) throw new YtError('That isn’t a YouTube category.', 0, 'badCategory')
+export async function setVideoDetails(c: YtClient, videoId: string, d: { title: string; description: string; categoryId: string | null; tags: readonly string[] }): Promise<void> {
+  const id = checkId(videoId, 'video')
+  // videos.update requires a category, even if only tags changed. When the
+  // owner left it at Default, retain YouTube’s choice for this exact video.
+  let categoryId = d.categoryId
+  if (categoryId === null) {
+    const result = await call(c, 'GET', `${YT_API}/videos?${q({ part: 'snippet', id, fields: 'items(id,snippet/categoryId)' })}`)
+    const video = Array.isArray(result?.items) ? result.items.find((v: { id?: string }) => v?.id === id) : null
+    categoryId = s(video?.snippet?.categoryId, 4)
+  }
+  if (!categoryId || !/^\d{1,3}$/.test(categoryId)) throw new YtError('Couldn’t confirm the YouTube category.', 0, 'badCategory')
   await call(c, 'PUT', `${YT_API}/videos?${q({ part: 'snippet' })}`, {
-    id: checkId(videoId, 'video'),
-    snippet: { title: s(d.title, 100) || 'Live', description: s(d.description, 5000), categoryId: d.categoryId, tags: d.tags.slice(0, 60).map((t) => s(t, 100)) }
+    id,
+    snippet: { title: videoTitle(d.title) || 'Live', description: s(d.description, 5000), categoryId, tags: d.tags.map((t) => s(t, 100)) }
   })
 }

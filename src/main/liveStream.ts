@@ -22,6 +22,7 @@
 //   - the delay check: a test picture through the same relay and encoder to a receiver on this
 //     computer, the burned-in clock read back;
 
+import { openingPoll, wantsOpeningPoll } from '../shared/openingPoll'
 import { app, dialog, globalShortcut, ipcMain, nativeImage, safeStorage, shell, systemPreferences, type BrowserWindow } from 'electron'
 import { MAC_CAMERA_SETTINGS_URL, cleanMacAccess, type MacCameraState } from '../shared/macCamera'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -60,6 +61,9 @@ import {
   FFMPEG_RELEASE,
   FFMPEG_ZIP,
   buildStreamArgs,
+  portraitCoverCommand,
+  directorHostCommand,
+  taglineCommand,
   canvasSize,
   captureArgs,
   clockCommand,
@@ -84,6 +88,10 @@ import {
   templateArgs,
   type EncoderName
 } from './liveStreamCore'
+import { portraitPairCommand } from './liveVerticalCore'
+import { cameraPairCapture } from './phoneCam'
+import { cameraPairProblem, pairLayout, PAIR_SCENE_ID, defaultScenes, isStandardScene, orderedScenes, sceneToolsFor } from '../shared/liveLayout'
+import { assignedTemplate, editCameraLibrary } from '../shared/cameraBackgrounds'
 import {
   SEED_AFTER_MS,
   audioStartOf,
@@ -95,6 +103,7 @@ import {
   newPipeName,
   sourcesFrom,
   thumbsOf,
+  croppedThumbOf,
   videoStartOf,
   videoStatesOf,
   windowsOf,
@@ -114,7 +123,20 @@ import type { LiveLockView, LiveScreenSizeView, LiveStripView, LiveComputerSetti
 import { computerPartOf, touchesComputer, withComputer } from '../shared/liveStream'
 import { BEHIND_AT, behindWords, effectiveKbps, fallingBehind, realtimeOf, recommendedKbps, type FallingBehind } from '../shared/liveBitrate'
 import { createStrip, type Reserved, type Strip } from './liveStrip'
-import { deckOf, deckPressOf, findStripBinary, FULLSCREEN_WORDS, mayHeal, mentionNames, mixerAfter, stripActionOf, stripFeedOf, stripMissingOf, stripMissingWords, stripSoundsOf, stripSplit, stripWords, STRIP_BANNER_LINES, type DeckButton, type StripMissing, type StripAction, type StripBannerLine, type StripEvent, type StripTools } from './liveStripCore'
+import { WindowsVerticalPicker, WindowsVerticalReview, WindowsVertical, VerticalError, verticalProblem, portraitFailed, redactDestinations } from './windowsVertical'
+import { sameDestination } from './verticalStreams'
+import { getStreamsById } from './youtubeLiveCore'
+import { WindowsProducer, type WindowsProducerState } from './windowsProducer'
+import { configureWindowsLineup } from './windowsLineup'
+import { windowsSpeakingProfile } from './windowsSpeakingProfile'
+import { rewriteScript } from './codexScript'
+import { agendaBrand } from './agendaBrand'
+import { WindowsDirector, type DirectorCandidate } from './windowsDirector'
+import { WindowsRun } from './windowsRun'
+import { segmentWindow } from './segmentWindow'
+import { DirectorFeeds, type DirectorInputs, type DirectorSourceInput } from './windowsDirectorFeeds'
+import type { ProducerCommand } from '../shared/windowsProducerIPC'
+import { deckOf, deckPressOf, findStripBinary, FULLSCREEN_WORDS, mayHeal, mentionNames, mixerAfter, readerSettingsOf, stripActionOf, stripFeedOf, stripMissingOf, stripMissingWords, stripSoundsOf, stripSplit, stripWords, STRIP_BANNER_LINES, type DeckButton, type StripMissing, type StripAction, type StripBannerLine, type StripEvent, type StripTools } from './liveStripCore'
 import {
   FFMPEG_TOOL_DIR,
   LIVE_FONTS,
@@ -154,6 +176,8 @@ import {
   createBroadcast,
   createStream,
   deleteBroadcast,
+  channelSubscribers,
+  liveViewers,
   getBroadcast,
   getStream,
   imageType,
@@ -193,13 +217,13 @@ import { beginRoomAudio, pauseRoomProgram, roomPresenter, roomProgramReady, star
 import { quickControl } from './quickControl'
 import { cameraAvailable, cameraCapture, cameraCaptureDiagnostics, cameraSettingsChanged, cameraTitle, cameraView, controlCamera, initPhoneCam, pcMicNames, phoneMicChoices, previewCamera, recheckPhone, recordTest, refreshCamera, rescanWebcams, startPhoneMic, stopPhoneCam, watchCameras } from './phoneCam'
 import { cameraHolderOf, cameraLockOf, createStaleGuard, lockedNoteOf, type CameraLock, type StaleGuard } from './camFeedCore'
-import { isCameraSourceId, phoneMicSerial, setHotkey, TEST_ACTION, MIC_DEFAULT_ACTION, MIC_MUTE_ACTION } from '../shared/phoneCam'
+import { cameraEffectChanged, cameraSettingsFor, migrateCameraBackground, isCameraSourceId, phoneMicSerial, setHotkey, TEST_ACTION, MIC_DEFAULT_ACTION, MIC_MUTE_ACTION } from '../shared/phoneCam'
 import { createStageFeed, PICK_GONE_NOTE, stagePick, type StageFeed, type StageFeedWant } from './liveStageFeedCore'
 import { STAGE_FPS_IDLE, STAGE_FPS_LIVE, stageFeedSize } from '../shared/liveStagePreview'
 import { screenCropFor, type ScreenCrop } from '../shared/liveScreenCrop'
 import { backgroundFrameArgs, cameraSpotChange, screenFeedArgs, stackEnableCommands, stackEnableState, stackMoveCommands, type CaptureLayer, type StackState, type StreamStack } from './liveStreamCore'
 import { followedCamera, nextStreamWords, scenesWithCamera } from '../shared/liveCameraFollow'
-import { withStandardScenes, DEFAULT_SCENE_ID, SCENES_MAX, cleanLayout, cleanSceneKey, cleanSceneName, freeSceneKey, isShareId, layoutPixels, mainPictureOf, newSceneId, applyPreset, LAYOUT_PRESETS, cameraTurnedOn, relayPlan, spotCameraOf, type LayoutPixels, type LayoutPreset, type LiveLayout, type Rect } from '../shared/liveLayout'
+import { withStandardScenes, DEFAULT_SCENE_ID, SCENES_MAX, cleanLayout, cleanSceneKey, cleanSceneName, freeSceneKey, isShareId, layoutPixels, mainPictureOf, newSceneId, applyPreset, presetOf, LAYOUT_PRESETS, cameraTurnedOn, relayPlan, spotCameraOf, type LayoutPixels, type LayoutPreset, type LiveLayout, type Rect } from '../shared/liveLayout'
 import { createSceneKeys, type SceneKeys } from './liveSceneKeysCore'
 import { deviceKeyTakenWords, deviceKeyWant, isDeviceSwitchAction, isMicSwitchAction, missingCameraName } from '../shared/liveDevices'
 import { hiddenCameraIds, hiddenCameraName, nextVisibleCamera, visibleCameras } from '../shared/liveHiddenCameras'
@@ -220,10 +244,13 @@ import { AUDIO_HZ_FALLBACK, fitPreset, isHardwareEncoder, kbpsFor, maxKbpsFor, p
 import { bannerParts, isPartLock } from '../shared/liveParts'
 import { cleanOwnNumbers, fieldOfKey, numberBindings, numberSlotsView, numberSourcesView, ownValues, withSlotChoices } from '../shared/liveNumbers'
 import type { LiveEncodeTestView } from '../shared/liveGpu'
-import { brbFrameArgs, lastFrameArgs, introStopCommands, introVolume, introVolumeCommand, type IntroInput } from './liveStreamCore'
+import { duplicateTemplate, templateLabel, TEMPLATE_LIMIT, type IntroTemplate } from '../shared/introTemplates'
+import { brbFrameArgs, lastFrameArgs, introMediaInfo, introStopCommands, introVolume, introVolumeCommand, type IntroInput } from './liveStreamCore'
+import { openingOf } from '../shared/liveOpening'
 import { addAssetHostHandler } from './assetProtocol'
 import { checkRelPath, resolveInProject } from './assetGuard'
 import { serveMediaFile } from './assetServe'
+import { registerCameraVideo } from './cameraVideo'
 import { ASSET_SCHEME } from '../shared/viewer'
 import { pollVotesWords } from './livePollCore'
 import type { DeckLiveIn } from './streamDeckCore'
@@ -247,6 +274,7 @@ import {
   keepPlanThumb,
   planThumbPath,
   planThumbStep,
+  PLANS_MAX,
   PLAN_THUMB_H,
   PLAN_THUMB_MAX_BYTES,
   PLAN_THUMB_W,
@@ -268,15 +296,20 @@ import {
   type ActivePoll,
   type LiveShow,
   type LiveShowView,
+  type StreamExtras,
   type ModAction,
   type PlannedStream,
   type PlanYtView,
   type RemoteEvent,
   type UseBroadcast
 } from '../shared/liveShow'
+import { reviewedListing, type StreamListing } from '../shared/liveSeo'
 import { checkPlanEvents, plansToCheck, reschedulePlan, schedulePlan, unschedulePlan, updatePlanEvent, useScheduledBroadcast, type PlanYtDeps, type PlanYtResult } from './livePlanYtCore'
 import { banFromChat, deleteChatMessage, endChatPoll, setVideoDetails, startChatPoll, upcomingBroadcasts, type YtChatPoll } from './youtubeLiveCore'
 import { draftPlanWithAi } from './liveShowAi'
+import { thumbnailBytes } from './producerThumbnails'
+import { publishThumbnail, storeThumbnail, thumbnailTarget } from './windowsPlanThumbnails'
+import type { ThumbnailTarget } from '../shared/producerThumbnails'
 
 type Handle =(channel: string, fn: (...args: any[]) => unknown) => void
 
@@ -423,10 +456,20 @@ function endHelper(h: Helper | null): void {
 
 // ---- Per project: what is kept (no secrets), the question, the notes, the AI ----
 
+type VerticalPick = Awaited<ReturnType<WindowsVerticalPicker['pick']>>
+interface ReviewQuestion {
+  view: LiveConfirm
+  vertical?: WindowsVerticalReview
+  picker?: WindowsVerticalPicker
+  picked?: (choice: VerticalPick) => void
+  run: (withPoll: boolean, listing?: StreamListing, vertical?: WindowsVertical) => Promise<void>
+}
+
 interface Studio {
   projectId: string
   saved: LiveSaved
-  confirm: { view: LiveConfirm; run: () => Promise<void> } | null
+  sceneList?: { snapshot: string; revision: number }
+  confirm: ReviewQuestion | null
   notes: string[]
   last: { phase: LivePhase; note: string; uptimeS?: number } | null // how the last stream ended here
   preview: { file: string; mtime: number; url: string } | null
@@ -451,7 +494,18 @@ function studioOf(projectId: string): Studio {
   // A fresh start opens in the owner's default setup, when one is saved ("Save as default"); the side
   // panel's camera ticks stay as they were last set (liveStudioCore.ts withDefaults).
   const d = saved.defaults
+  const pair = saved.scenes.find(sc => sc.id === PAIR_SCENE_ID)
   if (d) saved = withDefaults(saved, d, { keepTicks: true })
+  // Keep the host's pairing even if defaults predate it. Opening the studio is not permission to
+  // start both webcams. A single explicit scene pick reactivates the saved pair for this session.
+  if (pair && saved.scenes.length < SCENES_MAX && !saved.scenes.some(sc => sc.id === PAIR_SCENE_ID)) {
+    saved.scenes.push({ ...pair, hotkey: null })
+  }
+  if (saved.sceneId === PAIR_SCENE_ID) {
+    const solo = saved.scenes.find(sc => sc.id === 'camera-only') ?? saved.scenes.find(sc => sc.id !== PAIR_SCENE_ID)
+    if (!solo) saved.scenes.push({ ...defaultScenes()[0], hotkey: null })
+    saved.sceneId = solo?.id ?? DEFAULT_SCENE_ID
+  }
   // Computer Setup's settings are one for the whole computer: laid over the project's own. The first
   // project opened after the redesign gives the computer its starting values (nothing the owner set is lost).
   const c = computerSettings()
@@ -461,11 +515,17 @@ function studioOf(projectId: string): Studio {
   // (src/shared/liveCameraFollow.ts). Scenes made earlier with other cameras follow it from now on.
   const follow = scenesWithCamera(saved.scenes, followedCamera({ streamPick: showOf(projectId).extras.camera?.id, computer: saved.settings.cameraId }))
   if (follow.changed) saved = { ...saved, scenes: follow.scenes }
+  const scoped = migrateCameraBackground(saved.settings.cam, sceneOf(saved).layout.camera.sourceId ?? saved.settings.cameraId)
+  if (scoped !== saved.settings.cam) {
+    saved.settings = { ...saved.settings, cam: scoped }
+    keepComputer(saved.settings)
+  }
   s = { projectId, saved, confirm: null, notes: [], last: null, preview: null, delayMs: null, delayAt: null, checking: false }
   studios.set(projectId, s)
   if (follow.changed && !d) save(s)
   if (d) {
-    introFromDefaults(d)
+    // The local intro file and volume are saved immediately, including removal.
+    if (!fs.existsSync(introFile())) introFromDefaults(d)
     save(s)
   }
   return s
@@ -753,6 +813,7 @@ let pickerTimer: NodeJS.Timeout | null = null
 let refreshing = false
 let lastSources = 0
 let sources: LiveSource[] = []
+let windowIdentities = new Map<string, string>()
 let thumbs: Record<string, string> = {}
 let mics: LiveMic[] = []
 const visible = new Set<string>()
@@ -774,7 +835,15 @@ async function refreshSources(): Promise<void> {
   const [m, w, mc, ad] = await Promise.all([h.rpc.ask('monitors', {}), h.rpc.ask('windows', {}), h.rpc.ask('mics', {}), h.rpc.ask('adapters', {}).catch(() => null)])
   monitorList = monitorsOf(m)
   if (ad !== null) liveCards = liveCardsOf(adaptersOf(ad), [])
-  sources = [...sourcesFrom(monitorList, windowsOf(w)), TEST_SOURCE]
+  const windows = windowsOf(w)
+  // Only the dedicated Show window may represent this process. Never offer
+  // the studio, private panels, or another window with a similar title.
+  const linkId = segmentWindow.sourceId()
+  const show = windows.find(w => w.pid === process.pid && 'window:' + w.handle === linkId && !w.minimized)
+  sources = [...sourcesFrom(monitorList, windows.filter(w => w.pid !== process.pid)), TEST_SOURCE]
+  if (show && linkId) sources.push({ id: linkId, kind: 'window', title: 'Show window', width: show.width, height: show.height })
+  windowIdentities = new Map(windows.filter(x => x === show || (x.pid && x.pid !== process.pid && !x.minimized && x.exe && !/evani[-. ](live|shell|strip)/i.test(x.exe)))
+    .map(x => ['window:' + x.handle, JSON.stringify([x.pid, x.exe, x.cls])]))
   await refreshDisplays(h).catch((e) => log(`screen sizes: ${errText(e)}`))
   mics = micsOf(mc).map((x) => ({ id: x.id, name: x.isDefault ? `${x.name} (default)` : x.name }))
   lastSources = Date.now()
@@ -812,10 +881,18 @@ async function refreshThumbs(): Promise<void> {
   if (!ids.length || process.platform !== 'win32') return
   const h = pickerHelper()
   await h.rpc.ready
-  thumbs = thumbsOf(await h.rpc.ask('thumbs', { ids: ids.join(',') }, 30_000))
-  // the last picture of what is shared, kept for "Show the last picture instead" if it goes away
   const l = live
-  if (l && !l.ended && !l.lost && l.sourceId && thumbs[l.sourceId]) l.lastThumb = thumbs[l.sourceId]
+  const source = l?.sourceId
+  const cropRight = l?.cropRight
+  const crop = source && cropRight ? { cropId: source, cropRight } : {}
+  const raw = await h.rpc.ask('thumbs', { ids: ids.join(','), ...crop }, 30_000)
+  thumbs = thumbsOf(raw)
+  // The fallback still can be put on air. Never use a whole-monitor picker
+  // image of the private strip, even if a stale request arrives late.
+  if (l && l === live && !l.ended && !l.lost && source && l.sourceId === source && l.cropRight === cropRight) {
+    const last = cropRight ? croppedThumbOf(raw) : thumbs[source]
+    if (last) l.lastThumb = last
+  }
 }
 
 function schedulePicker(ms: number): void {
@@ -1115,8 +1192,15 @@ function cropShare(sourceId: string | null, crop: ScreenCrop | null): { w: numbe
   return crop && mon ? { w: crop.width / mon.width, h: crop.height / mon.height } : null
 }
 
+function clearPrivateReader(l: Live): void {
+  l.readerToken = undefined
+  l.readerRequest = undefined
+}
+
 async function releaseStrip(l: Live): Promise<void> {
   l.stripWant = false
+  clearPrivateReader(l)
+  l.producer?.sync()
   stripMissing = null
   if (!l.strip) return
   l.strip = null
@@ -1224,6 +1308,7 @@ async function followStrip(l: Live, strip: Reserved['strip']): Promise<void> {
   if (!l.strip) return
   const m = l.strip.monitor
   l.strip = { ...l.strip, strip, region: { x: m.x, y: m.y, width: Math.max(0, strip.x - m.x), height: m.height } }
+  pushStrip() // hide private text before changing the panel position or capture crop
   void stripRun?.panels(strip)
   await followStripCapture(l)
   emit(l.projectId)
@@ -1247,6 +1332,7 @@ async function rebuildStrip(l: Live, why: StripMissing | 'reset'): Promise<{ ok:
   if (!st) return { ok: false, error: 'The dynamic display is only on Windows.' }
   const s = studioOf(l.projectId)
   stripBusy = true
+  pushStrip()
   emit(l.projectId)
   log(`dynamic display: ${why === 'reset' ? 'Reset pressed' : `putting it back (${why})`}`)
   try {
@@ -1345,15 +1431,63 @@ function deckFor(s: Studio): DeckButton[] {
   const set = s.saved.settings
   const picked = camPickOf(s)
   const cams = visibleCameras(cameraView(picked, set.cam).choices, set.hiddenCameras, picked)
-  return deckOf({
-    scenes: s.saved.scenes.map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey ?? null })),
+  const l = live?.projectId === s.projectId && !live.ended ? live : null
+  const intro = introPlaying(l)
+  const paused = breaks.has(s.projectId)
+  const scenes = orderedScenes(s.saved.scenes)
+  const deck = deckOf({
+    scenes,
     sceneId: s.saved.sceneId,
     presets: LAYOUT_PRESETS,
+    preset: presetOf(sceneOf(s.saved).layout),
     cameras: cams.map((c) => ({ id: c.id, title: c.title, key: set.hotkeys[`cam:${c.id}`] ?? null, active: c.id === picked })),
     micOn: set.mic,
     micKey: set.hotkeys[MIC_MUTE_ACTION] ?? null,
     hidden: set.strip?.hidden ?? []
   })
+  // Intro and Break are temporary live overlays in Studio. Keep them out of the nine saved slots.
+  if (intro || paused) for (const b of deck) if (b.kind === 'scene') b.active = false
+  const ready = l?.phase === 'live'
+  deck.splice(scenes.filter(sc => isStandardScene(sc.id)).length, 0,
+    { id: 'action:break', kind: 'scene', label: 'Break', key: null, active: paused && !intro, disabled: !ready || intro })
+  deck.unshift({ id: 'action:intro', kind: 'scene', label: 'Intro', key: null, active: intro, disabled: !ready || paused || (!intro && !introKept().file) })
+  return deck
+}
+
+// Both private panels can stay open while a shortcut or another editor changes the show.
+// Never apply an old confirmation to a reused ID or to a scene that just went on air.
+let nextSceneRevision = 0
+function sceneRevisionOf(s: Studio): number {
+  const session = live?.projectId === s.projectId ? live : null
+  const snapshot = JSON.stringify([s.saved.sceneId, s.saved.scenes, session?.phase, introPlaying(session), breaks.has(s.projectId)])
+  if (s.sceneList?.snapshot !== snapshot) s.sceneList = { snapshot, revision: ++nextSceneRevision }
+  return s.sceneList.revision
+}
+
+// Send camera names and template labels to the private panel. The media and the assignment
+// library stay here. Apply edits against the latest library, including changes made in Setup.
+function stripSceneTools(s: Studio) {
+  const { settings, scenes, sceneId } = s.saved
+  const camera = sceneOf(s.saved).layout.camera
+  const primary = camera.sourceId ?? followedCameraOf(s.projectId, s)
+  const ids = isCameraSourceId(primary) ? [...new Set([primary, camera.secondId].filter(isCameraSourceId))] : []
+  const cam = migrateCameraBackground(settings.cam, primary)
+  const library = cam.backgroundLibrary
+  const backgrounds = ids.map(id => {
+    const { background = 'off' } = cameraSettingsFor(cam, id)
+    const template = assignedTemplate(library, id)
+    return { id, name: cameraTitle(id) ?? 'Camera', mode: background, template }
+  })
+  const scene = { ...sceneToolsFor(scenes, sceneId, true), revision: sceneRevisionOf(s) }
+  if (live?.projectId !== s.projectId || live.phase !== 'live' || introPlaying(live) || breaks.has(s.projectId)) {
+    scene.canAdd = scene.canRename = scene.canRemove = false
+    scene.targets = []
+  }
+  return {
+    scene,
+    backgrounds,
+    templates: library?.templates.map(t => t.name) ?? []
+  }
 }
 
 // The side panel's tools (liveStripCore.ts StripTools): the camera and each sound with its switch,
@@ -1369,8 +1503,10 @@ function stripToolsFor(l: Live, s: Studio): StripTools {
   const work = aiWork.get(l.projectId)
   const templateName = banner.on && banner.templateId && p ? (templateNameOf(p, banner.templateId) ?? banner.templateId) : null
   const qv = qualityViewOf(l, s, set)
+  const tools = stripSceneTools(s)
   return {
-    camera: { on: cam.on, name: camId ? (cameraTitle(camId) ?? 'Camera') : null, canSwitch: !(cam.on && !s.saved.sourceId) },
+    ...tools,
+    camera: { on: cam.on, name: tools.scene.paired ? tools.backgrounds.map(c => c.name).join(' + ') : camId ? (cameraTitle(camId) ?? 'Camera') : null, canSwitch: !tools.scene.paired && !(cam.on && !s.saved.sourceId) },
     sounds: stripSoundsOf({ mixer: set.mixer, desktopOn: set.desktopAudio, micOn: set.mic, music: { folder: set.mixer.music.playlist.length > 0, playing: !!musicPlays.get(l.projectId)?.playing }, intro: { playing: intro, volume: introKept().volume } }),
     duckAmount: set.mixer.duck.amount,
     intro,
@@ -1391,11 +1527,353 @@ function stripToolsFor(l: Live, s: Studio): StripTools {
   }
 }
 
+// Director state is local to this broadcast. Never call setCamera,
+// setSource, sceneOp or setOptions here: those also change saved preferences.
+interface ManualShot {
+  id: string
+  identity: string
+  layout: LiveLayout
+}
+
+function directorIdentity(l: Live, id: string): string | null {
+  const cap = captureOf(id)
+  if (cap?.kind === 'camera') return cameraAvailable(id) ? id : null
+  if (cap?.kind === 'monitor') {
+    const m = monitorList.find(x => x.handle === cap.handle)
+    if (!m?.device || (heldOn(l, cap.handle) && !screenCropOf(id, l, null)?.right)) return null
+    return JSON.stringify([m.device, m.width, m.height, screenCropOf(id, l, null)?.right])
+  }
+  if (cap?.kind === 'window') return windowIdentities.get(id) ?? null
+  if (cap?.kind === 'test' || (cap?.kind === 'link' && linkHasSource(id))) return id
+  return null
+}
+
+// Windows can reuse numeric handles. Verify the owner just before opening
+// a new capture, including subsequent private grabs after a disconnect.
+async function sameDirectorSource(l: Live, id: string, identity = directorIdentity(l, id)): Promise<boolean> {
+  if (!identity || !l.helper || l.helper.dead || l.ended) return false
+  const cap = captureOf(id)
+  if (cap?.kind === 'window') {
+    const raw = await l.helper.rpc.ask('windows', {}, 1500).catch(() => null)
+    const win = windowsOf(raw).find(w => w.handle === cap.handle)
+    if (!win || win.minimized || (win.pid === process.pid && segmentWindow.sourceId() !== id) ||
+      JSON.stringify([win.pid, win.exe, win.cls]) !== identity) return false
+  }
+  if (cap?.kind === 'monitor') {
+    const raw = await l.helper.rpc.ask('monitors', {}, 1500).catch(() => null)
+    const m = monitorsOf(raw).find(m => m.handle === cap.handle)
+    if (!m || JSON.stringify([m.device, m.width, m.height, screenCropOf(id, l, null)?.right]) !== identity) return false
+  }
+  return !l.ended && directorIdentity(l, id) === identity
+}
+
+function directorCandidates(l: Live): DirectorCandidate[] {
+  const set = studioOf(l.projectId).saved.settings
+  const result: DirectorCandidate[] = []
+  const cameras = visibleCameras(cameraView(null, set.cam).choices, set.hiddenCameras)
+  for (const c of cameras) {
+    // A private USB session can interrupt the on-air phone. Only the phone
+    // already selected by the host is eligible, and feeds use its relay.
+    if (c.kind === 'phone' && c.id !== l.sourceId && c.id !== l.pip?.sourceId) continue
+    const identity = directorIdentity(l, c.id)
+    if (identity) result.push({ kind: 'camera', id: c.id, title: c.title, identity })
+  }
+  for (const source of sources) {
+    if (!['screen', 'window', 'game'].includes(source.kind)) continue
+    const identity = directorIdentity(l, source.id)
+    if (identity) result.push({ kind: 'screen', id: source.id, title: source.title.slice(0, 120), identity })
+  }
+  return result
+}
+
+function directorInputs(l: Live): DirectorInputs | null {
+  if (!l.director?.active || l.director.moving || !ffmpegPath) return null
+  const s = producerState(l)
+  if (!s.safe || !s.live || s.hold || !s.rpc || !s.micPipe || !s.director || !l.video) return null
+  const feeds: DirectorSourceInput[] = []
+  for (const item of s.director.sources) {
+    if (!item.ready || !item.slot) continue
+    const { id, kind, slot } = item
+    // The pair is one composite. A private approval for one webcam never grants access to both.
+    const pair = l.layout?.camera.secondId
+    if (pair !== undefined && (id === l.sourceId || id === pair)) continue
+    const f: DirectorSourceInput = { id, kind, slot }
+    if (id === l.sourceId) {
+      f.relay = kind === 'camera' ? running(l.capture) && !l.camStale ? { pout: l.video.out, masks: [] } : null
+        : s.picture?.source === id ? { pout: s.picture.pout, masks: s.picture.masks } : null
+    } else if (kind === 'camera') {
+      const pip = l.pip
+      if (pip?.sourceId === id && pip.on) {
+        f.relay = running(pip.proc) && !l.camStale
+          ? { pout: pip.relay.out, masks: [], crop: { w: pip.rect.w, h: pip.rect.h } } : null
+      }
+    } else {
+      const cap = captureOf(id)
+      if (cap?.kind === 'monitor') {
+        const right = screenCropOf(id, l, null)?.right
+        if (!right && heldOn(l, cap.handle)) continue
+        f.screen = { kind: 'monitor', handle: cap.handle, ...(right && { cropRight: right }) }
+      } else if (cap?.kind === 'window') f.screen = cap
+      else continue
+    }
+    feeds.push(f)
+  }
+  return { rpc: s.rpc, ffmpeg: ffmpegPath, cam: studioOf(l.projectId).saved.settings.cam, sources: feeds,
+    validateScreen: (id: string) => sameDirectorSource(l, id) }
+}
+
+// Show only the approved picture. Leave the PCM pipes, mixer, camera
+// preferences and published scene untouched. The full portrait path reads
+// the confirmed camera relay; never enable it while that relay holds a screen.
+function directorGraphics(l: Live, kind?: 'camera' | 'screen') {
+  const s = studioOf(l.projectId)
+  const custom = !!l.vertical?.graph
+  let commands = ''
+  if (custom && l.directorShot === 'camera') commands += directorHostCommand(false)
+  if (kind || l.directorShot) {
+    commands += clockCommand(!kind && s.saved.settings.clock, custom)
+    commands += taglineCommand(!kind, custom)
+  }
+  if (kind && l.zoom?.state.on) {
+    const out = zoomOutCommands(l.zoom.state.level)
+    l.zoom.state = out.state
+    commands += out.commands
+  }
+  l.directorShot = kind
+  l.directorHostReady = false
+  refreshTaglineLine(l, s)
+  if (commands && running(l.stream)) l.stream.stdin?.write(commands)
+}
+
+async function directorRelayCount(l: Live, kind: 'camera' | 'screen') {
+  const target = kind === 'screen' && l.screen ? l.screen.relay : l.video
+  if (!target || !l.helper || l.helper.dead) return null
+  const states = await l.helper.rpc.ask('audioState', {}, 1500).catch(() => null)
+  return videoStatesOf(states).find(v => v.pipe === target.out.split('\\').pop() && !v.ended)?.framesIn ?? null
+}
+
+interface DirectedSwitch {
+  valid(): boolean
+  since?: number
+}
+
+async function directorCut(l: Live, candidate: DirectorCandidate, valid: () => boolean): Promise<boolean> {
+  const p = projectOf(l.projectId)
+  if (!p || !valid()) return false
+  const { id, kind } = candidate
+  await l.directorFeeds?.release(id)
+  if (!await sameDirectorSource(l, id, candidate.identity) || !valid()) return false
+  // DirectShow cameras have one owner. Close the spot before asking for the
+  // full picture, then wait for a frame from the new capture, not its cache.
+  if (l.pip?.on) {
+    const old = l.pip.proc
+    // Keep the last overlay covering the desktop until the main source
+    // changes. applyLayoutLive hides it after switching the screen layer.
+    stopPip(l)
+    if (old) await exitOf(old, 1500)
+  }
+  if (!valid()) return false
+  directorGraphics(l, kind)
+  const layout = cleanLayout({})
+  const transition: DirectedSwitch = { valid }
+  await applyLayoutLive(l, p, layout, id, transition)
+  if (!valid() || l.sourceId !== id || !running(l.capture) || l.lost) return false
+  const end = Date.now() + 4000
+  while (transition.since !== undefined && (await directorRelayCount(l, kind) ?? 0) <= transition.since) {
+    if (!valid() || !running(l.capture) || Date.now() >= end) return false
+    await new Promise(resolve => setTimeout(resolve, 70))
+  }
+  if (!valid() || l.sourceId !== id || l.lost || !running(l.capture)) return false
+  l.directorHostReady = kind === 'camera'
+  if (l.directorHostReady && l.vertical?.graph) l.stream?.stdin?.write(directorHostCommand(true))
+  return true
+}
+
+async function restoreDirectorShot(l: Live, saved: ManualShot): Promise<boolean> {
+  if (l.ended || l !== live) return false
+  const p = projectOf(l.projectId)
+  if (!p) return false
+  const cam = saved.layout.camera
+  await l.directorFeeds?.idle()
+  for (const id of new Set([saved.id, cam.on && cam.sourceId, cam.secondId].filter((id): id is string => !!id)))
+    await l.directorFeeds?.release(id)
+  if (l.ended || l !== live) return false
+  directorGraphics(l)
+  if (!await sameDirectorSource(l, saved.id, saved.identity)) {
+    // Never substitute a different display, reused window handle or new camera.
+    // Leave the host in control and use the standard loss card.
+    const old = l.capture
+    l.capture = null
+    l.camStop?.()
+    l.camStop = null
+    kill(old)
+    if (old) await exitOf(old, 1500)
+    l.sourceId = null
+    l.lastThumb = null
+    l.layer = null
+    if (!l.ended) sourceLost(l, isCameraSourceId(saved.id) ? 'camera' : 'screen', 'The previous shot is unavailable.')
+    return false
+  }
+  await applyLayoutLive(l, p, saved.layout, saved.id, 'restore')
+  return !l.ended && !l.lost && running(l.capture) && l.sourceId === saved.id
+}
+
+function connectDirector(l: Live) {
+  if (l.director || isRoomSource(l.sourceId)) return
+  l.directorFeeds = new DirectorFeeds(() => directorInputs(l))
+  const shots = {
+    save: (): ManualShot | null => {
+      const id = l.sourceId
+      const identity = id && directorIdentity(l, id)
+      return id && identity && l.layout ? { id, identity, layout: structuredClone(l.layout) } : null
+    },
+    take: (source: DirectorCandidate, valid: () => boolean) => directorCut(l, source, valid),
+    restore: (saved: ManualShot) => restoreDirectorShot(l, saved),
+    changed: () => {
+      if (!l.ended) syncCamPreview(l.projectId)
+      emit(l.projectId)
+    },
+  }
+  l.director = new WindowsDirector<ManualShot>({
+    ...shots, sources: () => directorCandidates(l),
+    ready: mode => !l.guided?.moving && !l.guided?.directing && !!l.producer?.readyToDirect(mode) && !l.camStale && !isRoomSource(l.sourceId),
+    stopFeeds: () => l.directorFeeds?.stop(),
+  })
+  l.guided = new WindowsRun<ManualShot>({
+    ...shots,
+    approved: () => (l.director?.view().sources ?? []).flatMap(({id, kind, title, slot, ready}) => {
+      const identity = slot && ready && directorIdentity(l, id)
+      return identity ? [{ id, kind, title, identity }] : []
+    }),
+    ready: check => {
+      if (live !== l || l.ended || isRoomSource(l.sourceId) || !l.helper || l.helper.dead) return false
+      const state = producerState(l)
+      return state.safe && (check || (state.live && !state.hold && !l.director?.moving && !l.director?.active))
+    },
+    validate: source => sameDirectorSource(l, source.id, source.identity),
+    linkId: () => segmentWindow.sourceId(),
+    navigate: async (url, valid) => {
+      if (!valid()) throw Error()
+      // Keep the last completed frame on the relay while the same Show
+      // window loads another page. Loading and error pages stay off air.
+      if (l.sourceId === segmentWindow.sourceId() && l.capture) {
+        const old = l.capture
+        l.capture = null
+        kill(old)
+        await exitOf(old, 2000)
+      }
+      if (!valid()) throw Error()
+      await segmentWindow.navigate(url, valid)
+    },
+    bringForward: () => l.sourceId === segmentWindow.sourceId() && running(l.capture) && segmentWindow.bringForward(),
+    onAir: id => segmentWindow.setOnAir(!!id && id === segmentWindow.sourceId() && l.sourceId === id && running(l.capture)),
+  })
+}
+
+async function manualControl(l: Live) {
+  if (l.guided) await l.guided.manual()
+  if (!l.director) return
+  await l.director.manual()
+  await l.directorFeeds?.idle()
+  if (l.directorShot) directorGraphics(l)
+}
+
+// The producer is private to the current native panel. Never include it in
+// liveView, public overlays, chat logs, MCP responses or the phone deck.
+function producerState(l: Live): WindowsProducerState {
+  const source = captureOf(l.sourceId)
+  const monitor = source?.kind === 'monitor' ? source.handle : null
+  const held = monitor ? heldOn(l, monitor) : null
+  const cropMatches = !monitor || (held
+    ? !!l.cropRight && l.cropRight === screenCropOf(l.sourceId, l, null)?.right
+    : monitorList.some(m => m.handle === monitor && m.device !== l.strip?.device))
+  const safe = !!(live === l && !l.ended && l.stripWant && l.strip && stripRun?.barUp() && stripRun.panelsExcluded()
+    && !stripPageDead && !stripMissing && !stripBusy && cropMatches)
+  const settings = studioOf(l.projectId).saved.settings
+  const mic = settings.mixer.mic
+  const rpc = l.helper && !l.helper.dead ? l.helper.rpc : null
+  const armed = settings.mic && !mic.muted && mic.volume > 0 && l.mixerHas.mic && l.sound?.plan.mic.kind === 'pc' && l.sound.plan.mic.on
+  const micPipe = rpc && armed && l.micHeardAt && Date.now() - l.micHeardAt < 6000 ? l.sound?.micPipe ?? null : null
+  const hold = breaks.has(l.projectId) ? 'On break' : introPlaying(l) ? 'Intro playing'
+    : l.lost ? 'Waiting for the shared source' : l.applying || !running(l.stream) ? 'Waiting for the encoder'
+    : l.sound?.plan.mic.kind === 'phone' ? 'Producer needs a PC microphone' : undefined
+
+  // Sample the program's already cropped screen relay only. Never read a
+  // desktop thumbnail, camera-only feed or hidden pixels behind overlays.
+  let picture: WindowsProducerState['picture'] = null
+  if (safe && !hold && !l.director?.moving && !l.guided?.moving && !l.portraitCover && running(l.capture) && l.video && !l.zoom?.state.on && l.sourceId &&
+      (source?.kind === 'window' || source?.kind === 'monitor' || source?.kind === 'link')) {
+    const relay = l.layer?.stacked ? (l.screen?.on ? l.screen.relay : null) : l.video
+    if (relay) {
+      const masks: Rect[] = []
+      if (l.pip?.on) masks.push({ ...l.pip.rect })
+      if (l.banner?.on) masks.push({ ...l.banner.rect })
+      if (settings.clock) masks.push(clockGeometry(relay.height).crop)
+      if (settings.showTagline) {
+        const h = Math.ceil(relay.height / 8)
+        masks.push({ x: 0, y: relay.height - h, w: relay.width, h })
+      }
+      picture = { source: l.sourceId, pout: relay.out, masks }
+    }
+  }
+  // The cut has to reach the camera relay before its approved private tile
+  // can also be labelled PROGRAM. Manual camera shots never get this flag.
+  const director = l.director?.view()
+  const programCamera = safe && !hold && !picture && l.director?.active && !l.director.moving &&
+    l.directorShot === 'camera' && l.directorHostReady && !l.camStale && running(l.capture) && source?.kind === 'camera'
+    ? director?.sources.find(x => x.kind === 'camera' && x.id === l.sourceId && x.ready && x.slot)?.slot
+    : undefined
+  const token = safe && l.readerToken
+  return {
+    safe, live: l.phase === 'live' && !l.ended, hold, title: l.broadcast?.title || l.listing.title, chat: l.chat, rpc, micPipe, picture,
+    director, programCamera, feeds: l.directorFeeds, switching: !!l.director?.moving || !!l.guided?.moving,
+    guided: safe ? l.guided?.host() : undefined,
+    // Transient mic deltas go straight to the current private reader.
+    // Never include them in the retained strip feed, logs or project state.
+    hostSpeech: token ? (text, boundary) => {
+      if (live === l && !l.ended && l.readerToken === token && stripRun?.panelsExcluded())
+        stripRun.send({ op: 'post', data: { type: 'hostSpeech', token, text, boundary, at: Date.now() } })
+    } : undefined,
+    command: command => l.director?.command(command),
+    disarm: reason => l.director?.disarm(reason),
+    getBrand: async () => {
+      const a = thumbnailAccount()
+      return a ? agendaBrand(yt, a.id, a.name, () => {
+        const now = thumbnailAccount()
+        return now?.id === a.id && now.revision === a.revision
+      }) : { channel: '' }
+    }
+  }
+}
+
+function sendProducer(command: ProducerCommand): boolean {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed() || win.webContents.isCrashed()) return false
+  try {
+    win.webContents.mainFrame.send('live:producerCommand', command)
+    return true
+  } catch {
+    return false // the renderer exited between the checks and the send
+  }
+}
+
+export function producerDisconnected(): void {
+  live?.producer?.fail('Studio disconnected. Restart Producer to retry.')
+}
+
 // What the panels show, sent only when it changed.
 function pushStrip(): void {
   const l = live
   const st = stripRun
-  if (!l || l.ended || !l.strip || !st?.panelsUp()) return
+  if (!l || l.ended) return
+  if (!l.strip || !st?.panelsUp()) {
+    clearPrivateReader(l)
+    l.producer?.sync()
+    return
+  }
+  connectDirector(l)
+  if (l.camStale && l.director?.active) l.director.disarm('Camera stopped updating. Director is off.')
+  l.director?.check()
+  l.producer ??= new WindowsProducer(dataDir(), l.projectId, l.producerPlan, () => producerState(l), () => emit(l.projectId), sendProducer)
   const s = studioOf(l.projectId)
   stripDeck = deckFor(s)
   const feed = stripFeedOf({
@@ -1406,11 +1884,24 @@ function pushStrip(): void {
     deck: stripDeck,
     fullscreen: stripFull(),
     chatOpen: l.chatOn,
+    producer: l.producer.sync(),
     tools: stripToolsFor(l, s)
   })
+  if (!feed.producer || feed.fullscreen) l.readerRequest = undefined
+  // The reader keeps its private scripts until the lineup changes or its
+  // page reloads. Avoid resending a whole show's text on every chat update.
+  const guide = feed.producer?.guided
+  const scripts = guide?.scripts
+  if (guide) delete guide.scripts
+  const deliverScripts = scripts && (!stripSent || l.stripScripts?.deref() !== scripts)
   const text = JSON.stringify(feed)
-  if (text === stripSent) return
+  if (text === stripSent && !deliverScripts) return
   stripSent = text
+  if (!scripts) l.stripScripts = undefined
+  else if (guide && deliverScripts) {
+    guide.scripts = scripts
+    l.stripScripts = new WeakRef(scripts)
+  }
   st.post(feed)
 }
 
@@ -1424,7 +1915,20 @@ function stripPress(btn: DeckButton): void {
     emit(p.id)
   }
   const failed = (e: unknown) => log(`deck: ${errText(e)}`)
-  if (btn.kind === 'scene') void sceneOp(p, { op: 'pick', id: btn.id.slice('scene:'.length) }).then(done, failed)
+  if (s.saved.sceneId === PAIR_SCENE_ID && (btn.kind === 'camera' || btn.kind === 'layout')) return
+  if (btn.kind === 'scene') {
+    const pick = async () => {
+      if (btn.disabled || live !== l || l.ended) return
+      if (btn.id === 'action:break') return takeBreak(p, !breaks.has(p.id))
+      if (btn.id === 'action:intro') return introOp({ kind: introPlaying(l) ? 'stop' : 'play' })
+      if (introPlaying(l)) await introOp({ kind: 'stop' })
+      if (live !== l || l.ended) return
+      const selected = await sceneOp(p, { op: 'pick', id: btn.id.slice('scene:'.length) })
+      if (selected.ok && live === l && breaks.has(p.id)) return takeBreak(p, false)
+      return selected
+    }
+    void pick().then(done, failed)
+  }
   else if (btn.kind === 'layout') void setLayout(p, { preset: btn.id.slice('layout:'.length) }).then(done, failed)
   else if (btn.kind === 'camera') deviceKeyPressed(p.id, btn.id)
   else if (btn.kind === 'mic') {
@@ -1496,6 +2000,52 @@ async function stripBannerUndo(p: Project): Promise<void> {
   emit(p.id)
 }
 
+const readerSettingsFile = () => path.join(dataDir(), 'strip', 'reader-settings.json')
+
+function restoreReaderSettings(): void {
+  try {
+    const file = readerSettingsFile()
+    const info = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size > 1024) return
+    const settings = readerSettingsOf(JSON.parse(fs.readFileSync(file, 'utf8')))
+    if (settings) stripRun?.send({ op: 'post', data: { type: 'readerSettings', settings } })
+  } catch {
+    // Missing or damaged settings leave the reader at its defaults.
+  }
+}
+
+// A rewrite is a private, one-off subscription request. Never pass the
+// draft through show state, Producer, logs or the regular strip feed.
+async function rewriteForReader(l: Live, token: number, script: string): Promise<void> {
+  if (!token) {
+    l.readerRequest = undefined
+    return
+  }
+  const safe = () => live === l && !l.ended && !stripFull() && producerState(l).safe
+  if (l.readerRequest || !safe()) return
+  const request = (l.readerRequest = { token })
+  const reply = (note: string, draft?: string) => {
+    if (l.readerRequest === request && safe())
+      stripRun?.send({ op: 'post', data: { type: 'readerRewrite', token, note, draft } })
+  }
+  try {
+    const profile = windowsSpeakingProfile()
+    if (!profile || (!profile.style && !profile.notes.trim())) return reply('Set up Speak like me in Computer settings.')
+    const draft = await rewriteScript(script, profile)
+    if (l.readerRequest !== request || !safe()) return
+    if (JSON.stringify(windowsSpeakingProfile()) !== JSON.stringify(profile))
+      return reply('Your speaking profile changed. Rewrite again with the new profile.')
+    reply('', draft)
+  } catch (e) {
+    const note = e instanceof Error && (e.message === 'A rewrite is already in progress.' ||
+      e.message === 'The rewrite changed a number. Keep the original or try again.')
+      ? e.message : 'Could not rewrite this script. Check your Codex sign-in and try again.'
+    reply(note)
+  } finally {
+    if (l.readerRequest === request) l.readerRequest = undefined
+  }
+}
+
 async function stripAct(a: StripAction): Promise<void> {
   const l = live && !live.ended ? live : null
   const p = l ? projectOf(l.projectId) : null
@@ -1511,6 +2061,46 @@ async function stripAct(a: StripAction): Promise<void> {
     return
   }
   switch (a.type) {
+    case 'scene': {
+      const { scene } = stripSceneTools(s)
+      if (l.phase !== 'live') return
+      if (a.op === 'remove') {
+        if (!scene.targets.some(row => row.id === a.id && row.canRemove)) return
+      } else if (a.id !== scene.id || !cleanSceneName(a.name) || (a.op === 'add' ? !scene.canAdd : !scene.canRename)) return
+      return said(await sceneOp(p, a, 'panel'))
+    }
+    case 'background': {
+      const { scene, backgrounds, templates } = stripSceneTools(s)
+      if (l.phase !== 'live' || scene.id !== a.sceneId || !backgrounds.some(c => c.id === a.id)) return
+      if (a.mode === 'template' && !templates.includes(a.name)) return
+      const current = migrateCameraBackground(s.saved.settings.cam, backgrounds[0]?.id)
+      const edit = a.mode === 'template' ? { apply: a.name } : { set: { background: a.mode } }
+      const backgroundLibrary = editCameraLibrary(current.backgroundLibrary, a.id, edit)
+      setOptions(p, { cam: { backgroundLibrary } })
+      return
+    }
+    case 'readerRewrite':
+      return rewriteForReader(l, a.token, a.script)
+    case 'readerSettings': {
+      // Only the three checked scalar values survive a panel restart.
+      const file = readerSettingsFile()
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file + '.tmp', JSON.stringify(a.settings), { mode: 0o600 })
+      fs.renameSync(file + '.tmp', file)
+      return
+    }
+    case 'followVoice':
+      // This subscription never enables Producer or opens a microphone.
+      l.readerToken = a.token && producerState(l).safe ? a.token : undefined
+      l.producer?.sync()
+      return
+    case 'producer':
+      if (a.action.type === 'director' || a.action.type === 'directorSource') {
+        if (producerState(l).safe || (a.action.type === 'director' ? a.action.mode === 'off' : !a.action.on))
+          l.director?.act(a.action)
+        if (a.action.type === 'directorSource' && !a.action.on) await l.guided?.revoke(a.action.id)
+      } else l.producer?.sync(a.action)
+      return pushStrip()
     case 'switch':
       if (a.what === 'camera') return said(await setLayout(p, { camera: { on: a.on } }))
       if (a.what === 'mic') return void setOptions(p, { mic: a.on })
@@ -1561,8 +2151,11 @@ async function stripAct(a: StripAction): Promise<void> {
 function stripEvent(e: StripEvent, from: 'bar' | 'panels'): void {
   const l = live && !live.ended ? live : null
   if (e.event === 'page') {
+    if (from !== 'panels') return
     const d = e.data as { type?: unknown } | null
     if (d?.type === 'ready') {
+      if (l) clearPrivateReader(l)
+      restoreReaderSettings()
       stripSent = ''
       pushStrip()
     } else {
@@ -1600,12 +2193,16 @@ function stripEvent(e: StripEvent, from: 'bar' | 'panels'): void {
   if (e.event === 'failed' && from === 'panels' && l) {
     // the panels' page stopped: the watch opens them again
     stripPageDead = true
+    clearPrivateReader(l)
+    l.producer?.sync()
     note(studioOf(l.projectId), 'The side panel’s page stopped; putting it back.')
     setTimeout(() => void checkStrip(l).catch(() => undefined), 300).unref?.()
   }
   // The strip's program ended by itself, or the panels closed, while live (liveStrip.ts gives the strip
   // back at once): the watch puts the dynamic display back now rather than at its next look.
   if (e.event === 'closed' && l?.stripWant && !stripBusy) {
+    clearPrivateReader(l)
+    l.producer?.sync()
     note(studioOf(l.projectId), from === 'bar' ? 'The dynamic display’s helper stopped; putting it back.' : 'The side panel closed; putting it back.')
     emit(l.projectId)
     setTimeout(() => void checkStrip(l).catch(() => undefined), 500).unref?.()
@@ -1641,7 +2238,28 @@ function introFromDefaults(d: NonNullable<LiveSaved['defaults']>): boolean {
   kept.file = file
   kept.volume = d.intro.volume
   introKeep()
+  refreshIntro()
   return true
+}
+
+// The simple studio's settings restore leaves capture, mute switches, sources and scenes alone.
+function restoreStudioSettings(project: Project) {
+  const s = studioOf(project.id)
+  const d = s.saved.defaults
+  if (!d) return { ok: false as const, error: 'Save a default setup first.' }
+  if (liveFor(project) || s.confirm) return { ok: false as const, error: 'Close review or end the stream before restoring.' }
+  const { height, fps, latency, privacy, bitrateKbps, mixer } = d.settings
+  setOptions(project, {
+    height, fps, latency, privacy, bitrateKbps,
+    mixer: {
+      voice: mixer.voice, duck: mixer.duck,
+      mic: { volume: mixer.mic.volume }, desktop: { volume: mixer.desktop.volume }
+    }
+  })
+  s.saved.meta = { ...d.meta }
+  save(s)
+  emit(project.id)
+  return { ok: true as const, words: 'Studio settings restored.' }
 }
 
 async function resetDefaults(project: Project): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
@@ -1650,6 +2268,9 @@ async function resetDefaults(project: Project): Promise<{ ok: true; words: strin
   if (!d) return { ok: false, error: 'Save a default setup first.' }
   const l = liveFor(project)
   const next = withDefaults(s.saved, d)
+  if (next.sceneId === PAIR_SCENE_ID && s.saved.sceneId !== PAIR_SCENE_ID) {
+    return { ok: false, error: 'Select Two cameras in Scenes before restoring this two-camera default.' }
+  }
   const words: string[] = []
   // the scenes first (their layouts, cameras and banners), so the settings below meet the right camera
   s.saved.scenes = next.scenes
@@ -1660,7 +2281,8 @@ async function resetDefaults(project: Project): Promise<{ ok: true; words: strin
   setOptions(project, withComputer(next.settings, computerSettings()))
   if (!l) s.saved.meta = next.meta
   else {
-    const changed = (['title', 'description', 'tagline'] as const).filter((k) => next.meta[k] !== s.saved.meta[k])
+    const current = { ...s.saved.meta, title: l.broadcast?.title ?? l.listing.title, description: l.broadcast?.description ?? l.listing.description }
+    const changed = (['title', 'description', 'tagline'] as const).filter((k) => next.meta[k] !== current[k])
     if (changed.length) {
       const r = await setDetails(project, Object.fromEntries(changed.map((k) => [k, next.meta[k]])))
       if (r.ok && /waits/.test(r.words)) words.push(r.words)
@@ -1684,6 +2306,7 @@ async function resetDefaults(project: Project): Promise<{ ok: true; words: strin
 
 let access: { accessToken: string; expiresAt: number } | null = null
 let refreshing401: Promise<string> | null = null
+let channelRevision = 0
 let channel: string | null = null
 let channelId: string | null = null // kept with the name, so the API key can ask for the subscriber count
 let ytBusy = false
@@ -1901,6 +2524,7 @@ const google = createGoogleConnection({
   },
   open: (url) => shell.openExternal(url),
   commit: (me, tokens) => {
+    channelRevision++
     if (tokens) {
       secrets().connectChannel(tokens.refreshToken)
       masked()
@@ -1943,6 +2567,7 @@ function signIn(replace = false): LiveResult {
 function signOut(): LiveResult {
   if (ytBusy) return { ok: false, error: 'Finish or cancel Google sign-in first.' }
   if (live) return { ok: false, error: 'End the stream first.' }
+  channelRevision++
   const token = readSecret('token')
   removeSecret('token')
   removeSecret('stream') // the stream belongs to that channel
@@ -1984,6 +2609,7 @@ async function ensureStream(): Promise<SavedStream> {
 
 interface Live {
   projectId: string
+  listing: StreamListing
   phase: LivePhase
   note: string
   started: number
@@ -1996,12 +2622,22 @@ interface Live {
   stderr: string
   ingest: string
   streamId: string
+  vertical?: WindowsVertical
+  encoderRun?: number
+  portraitCover?: boolean
   broadcast: YtBroadcast | null
   broadcastClosed: boolean // completed or deleted, once (closeBroadcast)
   triedTransition: boolean
+  subscribers?: number | null
+  viewers?: number | null
+  nextSubscribers?: number
+  nextViewers?: number
   stats: { fps: number; kbps: number; dropped: number; health: string | null }
   chat: LiveChatEntry[]
   chatOn: boolean
+  chatClosed: boolean
+  openingPoll: boolean
+  postingPoll?: boolean
   // The stream's whole chat, saved in the project as it arrives (liveChatLogCore.ts): the writer, the
   // app's own posts waiting for YouTube's copy, the chat item ids and Studio AI box lines already logged.
   chatLog: ChatLogWriter | null
@@ -2030,6 +2666,18 @@ interface Live {
   enableState: StackState | null // which overlays ffmpeg was last told are on
   screenSized: boolean // the shared screen was switched to the "Screen size while live" (liveDisplayCore.ts)
   strip: Reserved | null // the panels' strip kept on a screen while live (liveStripCore.ts)
+  producerPlan?: { id: string; playlist: string }
+  producer?: WindowsProducer
+  readerToken?: number // only while this panel is following an active Producer
+  readerRequest?: { token: number } // transient request identity, no script
+  stripScripts?: WeakRef<string[]> // identity of the last private lineup sent to this page
+  director?: WindowsDirector<ManualShot>
+  guided?: WindowsRun<ManualShot>
+  directorFeeds?: DirectorFeeds
+  directorShot?: 'camera' | 'screen'
+  directorHostReady?: boolean
+  restoreSceneAfterBreak?: boolean
+  micHeardAt?: number // last observation of an active, unmuted Windows microphone
   // The dynamic display is wanted for this stream (kept at go-live, or by Reset dynamic display): the
   // watch puts it back when it goes (checkStrip). Off after "Restore my screen" and at the end.
   stripWant: boolean
@@ -2122,7 +2770,7 @@ const taglinePath = () => path.join(dataDir(), 'tagline.txt')
 // banner carries the tagline itself).
 function refreshTaglineLine(l: Live, s: Studio): void {
   try {
-    writeTagline(l.taglineFile, s.saved.settings.showTagline && !l.banner?.on ? s.saved.meta.tagline : '')
+    writeTagline(l.taglineFile, !l.directorShot && s.saved.settings.showTagline && !l.banner?.on ? s.saved.meta.tagline : '')
   } catch (e) {
     log(`the tagline line: ${errText(e)}`)
   }
@@ -2136,10 +2784,7 @@ function writeTagline(file: string, text: string): void {
 
 // Never the stream key in anything shown or kept.
 function redact(l: Live, text: string): string {
-  const key = l.ingest.split('/').pop() || ''
-  let t = text.split(l.ingest).join('YouTube')
-  if (key.length >= 4) t = t.split(key).join('…')
-  return t
+  return redactDestinations(text, l.ingest, l.vertical?.secondary?.ingestUrl)
 }
 
 function raise(l: Live, pid: number | undefined): void {
@@ -2185,11 +2830,14 @@ function protectOff(l: Live): void {
   }
 }
 
-async function startCapture(l: Live, sourceId: string): Promise<void> {
+async function startCapture(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
+  // A stale async desktop restart must never write to the pair's relay.
+  if (l.layout?.camera.secondId !== undefined && sourceId !== l.layout.camera.sourceId) return
   const cap0 = captureOf(sourceId)
   // the panels' strip kept on this screen: only the 16:9 part left of it is captured
   const crop = screenCropOf(sourceId, l, null)
   const cap = cap0?.kind === 'monitor' && crop ? { ...cap0, cropRight: crop.right } : cap0
+  if (l.sourceId !== sourceId || crop || l.cropRight) l.lastThumb = null
   l.sourceId = sourceId
   l.cropRight = cap0?.kind === 'monitor' ? (crop?.right ?? null) : null
   if (!cap || !l.helper || !l.video || !ffmpegPath) return
@@ -2198,6 +2846,7 @@ async function startCapture(l: Live, sourceId: string): Promise<void> {
     emit(l.projectId)
   }
   if (cap.kind === 'camera') {
+    l.layer = null
     l.baseBg = null
     if (l.screen) showScreenLayer(l, false) // a camera as the main picture fills the frame
     return startCameraCapture(l, sourceId)
@@ -2214,19 +2863,22 @@ async function startCapture(l: Live, sourceId: string): Promise<void> {
   const layer = l.layer
   // With layers: the picture's relay holds the background colour, the screen goes to its own relay.
   const target = l.screen && layer?.stacked ? l.screen.relay : video
+  const stale = () => l.ended || l.sourceId !== sourceId || l.layout?.camera.secondId !== undefined || l.video !== video
   if (l.screen && layer?.stacked) {
     await fillBackground(l, l.layout?.background ?? '#0d1017')
-    if (l.ended) return
+    if (stale() || (transition && !transition.valid())) return
     showScreenLayer(l, true)
   }
   if (cap.kind === 'link') return startLinkStreamCapture(l, sourceId, target, layer)
   let since = 0
   try {
-    since = videoStatesOf(await l.helper.rpc.ask('audioState', {}, 5000)).find((v) => v.pipe === target.out.split('\\').pop())?.framesIn ?? 0
+    const state = videoStatesOf(await l.helper.rpc.ask('audioState', {}, 5000)).find((v) => v.pipe === target.out.split('\\').pop())
+    since = state?.framesIn ?? 0
+    if (transition && state) transition.since = since
   } catch {
     // Seeding just won't happen.
   }
-  if (l.ended) return
+  if (stale() || (transition && (transition.since === undefined || !transition.valid()))) return
   // The drawing card (Details › Graphics cards): its D3D11 device for the capture, unless it failed once.
   const s = studioOf(l.projectId)
   const drawCard = cap.kind === 'test' || l.drawFallback ? null : drawCardOf(s.saved.settings.gpu.draw, liveCards, shareCardOf(liveCards, sharedMonitorOf(sourceId)))
@@ -2255,9 +2907,10 @@ async function startCapture(l: Live, sourceId: string): Promise<void> {
   if (cap.kind !== 'test')
     l.timers.push(
       setTimeout(() => {
-        if (l.capture !== proc || l.ended) return
+        if (l.capture !== proc || stale()) return
         const place = layer ? { rx: layer.rect.x, ry: layer.rect.y, rw: layer.rect.w, rh: layer.rect.h, bg: parseInt(layer.background.slice(1), 16) || 0 } : {}
-        l.helper?.rpc.ask('videoSeed', { pout: target.out, source: sourceId, since, ...place }, 5000).catch(() => undefined)
+        const cropRight = cap.kind === 'monitor' ? cap.cropRight ?? 0 : 0
+        l.helper?.rpc.ask('videoSeed', { pout: target.out, source: sourceId, since, cropRight, ...place }, 5000).catch(() => undefined)
       }, SEED_AFTER_MS)
     )
 }
@@ -2324,24 +2977,33 @@ function showScreenLayer(l: Live, on: boolean): void {
 function startCameraCapture(l: Live, sourceId: string): void {
   const s = studioOf(l.projectId)
   const video = l.video as VideoRelayInfo
-  const c = cameraCapture(sourceId, { width: video.width, height: video.height, settings: s.saved.settings.cam, output: video.in })
+  let effectFailed = false
+  const options = { width: video.width, height: video.height, settings: s.saved.settings.cam, output: video.in, onEffectFailure: () => { effectFailed = true } }
+  const second = l.layout?.camera.secondId
+  const c = second === undefined ? cameraCapture(sourceId, options)
+    : !l.layout || sourceId !== l.layout.camera.sourceId || pairUnavailable(l.layout, s.saved.settings)
+      ? null : cameraPairCapture(sourceId, second, options)
   if (!c) {
+    if (second !== undefined) return sourceLost(l, 'camera', 'Two cameras needs both webcams.')
     note(s, 'That camera isn’t available right now. The last picture stays on the stream; pick something else to share.')
     return
   }
+  if (second !== undefined && l.vertical?.graph && running(l.stream)) l.stream.stdin?.write(portraitPairCommand(true))
   raise(l, c.proc.pid)
   l.capture = c.proc
   l.camStop = c.stop
   let err = ''
   c.proc.stderr?.on('data', (d) => (err = (err + d).slice(-4000)))
-  c.proc.on('exit', (code) => {
+  const ended = (code: number | null) => {
     l.priorities.delete(c.proc.pid ?? 0)
     log(`camera capture ended (code ${code ?? '-'}): ${err.slice(-2000) || 'no words from ffmpeg'}`)
     if (l.capture !== c.proc || l.ended) return
     l.capture = null
     l.camStop = null
-    sourceLost(l, 'camera', code ? ffmpegProblem(err) : null)
-  })
+    sourceLost(l, 'camera', effectFailed ? 'Camera background unavailable.' : code ? ffmpegProblem(err) : null)
+  }
+  c.proc.once('exit', ended)
+  c.proc.once('error', () => ended(1))
 }
 
 // ---- When what is shared goes away (docs/concepts/evani-live-stream-experience.md, theme 1 step 7) ----
@@ -2351,6 +3013,18 @@ function startCameraCapture(l: Live, sourceId: string): void {
 // offers Retry, Pick something else, and Show the last picture instead.
 
 function sourceLost(l: Live, what: LiveLostView['what'], why: string | null): void {
+  if (l.guided?.directing) {
+    segmentWindow.setOnAir(false)
+    if (!l.guided.moving && l.sourceId) {
+      void l.guided.revoke(l.sourceId)
+      return
+    }
+  }
+  if (l.director?.directing) {
+    l.director.disarm('Shot lost. Director is off.')
+    return
+  }
+  if (l.director?.active) l.director.disarm('Source lost. Director is off.')
   const s = studioOf(l.projectId)
   l.lost = { what, headline: lostHeadline(what), shows: 'card', canLast: !!l.lastThumb, since: Date.now() }
   note(s, `${why && !/closed|went away|stopped/i.test(why) ? `${why} ` : ''}${lostHeadline(what)} Viewers see a holding card until you share something again.`)
@@ -2362,6 +3036,7 @@ function sourceLost(l: Live, what: LiveLostView['what'], why: string | null): vo
 async function writeHold(l: Live, kind: 'card' | 'last'): Promise<boolean> {
   const video = l.video
   if (!video || !ffmpegPath || l.ended) return false
+  if (l.layout?.camera.secondId !== undefined && l.vertical?.graph && running(l.stream)) l.stream.stdin?.write(portraitPairCommand(false))
   const camMain = !!l.sourceId && isCameraSourceId(l.sourceId)
   const layer = camMain ? null : l.layer
   const stacked = !!(l.screen && layer?.stacked)
@@ -2403,7 +3078,10 @@ async function takeBreak(project: Project, on: unknown): Promise<LiveResult> {
   if (!l) return { ok: false, error: 'Break shows on the stream once you’re live; the preview shows it now.' }
   if (on === true) {
     if (breaks.has(project.id)) return { ok: true }
+    l.restoreSceneAfterBreak = !!l.directorShot || l.director?.directing
+    await manualControl(l)
     breaks.add(project.id)
+    l.producer?.sync()
     if (isRoomSource(l.sourceId)) pauseRoomProgram()
     const old = l.capture
     l.capture = null // its exit is ours, not a lost source
@@ -2418,7 +3096,9 @@ async function takeBreak(project: Project, on: unknown): Promise<LiveResult> {
     note(studioOf(project.id), ok ? 'Break: viewers see the Be right back card.' : 'Break: the card couldn’t be drawn; the last picture stays.')
   } else {
     if (!breaks.delete(project.id)) return { ok: true }
-    if (l.sourceId) await switchSource(l, l.sourceId)
+    if (l.restoreSceneAfterBreak) await applyLayoutLive(l, project, sceneOf(studioOf(project.id).saved).layout)
+    else if (l.sourceId) await switchSource(l, l.sourceId)
+    l.restoreSceneAfterBreak = false
     note(studioOf(project.id), 'Back from the break.')
   }
   emit(project.id)
@@ -2500,7 +3180,9 @@ function healthViewOf(l: Live, settings: Readonly<LiveSettings>): LiveHealthView
   const frames = first && last ? last.frame - first.frame : 0
   const dropped = first && last ? last.dropped - first.dropped : 0
   const dropPct = first && last && last.at - first.at >= 3000 && frames + dropped > 0 ? (dropped / (frames + dropped)) * 100 : null
-  const kbps = l.samples.length ? l.samples.reduce((a, x) => a + x.kbps, 0) / l.samples.length : null
+  // The tee muxer may report N/A for bitrate. Keep the timing and YouTube
+  // health checks without treating that as a stalled, zero-bit stream.
+  const kbps = l.samples.length && !l.vertical?.graph ? l.samples.reduce((a, x) => a + x.kbps, 0) / l.samples.length : null
   const target = (l.enc?.settings ?? settings).kbps
   const sendRatio = kbps !== null && l.samples.length >= 3 && target > 0 ? Math.min(1.5, kbps / target) : null
   // ffmpeg's bitrate is against the stream's time: a stream held back by its connection still reads
@@ -2528,7 +3210,7 @@ function healthViewOf(l: Live, settings: Readonly<LiveSettings>): LiveHealthView
     `Encoding: ${enc}`,
     `sharing ${l.sourceId ? shareTitle(l.sourceId) : 'nothing'}`,
     `${(l.enc?.settings ?? settings).height}p ${(l.enc?.settings ?? settings).fps} fps`,
-    `${k?.mode === 'reconnecting' ? 0 : Math.round(l.stats.kbps).toLocaleString('en-GB')} kbps`,
+    l.vertical?.graph && !l.stats.kbps ? 'Dual output bitrate unavailable' : `${k?.mode === 'reconnecting' ? 0 : Math.round(l.stats.kbps).toLocaleString('en-GB')} kbps`,
     `${l.stats.dropped} dropped`,
     `YouTube: ${k?.mode === 'reconnecting' ? 'waiting' : (l.stats.health ?? 'waiting')}`
   ]
@@ -2581,7 +3263,8 @@ function gpuViewFor(projectId: string, s: Studio | null): import('../shared/live
   })
 }
 
-async function switchSource(l: Live, sourceId: string): Promise<void> {
+async function switchSource(l: Live, sourceId: string, transition?: DirectedSwitch): Promise<void> {
+  const layout = l.layout
   const old = l.capture
   l.capture = null
   const camStop = l.camStop
@@ -2591,7 +3274,18 @@ async function switchSource(l: Live, sourceId: string): Promise<void> {
     kill(old)
     await exitOf(old, 2000)
   }
-  if (!l.ended) await startCapture(l, sourceId)
+  if (l.ended || l.layout !== layout) return
+  if (layout?.camera.secondId !== undefined && !l.screen && !isCameraSourceId(l.sourceId)) {
+    await fillBackground(l, '#101821')
+  }
+  if (transition && isCameraSourceId(sourceId)) {
+    if (!transition.valid()) return
+    if (!l.screen && !isCameraSourceId(l.sourceId)) await fillBackground(l, '#101821')
+    const count = await directorRelayCount(l, 'camera')
+    if (count === null) return
+    transition.since = count
+  }
+  if (!l.ended && l.layout === layout && (!transition || transition.valid())) await startCapture(l, sourceId, transition)
 }
 
 function goLiveProblem(project: Project, sourceId: string | null): string | null {
@@ -2618,14 +3312,16 @@ function goLiveProblem(project: Project, sourceId: string | null): string | null
 
 // The question carries the plan it shows (goLivePlan): the Yes starts exactly that, whatever was
 // changed while it was open.
-async function askGoLive(project: Project): Promise<LiveResult> {
+async function askGoLive(project: Project, useIntro = introArmed): Promise<LiveResult> {
   if (!sources.length) await refreshSources().catch(() => undefined)
   const s = studioOf(project.id)
-  const problem = goLiveProblem(project, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout))
+  const problem = pairUnavailable(sceneOf(s.saved).layout, s.saved.settings) ?? goLiveProblem(project, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout))
   if (problem) {
     log(`Go live pressed, refused: ${problem}`)
     return { ok: false, error: problem }
   }
+  const opening = useIntro ? await prepareIntro() : null
+  if (useIntro && !opening) return { ok: false, error: INTRO_UNAVAILABLE }
   let picture: Uint8Array | null = null
   if (s.saved.meta.thumbnail) {
     try {
@@ -2638,9 +3334,39 @@ async function askGoLive(project: Project): Promise<LiveResult> {
   const plan = goLivePlan({ ...s.saved, settings: withStreamDevices(project.id, effectiveQuality(s.saved.settings, s.saved.sourceId)) }, picture)
   if (!plan) return { ok: false, error: 'Pick a screen or window to share, or a camera, first.' }
   const banner = plan.layout.banner.on ? bannerStore().load(project.path, plan.layout.banner.templateId ?? DEFAULT_TEMPLATE) : null
-  const q = goLivePlanQuestion({ id: randomUUID(), plan, source: shareTitle(plan.sourceId), channel, bannerName: banner?.ok ? banner.loaded.template.name : null })
-  const pic = picture ? previewOf(s) : null
-  ask(s, pic ? { ...q, image: pic } : q, () => goLiveNow(project, plan))
+  const extras = structuredClone(showOf(project.id).extras)
+  const account = channelId ?? ''
+  const revision = channelRevision
+  const identity = {
+    channelId: account, privacy: plan.settings.privacy, madeForKids: plan.settings.madeForKids === true,
+    current: () => !!account && channelId === account && channelRevision === revision && !ytBusy && !ytExpired
+  }
+  const install = (picked?: VerticalPick) => {
+    const reviewedPlan = picked ? {
+      ...plan, thumbnail: null,
+      meta: { ...plan.meta, title: picked.original.title, description: picked.original.description, thumbnail: null }
+    } : plan
+    const reviewedExtras = picked ? {
+      ...extras, useBroadcast: picked.event, categoryId: null, tags: [], planId: null
+    } : extras
+    const second = plan.layout.camera.secondId
+    const source = second ? `${shareTitle(plan.sourceId)} + ${shareTitle(second)}` : shareTitle(plan.sourceId)
+    const q = goLivePlanQuestion({ id: randomUUID(), plan: reviewedPlan, source, channel, bannerName: banner?.ok ? banner.loaded.template.name : null })
+    q.opening = { scene: sceneOf(s.saved).name, intro: opening ? path.basename(opening.file) : undefined }
+    q.listing = { title: reviewedPlan.meta.title, description: reviewedPlan.meta.description, tags: [...reviewedExtras.tags] }
+    if (picture && !picked) q.image = previewOf(s) ?? undefined
+    const event = reviewedExtras.useBroadcast
+    if (picked) q.verticalRequired = true
+    if (event) q.verticalEvent = { ...event }
+    const formats = event ? new WindowsVerticalReview(yt, { ...identity, event, original: picked?.original, outsideCalendar: picked?.outsideCalendar }) : undefined
+    ask(s, q, (poll, listing, vertical) =>
+      goLiveNow(project, reviewedPlan, poll, reviewedExtras, listing, opening, vertical), formats)
+    if (s.confirm && !isRoomSource(plan.sourceId)) {
+      s.confirm.picker = new WindowsVerticalPicker(yt, identity)
+      s.confirm.picked = install
+    }
+  }
+  install()
   return { ok: true }
 }
 
@@ -2664,12 +3390,14 @@ export async function askGroupGoLive(project: Project, roomId: string, preview?:
   q.group = true
   q.detail = q.detail.map((row) => row.startsWith('Sound:') ? 'Sound: microphones from the group studio' : row)
   if (typeof preview === 'string' && preview.length < 330000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(preview)) q.image = preview
-  ask(s, q, async () => {
+  const extras = structuredClone(showOf(project.id).extras)
+  q.listing = { title: plan.meta.title, description: plan.meta.description, tags: [...extras.tags] }
+  ask(s, q, async (withPoll, listing) => {
     if (roomPresenter(sourceId)?.id !== presenter.id) {
       note(s, 'The presenter changed. Review the group stream again before going live.')
       return
     }
-    await goLiveNow(project, plan)
+    await goLiveNow(project, plan, withPoll, extras, listing)
   })
   return { ok: true }
 }
@@ -2681,21 +3409,31 @@ export function groupConnectionLost(roomId: string): void {
   }
 }
 
-async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
+async function goLiveNow(project: Project, plan: GoLivePlan, withPoll: boolean, extras: StreamExtras, listing?: StreamListing, opening?: PreparedIntro | null, vertical?: WindowsVertical): Promise<void> {
   const s = studioOf(project.id)
-  const problem = goLiveProblem(project, plan.sourceId)
+  if (opening && !sameIntro(opening)) {
+    note(s, 'The intro changed. Check Intro video and review the stream again.')
+    return
+  }
+  const problem = pairUnavailable(plan.layout, s.saved.settings) ?? goLiveProblem(project, plan.sourceId)
   if (problem) {
     log(`go live refused: ${problem}`)
     note(s, problem)
     return
   }
-  const { settings, meta, sourceId } = plan
+  const { settings, sourceId } = plan
+  // Only the three explicitly reviewed text fields may override the plan.
+  // The chosen event, thumbnail, privacy and input devices stay frozen.
+  const meta = listing ?? { title: plan.meta.title, description: plan.meta.description, tags: extras.tags }
+  const { tagline } = plan.meta
   const groupProgram = isRoomSource(sourceId)
   log(`go live (${project.id}): ${sourceId ?? 'nothing'} ${settings.height}p${settings.fps} ${settings.kbps} kb/s, ${settings.privacy}, ${settings.latency}; layout ${JSON.stringify(plan.layout ?? null)}`)
   const { width, height } = canvasSize(settings.height)
   const group = newGroup()
+  const planned = extras.planId && showOf(project.id).plans.find(p => p.id === extras.planId)
   const l: Live = {
     projectId: project.id,
+    listing: meta,
     phase: 'starting',
     note: 'Setting up the broadcast on YouTube…',
     started: Date.now(),
@@ -2708,12 +3446,15 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
     stderr: '',
     ingest: '',
     streamId: '',
+    vertical,
     broadcast: null,
     broadcastClosed: false,
     triedTransition: false,
     stats: { fps: 0, kbps: 0, dropped: 0, health: null },
     chat: [],
     chatOn: false,
+    chatClosed: !!settings.madeForKids,
+    openingPoll: wantsOpeningPoll(withPoll, !!settings.madeForKids),
     chatLog: null,
     echoes: createEchoes(),
     logged: new Set(),
@@ -2736,6 +3477,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
     enableState: null,
     screenSized: false,
     strip: null,
+    producerPlan: planned ? { id: planned.id, playlist: planned.playlist } : undefined,
     stripWant: false,
     stripDevice: null,
     stripWatch: false,
@@ -2780,7 +3522,15 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
     await runGoLive({
       stopped: () => l.ended,
       broadcast: async () => {
-        const st = await ensureStream()
+        // Studio owns both assignments in dual mode. Never bind a default
+        // key, replace the event, or reuse a vertical destination as wide.
+        if (vertical) {
+          const saved = parseStream(readSecret('stream'))
+          if (saved && (sameDestination(saved, vertical.primary) || (vertical.secondary && sameDestination(saved, vertical.secondary)))) {
+            removeSecret('stream')
+          }
+        }
+        const st = vertical?.primary ?? await ensureStream()
         ingestUrl = st.ingestUrl
         l.ingest = st.ingestUrl
         l.streamId = st.id
@@ -2788,9 +3538,10 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         const bp = { title: meta.title || 'Live', description: meta.description, privacy: settings.privacy, latency: settings.latency, madeForKids: settings.madeForKids === true, record: settings.record !== false }
         // Edit details › Use scheduled stream (or a planned stream scheduled ahead): that upcoming broadcast is
         // used, with this stream's title and description, instead of making a new one
-        const extras = showOf(project.id).extras
-        let b: YtBroadcast | null = null
-        if (extras.useBroadcast) {
+        let b: YtBroadcast | null = vertical?.event ?? null
+        if (vertical) {
+          l.usedScheduled = true
+        } else if (extras.useBroadcast) {
           // the same scheduled event, bound to the stream below; YouTube starts it with the picture (or the
           // transition in pollYouTube does), so no second broadcast is made
           const used = await useScheduledBroadcast(yt, extras.useBroadcast.id, { title: bp.title, description: bp.description, privacy: settings.privacy })
@@ -2815,14 +3566,14 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
           }
         }
         l.broadcast = b
-        l.broadcast = await bindBroadcast(yt, b.id, st.id)
+        if (!vertical) l.broadcast = await bindBroadcast(yt, b.id, st.id)
         l.ownChat = true // made (or picked from the channel's own upcoming list) on the signed-in channel
         log(`broadcast made: viewer rewind ${l.broadcast.dvr === null ? 'not stated' : l.broadcast.dvr ? 'on' : 'off'}`)
         if (settings.dvr && l.broadcast.dvr === false && !l.ended) note(s, 'YouTube turned viewer rewind off for this broadcast.')
         // Edit details › Category and tags: on the broadcast's video (best effort: the stream goes out anyway)
-        if (extras.categoryId || extras.tags.length) {
+        if (extras.categoryId || meta.tags.length || (listing && extras.tags.length) || (vertical && (b.title !== bp.title || b.description !== bp.description))) {
           const bid = l.broadcast.id
-          void setVideoDetails(yt, bid, { title: bp.title, description: bp.description, categoryId: extras.categoryId ?? '20', tags: extras.tags }).catch((e) => !l.ended && note(s, `The category and tags weren’t set: ${errText(e)}`))
+          void setVideoDetails(yt, bid, { title: bp.title, description: bp.description, categoryId: extras.categoryId, tags: meta.tags }).catch((e) => !l.ended && note(s, `The category and tags weren’t set: ${errText(e)}`))
         }
       },
       thumbnail: async () => {
@@ -2862,7 +3613,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         if (groupProgram) {
           groupSound = await beginRoomAudio()
           if (l.ended) stopRoomProgram()
-          writeTagline(l.taglineFile, settings.showTagline ? meta.tagline : '')
+          writeTagline(l.taglineFile, settings.showTagline ? tagline : '')
           return
         }
         const helper = l.helper as Helper
@@ -2913,7 +3664,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
           }
         }
         // with the banner showing, the tagline is in the banner, not a line over it
-        writeTagline(l.taglineFile, settings.showTagline && !l.banner?.on ? meta.tagline : '')
+        writeTagline(l.taglineFile, settings.showTagline && !l.banner?.on ? tagline : '')
       },
       capture: async () => {
         await startCapture(l, l.sourceId ?? sourceId) // the screen's new handle if its size changed
@@ -2921,8 +3672,12 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
         await startBannerRun(l, project)
         startCameraGuard(l)
         startSoundWatch(l)
+        if (vertical && !l.ended) {
+          // Loading cameras or an intro may have taken a while.
+          try { await vertical.verify(false) } catch (e) { throw Error(verticalProblem(e)) }
+        }
       },
-      encoder: () => startEncoder(l, { settings, video: video as VideoRelayInfo, desktop, mic, source: groupSound, output: ingestUrl }),
+      encoder: () => startEncoder(l, { settings, video: video as VideoRelayInfo, desktop, mic, source: groupSound, output: ingestUrl }, opening),
       protect: () => {
         protectOn(l)
         l.poll = setTimeout(() => void pollYouTube(l), YT_START_POLL_MS)
@@ -2939,7 +3694,7 @@ async function goLiveNow(project: Project, plan: GoLivePlan): Promise<void> {
 
 type AudioStart = ReturnType<typeof audioStartOf>
 
-function startEncoder(l: Live, o: { settings: Readonly<LiveSettings>; video: VideoRelayInfo; desktop: AudioStart; mic: AudioStart; source?: AudioStart; output: string }): void {
+function startEncoder(l: Live, o: { settings: Readonly<LiveSettings>; video: VideoRelayInfo; desktop: AudioStart; mic: AudioStart; source?: AudioStart; output: string }, opening?: PreparedIntro | null): void {
   l.enc = o
   const s = studioOf(l.projectId)
   const chain = encodeChainFor(s.saved.settings, l.sourceId)
@@ -2948,7 +3703,20 @@ function startEncoder(l: Live, o: { settings: Readonly<LiveSettings>; video: Vid
   log(`[live-timing] encoders to try: ${chain.map((c) => `${c.label} (${c.encoder})`).join(' → ') || 'none'}`)
   const keeper = createKeeper({
     chain,
-    start: (step) => spawnEncoder(l, step),
+    start: (step) => {
+      if (!l.vertical) return spawnEncoder(l, step)
+      const n = l.encoderRun = (l.encoderRun ?? 0) + 1
+      if (n === 1) return spawnEncoder(l, step)
+      const current = () => !l.ended && n === l.encoderRun && !l.keeper?.restartingNow()
+      void l.vertical.verify(l.sendingSince !== null).then(() => {
+        if (current()) spawnEncoder(l, step)
+      }).catch((e) => {
+        if (!current()) return
+        if (!(e instanceof VerticalError)) return l.keeper?.exited('Network unavailable')
+        l.broadcastClosed = true // the assignment changed, leave the event alone
+        void endLive(l, verticalProblem(e))
+      })
+    },
     kill: () => kill(l.stream),
     verify: () => verifyLive(l),
     giveUp: (words) => void endLive(l, words),
@@ -2964,7 +3732,10 @@ function startEncoder(l: Live, o: { settings: Readonly<LiveSettings>; video: Vid
     }
   })
   l.keeper = keeper
-  if (!isRoomSource(l.sourceId)) introStartOn(l)
+  if (opening && !isRoomSource(l.sourceId)) {
+    introArmed = false
+    introBegin(l, false, opening)
+  }
   keeper.begin()
   zoomSync(l)
 }
@@ -3070,6 +3841,13 @@ async function applyQualityNow(l: Live, s: Studio, o: { audio?: boolean }): Prom
   const sizeChanged = fit.height !== run.settings.height || fit.fps !== run.settings.fps
   const rateChanged = kbps !== run.settings.kbps
   if (!sizeChanged && !rateChanged && !o.audio) return
+  if (l.guided?.moving) await l.guided.idle()
+  if (l.ended) return
+  if (l.director?.active || l.director?.moving) {
+    l.director.disarm('Quality changed. Director is off.')
+    await l.director.idle()
+    if (l.ended) return
+  }
   const next: LiveSettings = { ...run.settings, height: fit.height, fps: fit.fps, kbps }
   const words = sizeChanged ? `Changing to ${fit.id}…` : rateChanged ? 'Changing the bitrate…' : 'Fixing the sound’s sample rate…'
   const done = sizeChanged || rateChanged ? `Now sending ${fit.label} at ${kbps.toLocaleString('en-GB')} kbps. YouTube confirms viewers can see you.` : 'Sound fixed. YouTube confirms viewers can see you.'
@@ -3182,19 +3960,24 @@ async function verifyLive(l: Live): Promise<'live' | 'ended' | 'waiting'> {
   return b?.life === 'live' && st?.status === 'active' ? 'live' : 'waiting'
 }
 
-// ---- The intro video (quick version; tidy later) ----
+// ---- The intro video ----
 // One file and a volume, kept across launches. Play before going live arms it: it plays as the stream
 // starts. Play while live restarts the encoder once with it (a second's reconnect); Stop and the
 // volume change the running stream over ffmpeg's input; its end needs nothing (the picture comes back).
 
+type SavedIntroTemplate = IntroTemplate & { file: string; volume: number }
 interface IntroSaved {
   file: string | null
   volume: number // 0..2
+  templates: SavedIntroTemplate[]
 }
 const introFile = () => path.join(dataDir(), 'live-intro.json')
 let introSaved: IntroSaved | null = null
 let introArmed = false // play as the stream starts
-const introRuns = new WeakMap<Live, { startedAt: number; duration: number; stopped: boolean }>()
+type PreparedIntro = { file: string; duration: number; audio: boolean; size: number; mtimeMs: number }
+type IntroRun = PreparedIntro & { startedAt: number | null; position: number; stopped: boolean }
+const introRuns = new WeakMap<Live, IntroRun>()
+const INTRO_UNAVAILABLE = 'Could not play the intro video. Choose another file or turn off Intro video in Settings.'
 const INTRO_TYPES = /\.(mp4|mov|mkv|webm|m4v)$/i
 
 function introKept(): IntroSaved {
@@ -3205,53 +3988,73 @@ function introKept(): IntroSaved {
   } catch {
     // Nothing kept yet.
   }
-  introSaved = { file: typeof raw.file === 'string' && INTRO_TYPES.test(raw.file) ? raw.file : null, volume: introVolume(raw.volume) }
+  const templates: SavedIntroTemplate[] = []
+  if (Array.isArray(raw?.templates)) {
+    for (const t of raw.templates.slice(0, TEMPLATE_LIMIT)) {
+      const label = templateLabel(t?.label)
+      if (!label || duplicateTemplate(templates, label) || typeof t.id !== 'string' || !/^[0-9a-f-]{36}$/.test(t.id)) continue
+      if (templates.some(x => x.id === t.id) || typeof t.file !== 'string' || !path.isAbsolute(t.file) || !INTRO_TYPES.test(t.file)) continue
+      templates.push({ id: t.id, label, file: t.file, volume: introVolume(t.volume) })
+    }
+  }
+  introSaved = { file: typeof raw?.file === 'string' && INTRO_TYPES.test(raw.file) ? raw.file : null, volume: introVolume(raw?.volume), templates }
   return introSaved
 }
 
-function introKeep(): void {
+function introKeep(): boolean {
   try {
     fs.mkdirSync(dataDir(), { recursive: true })
-    fs.writeFileSync(introFile(), JSON.stringify(introKept()))
+    const file = introFile()
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(introKept()))
+    fs.renameSync(`${file}.tmp`, file)
+    return true
   } catch (e) {
     log(`couldn't keep the intro video: ${errText(e)}`)
+    return false
   }
 }
 
 function introPlaying(l: Live | null): boolean {
   const run = l ? introRuns.get(l) : undefined
-  return !!run && !run.stopped && (Date.now() - run.startedAt) / 1000 < run.duration
+  return !!run && !run.stopped && !l?.ended
 }
 
-function introFor(l: Live): { intro?: IntroInput } {
-  const run = introRuns.get(l)
-  const kept = introKept()
-  if (!run || run.stopped || !kept.file) return {}
-  const from = (Date.now() - run.startedAt) / 1000
-  if (from >= run.duration - 0.5) return {}
-  // just started (or the restart that Play while live makes): from the top
-  if (from < 5) {
-    run.startedAt = Date.now()
-    return { intro: { file: kept.file, volume: kept.volume, audio: introHasAudio } }
+function introFor(run?: IntroRun): IntroInput | null {
+  if (!run || run.stopped) return null
+  return { file: run.file, volume: introKept().volume, from: run.position, audio: run.audio }
+}
+
+function sameIntro(opening: PreparedIntro): boolean {
+  if (opening.file !== introKept().file) return false
+  try {
+    const stat = fs.statSync(opening.file)
+    return stat.size === opening.size && stat.mtimeMs === opening.mtimeMs
+  } catch {
+    return false
   }
-  return { intro: { file: kept.file, volume: kept.volume, from, audio: introHasAudio } }
 }
 
-let introHasAudio = true
-async function introProbe(file: string): Promise<number> {
-  // its length and whether it has sound, from ffmpeg's own reading of the file
+async function prepareIntro(): Promise<PreparedIntro | null> {
+  const file = introKept().file
+  if (!file) return null
+  const stat = await fs.promises.stat(file).catch(() => null)
+  if (!stat?.isFile()) return null
   return new Promise((resolve) => {
-    if (!ffmpegPath) return resolve(0)
-    execFile(ffmpegPath, ['-hide_banner', '-nostdin', '-i', file], { windowsHide: true, timeout: 15_000 }, (_e, _o, err) => {
-      const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(String(err))
-      introHasAudio = /Stream #.*Audio:/.test(String(err))
-      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0)
+    if (!ffmpegPath) return resolve(null)
+    // Validate a real video frame before Review, never after starting a broadcast.
+    const args = ['-hide_banner', '-nostdin', '-i', file, '-map', '0:v:0', '-frames:v', '1', '-an', '-f', 'null', '-']
+    execFile(ffmpegPath, args, { windowsHide: true, timeout: 15_000 }, (error, _out, report) => {
+      const info = error ? null : introMediaInfo(String(report))
+      const opening = info && { file, ...info, size: stat.size, mtimeMs: stat.mtimeMs }
+      resolve(opening && sameIntro(opening) ? opening : null)
     })
   })
 }
 
 export interface IntroView {
+  templates: IntroTemplate[]
   ok: true
+  canceled?: true
   file: string | null
   name: string | null
   volume: number
@@ -3268,6 +4071,7 @@ function introView(): IntroView {
   const run = l ? introRuns.get(l) : undefined
   return {
     ok: true,
+    templates: kept.templates.map(({ id, label, file, volume }) => ({ id, label, current: file === kept.file && volume === kept.volume })),
     file: kept.file,
     name: kept.file ? path.basename(kept.file) : null,
     volume: kept.volume,
@@ -3299,47 +4103,32 @@ function introServe(): void {
   })
 }
 
-// Called from the intro's IPC and when the stream starts.
-function introStartOn(l: Live): void {
-  if (!introArmed) return
-  introArmed = false
-  void introBegin(l, false)
-}
-
-async function introBegin(l: Live, restart: boolean): Promise<void> {
-  const file = introKept().file
-  if (!file) return
-  const run = { startedAt: Date.now(), duration: 3600, stopped: false }
-  introRuns.set(l, run)
-  const timer = introTimers.get(l)
-  if (timer) clearTimeout(timer)
-  // the running encoder takes it at its next start: now (a short reconnect) when already live
+function introBegin(l: Live, restart: boolean, opening: PreparedIntro): void {
+  introRuns.set(l, { ...opening, position: 0, startedAt: null, stopped: false })
+  // Manual playback while on air needs a new FFmpeg graph. An opening intro
+  // is already present in the first graph, so no reconnect is necessary.
   if (restart && l.stream) kill(l.stream)
-  else introHushNow(l) // an encoder already running without it is hushed at once
-  run.duration = (await introProbe(file)) || 3600
-  if (introRuns.get(l) !== run || run.stopped) return
-  // over everything until it ends: then the other sounds come back as they were
-  const left = Math.max(0, run.startedAt + run.duration * 1000 - Date.now())
-  introTimers.set(
-    l,
-    setTimeout(() => {
-      introTimers.delete(l)
-      if (introRuns.get(l) === run && !l.ended) introRestore(l)
-    }, left + 250)
-  )
+  refreshIntro()
   emit(l.projectId)
 }
 
-// While the intro plays it is the only sound on the stream (liveMixerCore.ts introHush); the saved
-// levels are never changed, so they come straight back when it ends or is stopped.
-const introTimers = new WeakMap<Live, NodeJS.Timeout>()
-function introHushNow(l: Live): void {
-  const saved = studioOf(l.projectId).saved.settings.mixer
-  sendMixer(l, mixerNow(saved, introPlaying(l)))
-  emit(l.projectId)
+// The first picture can arrive seconds after encoder startup. Count media
+// time only, including across reconnects, and restore the current mix once.
+function introProgress(l: Live, run: IntroRun, position: number): void {
+  if (run.stopped || l.ended || introRuns.get(l) !== run) return
+  run.position = Math.max(run.position, position)
+  if (run.position >= run.duration) {
+    run.stopped = true
+    introRestore(l)
+  } else if (run.startedAt === null) {
+    run.startedAt = Date.now() - run.position * 1000
+    refreshIntro()
+  }
 }
+
 function introRestore(l: Live): void {
-  sendMixer(l, mixerNow(studioOf(l.projectId).saved.settings.mixer, introPlaying(l)))
+  sendMixer(l, mixerNow(studioOf(l.projectId).saved.settings.mixer, false))
+  refreshIntro()
   emit(l.projectId)
 }
 // The running stream's mixer filters set to `next` (only what changed is sent).
@@ -3353,19 +4142,60 @@ function sendMixer(l: Live, next: LiveMixer): void {
 
 async function introOp(raw: unknown): Promise<IntroView | { ok: false; error: string }> {
   introServe()
-  const op = (raw && typeof raw === 'object' ? raw : {}) as { kind?: unknown; volume?: unknown }
+  const op = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const kept = introKept()
   const l = live && !live.ended ? live : null
   switch (op.kind) {
+    case 'saveTemplate':
+    case 'useTemplate':
+    case 'removeTemplate': {
+      if (l || introArmed) return { ok: false, error: 'Finish streaming or disarm the intro first.' }
+      if (op.expectedUrl !== introView().url || op.expectedVolume !== kept.volume)
+        return { ok: false, error: 'The current intro changed. Check it and try again.' }
+      const before = { ...kept }
+      const template = kept.templates.find(t => t.id === op.templateId)
+      // Only a previously picked local file can become a template. Never
+      // accept a renderer path or automatically arm playback.
+      if (op.kind !== 'removeTemplate') {
+        const file = op.kind === 'saveTemplate' ? kept.file : template?.file
+        try {
+          if (!file || !INTRO_TYPES.test(file) || !fs.statSync(file).isFile()) throw Error()
+        } catch {
+          return { ok: false, error: 'Intro video unavailable. Pick the original file again.' }
+        }
+        if (op.kind === 'saveTemplate') {
+          const label = templateLabel(op.label)
+          if (!label || duplicateTemplate(kept.templates, label)) return { ok: false, error: 'Choose a unique intro template name.' }
+          if (kept.templates.length >= TEMPLATE_LIMIT) return { ok: false, error: 'Remove a template to save another.' }
+          kept.templates = [...kept.templates, { id: randomUUID(), label, file, volume: kept.volume }]
+        } else if (template) {
+          kept.file = template.file
+          kept.volume = template.volume
+        }
+      } else {
+        if (!template) return { ok: false, error: 'That intro template no longer exists.' }
+        kept.templates = kept.templates.filter(t => t !== template)
+      }
+      if (!introKeep()) {
+        Object.assign(kept, before)
+        return { ok: false, error: 'Could not save your intro choice. Check available disk space and try again.' }
+      }
+      if (op.kind === 'useTemplate') introStamp++
+      refreshIntro()
+      break
+    }
     case 'pick': {
       if (headless || !win || win.isDestroyed()) return { ok: false, error: NOT_HERE }
       const r = await dialog.showOpenDialog(win, { title: 'Pick the intro video', properties: ['openFile'], filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v'] }] })
       const from = r.filePaths[0]
-      if (r.canceled || !from) return introView()
-      if (!INTRO_TYPES.test(from)) return { ok: false, error: 'That isn’t a video file.' }
-      kept.file = from
-      introStamp++
-      introKeep()
+      if (r.canceled || !from) return { ...introView(), canceled: true }
+      const selected = selectIntro(from)
+      if (!selected.ok) return selected
+      break
+    }
+    case 'clear': {
+      const cleared = selectIntro(null)
+      if (!cleared.ok) return cleared
       break
     }
     case 'volume': {
@@ -3378,7 +4208,11 @@ async function introOp(raw: unknown): Promise<IntroView | { ok: false; error: st
       if (!kept.file) return { ok: false, error: 'Pick the intro video first.' }
       if (!fs.existsSync(kept.file)) return { ok: false, error: 'The intro video isn’t there any more. Pick it again.' }
       if (!l) introArmed = true // plays as the stream starts
-      else await introBegin(l, true)
+      else {
+        const opening = await prepareIntro()
+        if (!opening || l.ended || live !== l) return { ok: false, error: INTRO_UNAVAILABLE }
+        introBegin(l, true, opening)
+      }
       break
     }
     case 'stop': {
@@ -3386,11 +4220,8 @@ async function introOp(raw: unknown): Promise<IntroView | { ok: false; error: st
       const run = l ? introRuns.get(l) : undefined
       if (l && run && !run.stopped) {
         run.stopped = true
-        l.stream?.stdin?.write(introStopCommands())
-        const timer = introTimers.get(l)
-        if (timer) clearTimeout(timer)
+        l.stream?.stdin?.write(introStopCommands(l.vertical?.graph))
         introRestore(l)
-        emit(l.projectId)
       }
       break
     }
@@ -3587,7 +4418,7 @@ async function zoomTick(l: Live): Promise<void> {
   try {
     const place = zoomPlaceOf(l)
     const r = zoomPollOf(await l.helper.rpc.ask('zoomPoll', { source: place?.source ?? '', cropRight: place?.cropRight ?? 0 }, 1000))
-    if (l.zoom !== z || !running(l.stream)) return
+    if (l.zoom !== z || !running(l.stream) || l.layout?.camera.secondId !== undefined) return
     let flips = 0
     for (const e of parseZoomEvents(r.ev)) if (z.keys.feed(e)) flips++
     const level = studioOf(l.projectId).saved.settings.mixer.zoom.level
@@ -3646,7 +4477,11 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
   l.mixerHas = { desktop: !!o.desktop, mic: !!mic, music: !!l.music }
   l.clock = null
   if (l.zoom) l.zoom.state = zoomIdle(saved.zoom.level)
+  const run = introRuns.get(l)
+  const intro = introFor(run)
+  const vertical = l.vertical?.start(l.pip?.rect, !!l.portraitCover || coverDesktop(l.layout, l.sourceId))
   const args = buildStreamArgs({
+    ...(vertical && { vertical: { ...vertical, host: l.directorHostReady, pair: !!l.layout?.camera.secondId && !l.lost && !breaks.has(l.projectId) } }),
     video: { kind: 'pipe', path: video.out, width: video.width, height: video.height },
     srcWidth: video.width,
     srcHeight: video.height,
@@ -3657,7 +4492,7 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
     audioHz: l.audioHz,
     encoder: step.encoder,
     encoderExtra: encoderStepArgs(step),
-    clock: settings.clock,
+    clock: !l.directorShot && settings.clock,
     fonts: LIVE_FONTS,
     // with a banner on, the tagline is in the banner (its "stream.tagline"), not a line over it; a
     // banner kept for another scene leaves the line in (its words are emptied while the banner shows)
@@ -3668,7 +4503,7 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
     mixer,
     music: l.music?.start ?? null,
     zoom: true,
-    ...introFor(l),
+    intro,
     output: o.output,
     ...(l.pip || l.banner || l.screen ? { stack: stackOf(l) } : {})
   })
@@ -3679,12 +4514,15 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
   raise(l, proc.pid)
   proc.stdin?.on('error', () => undefined)
   let shown = 0
+  let sent = false
   let base: { dropped: number } | null = null
   // The diagnostic log's frame timing, every 30 s (no on-screen readout): the encoder, its rate against the asked one,
   // its speed (1x keeps up), and the pictures it dropped or repeated meanwhile.
   let timing = { at: Date.now(), frame: 0, dropped: 0, duplicated: 0 }
   const reader = createProgressReader((p) => {
     if (l.stream !== proc) return
+    if (p.frame > 0) sent = true
+    if (run && intro && p.frame > 0) introProgress(l, run, (intro.from ?? 0) + p.outTimeS)
     if (Date.now() - timing.at >= 30_000) {
       const secs = (Date.now() - timing.at) / 1000
       log(`[live-timing] encoder ${step.label} (${step.encoder}): ${((p.frame - timing.frame) / secs).toFixed(1)} pictures a second of ${settings.fps} asked, speed ${p.speed.toFixed(2)}x, ${Math.max(0, p.dropped - timing.dropped)} dropped and ${Math.max(0, p.duplicated - timing.duplicated)} repeated in ${Math.round(secs)} s, ${Math.round(p.kbps)} kb/s, ${o.video.width ?? '?'}x${o.video.height ?? '?'}`)
@@ -3709,7 +4547,17 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
     }
   })
   proc.stdout?.on('data', (c) => reader.feed(c))
-  proc.stderr?.on('data', (d) => (l.stderr = (l.stderr + d).slice(-8000)))
+  const stopPortrait = () => {
+    if (!vertical || !l.vertical?.secondaryId) return
+    l.vertical.lost()
+    note(studioOf(l.projectId), portraitFailed)
+    emit(l.projectId)
+  }
+  proc.stderr?.on('data', (d) => {
+    if (l.stream !== proc) return
+    l.stderr = (l.stderr + d).slice(-8000)
+    if (vertical && /Slave muxer #1 failed/i.test(l.stderr)) stopPortrait()
+  })
   log(`encoder ${step.id} started (pid ${proc.pid ?? '?'}): ffmpeg ${redact(l, args.join(' '))}`)
   proc.on('exit', (code, signal) => {
     l.priorities.delete(proc.pid ?? 0)
@@ -3717,7 +4565,15 @@ function spawnEncoder(l: Live, step: EncodeStep): void {
     if (l.stream !== proc || l.ended) return
     l.stream = null
     l.samples = []
+    if (vertical) l.vertical?.status(undefined)
+    l.producer?.sync()
     // The keeper decides: the next encoder, a reconnect, or the end (with ffmpeg's words, made plain).
+    if (vertical && !sent && !l.keeper?.restartingNow()) {
+      // A card may have only one encoder slot. Try wide on this card
+      // before eliminating it from the keeper's recovery chain.
+      stopPortrait()
+      if (l.keeper) return l.keeper.exited('Retrying widescreen only')
+    }
     if (l.keeper) l.keeper.exited(redact(l, l.stderr))
     else void endLive(l, ffmpegProblem(redact(l, l.stderr)))
   })
@@ -3753,8 +4609,30 @@ async function pollYouTube(l: Live): Promise<void> {
   if (l.ended || !l.broadcast) return
   const s = studioOf(l.projectId)
   try {
-    const [b, st] = await Promise.all([getBroadcast(yt, l.broadcast.id), getStream(yt, l.streamId).catch(() => null)])
+    const now = Date.now()
+    if (now >= (l.nextSubscribers ?? 0)) {
+      l.nextSubscribers = now + 300000
+      void channelSubscribers(yt).then((r) => { l.subscribers = r.subscribers }).catch(() => { l.subscribers = null })
+    }
+    if (now >= (l.nextViewers ?? 0)) {
+      l.nextViewers = now + 20000
+      void liveViewers(yt, l.broadcast.id).then((n) => { l.viewers = n }).catch(() => { l.viewers = null })
+    }
+    const secondary = l.vertical?.secondaryId
+    const encoderRun = l.encoderRun
+    const [b, receivers] = await Promise.all([getBroadcast(yt, l.broadcast.id),
+      getStreamsById(yt, secondary ? [l.streamId, secondary] : [l.streamId]).catch(() => null)])
+    const st = receivers?.get(l.streamId)
     if (l.ended) return
+    if (l.vertical && ((b && (b.id !== l.vertical.event.id || b.channelId !== l.vertical.event.channelId || b.boundStreamId !== l.streamId))
+        || (st && st.ingestUrl !== l.ingest))) {
+      l.broadcastClosed = true
+      void endLive(l, 'The widescreen assignment changed in YouTube Studio. Review the event again.')
+      return
+    }
+    if (secondary && l.vertical?.secondaryId === secondary && l.encoderRun === encoderRun && running(l.stream)) {
+      l.vertical.status(receivers?.get(secondary))
+    }
     if (st) {
       l.stats.health = st.health
       l.issues = st.issues
@@ -3772,11 +4650,12 @@ async function pollYouTube(l: Live): Promise<void> {
         l.phase = 'live'
         l.note = ''
         note(s, 'You’re live on YouTube.')
-        startChat(l)
         // the banner's numbers, once now (live viewers start counting)
         if (l.banner) void bannerData().goLive(b.id)
         games.get(l.projectId)?.runner?.newStream() // a banner's posts count per stream
-      } else if ((b.life === 'complete' || b.life === 'revoked') && l.phase === 'live') {
+      }
+      if (b.life === 'live' && !l.chatOn) startChat(l)
+      if ((b.life === 'complete' || b.life === 'revoked') && l.phase === 'live') {
         void endLive(l, null, 'The broadcast was ended on YouTube.')
         return
       }
@@ -3796,6 +4675,9 @@ async function pollYouTube(l: Live): Promise<void> {
 async function endLive(l: Live, error: string | null, words?: string): Promise<void> {
   if (l.ended) return
   l.ended = true
+  l.guided?.dispose()
+  l.director?.dispose()
+  l.producer?.dispose()
   if (isRoomSource(l.sourceId)) stopRoomProgram()
   l.keeper?.dispose()
   const uptimeS = l.sendingSince !== null ? Math.round((Date.now() - l.sendingSince) / 1000) : 0
@@ -3829,6 +4711,7 @@ async function endLive(l: Live, error: string | null, words?: string): Promise<v
   await closeBroadcast(l)
   finishChatLog(l, error ? `It stopped: ${error}` : (words ?? 'Ended from Evani.App (Stop, the phone deck or the Studio AI).'))
   if (live === l) live = null
+  if (introRuns.has(l)) refreshIntro()
   const s = studioOf(l.projectId)
   s.last = error ? { phase: 'error', note: error, uptimeS } : { phase: 'idle', note: words ?? 'The stream has ended.', uptimeS }
   breaks.delete(l.projectId)
@@ -3875,6 +4758,11 @@ async function closeBroadcast(l: Live): Promise<void> {
     // Only on what YouTube says now: never delete one that has started after all.
     const now = await getBroadcast(yt, b.id).catch(() => null)
     act = now ? endBroadcastAction(now.life, sent) : null
+  }
+  if (act === 'complete' && l.vertical) {
+    const assigned = await getBroadcast(yt, b.id).catch(() => null)
+    if (!assigned || assigned.id !== l.vertical.event.id || assigned.channelId !== l.vertical.event.channelId ||
+        assigned.boundStreamId !== l.streamId || assigned.life === 'complete' || assigned.life === 'revoked') return
   }
   if (act === 'complete') await transitionBroadcast(yt, b.id, 'complete').catch(() => undefined)
   else if (act === 'delete') await deleteBroadcast(yt, b.id).catch((e) => log(`couldn't remove the unused broadcast: ${errText(e)}`))
@@ -4041,10 +4929,26 @@ function chatEvents(l: Live, items: ChatItem[], pagePolls: YtChatPoll[] | undefi
   if (changed) emit(l.projectId)
 }
 
+// The first chat page reconciles an existing YouTube poll. Claim the opening
+// poll before the async insert. A reconnect or a slow insert cannot post twice.
+function openPollOnce(l: Live, ended: boolean): void {
+  if (!l.openingPoll || l.ended || l.phase !== 'live') return
+  l.openingPoll = false
+  if (ended || l.ytPoll || !l.ownChat) return
+  const p = projectOf(l.projectId)
+  if (!p || liveHere(p) !== l) return
+  void startPoll(p, openingPoll).then((result) => {
+    if (!result.ok && !l.ended) {
+      note(studioOf(l.projectId), 'Could not confirm the opening poll. Check Chat before trying again.')
+      emit(l.projectId)
+    }
+  })
+}
+
 // Read as it is written (streamList); when that can't be used, by polling at YouTube's pace.
 function startChat(l: Live): void {
   const chatId = l.broadcast?.liveChatId
-  if (l.chatOn || !chatId) return
+  if (l.chatOn || l.chatClosed || !chatId) return
   l.chatOn = true
   void (async () => {
     let next: string | null = null
@@ -4065,6 +4969,7 @@ function startChat(l: Live): void {
               logChatItems(l, p.items)
               addChat(l, p.messages)
               chatEvents(l, p.items, p.polls)
+              openPollOnce(l, !!p.ended)
               bannerChat(l, p.items)
             },
             l.abort.signal
@@ -4080,6 +4985,7 @@ function startChat(l: Live): void {
           logChatItems(l, p.items)
           addChat(l, p.messages)
           chatEvents(l, p.items, p.polls)
+          openPollOnce(l, !!p.ended)
           bannerChat(l, p.items)
           next = p.next
           quiet = p.messages.length ? 0 : quiet + 1
@@ -4099,23 +5005,84 @@ function startChat(l: Live): void {
       }
     }
     l.chatOn = false
+    l.chatClosed = true
+    l.openingPoll = false
   })()
 }
 
 // ---- The owner's Yes ----
 
-function ask(s: Studio, view: LiveConfirm, runIt: () => Promise<void>): void {
+function ask(s: Studio, view: LiveConfirm, runIt: (withPoll: boolean, listing?: StreamListing, vertical?: WindowsVertical) => Promise<void>, vertical?: WindowsVerticalReview): void {
   if (s.confirm && view.kind !== 'endStream') throw Error('Finish the current review in Evani Live first.')
-  s.confirm = { view, run: runIt }
+  s.confirm = { view, run: runIt, vertical }
   emit(s.projectId)
 }
 
-async function answer(rawProjectId: unknown, rawId: unknown, yes: unknown): Promise<LiveResult> {
+async function verticalEvents(rawProjectId: unknown, id: unknown, eventId?: unknown) {
+  const project = projectOf(rawProjectId)
+  const s = project && studioOf(project.id)
+  const c = s?.confirm
+  if (!s || live || !c?.picker || c.view.id !== id || c.view.kind !== 'goLive') return { ok: false, error: 'Open Review stream first.' }
+  try {
+    const events = await c.picker.list(eventId)
+    if (s.confirm === c && !live) return { ok: true, events }
+    return { ok: false, error: 'That review has closed.' }
+  } catch (e) {
+    return { ok: false, error: verticalProblem(e) }
+  }
+}
+
+async function verticalPick(rawProjectId: unknown, id: unknown, eventId: unknown): Promise<LiveResult> {
+  const project = projectOf(rawProjectId)
+  const s = project && studioOf(project.id)
+  const c = s?.confirm
+  if (!s || live || !c?.picker || !c.picked || c.view.id !== id || c.view.kind !== 'goLive') return { ok: false, error: 'Open Review stream first.' }
+  try {
+    const picked = await c.picker.pick(eventId)
+    if (s.confirm !== c || live) return { ok: false, error: 'That review has closed.' }
+    s.confirm = null
+    c.picked(picked)
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, error: verticalProblem(e) }
+  }
+}
+
+async function verticalOptions(rawProjectId: unknown, id: unknown) {
+  const project = projectOf(rawProjectId)
+  const s = project && studioOf(project.id)
+  const c = s?.confirm
+  if (!s || live || !c?.vertical || c.view.id !== id || c.view.kind !== 'goLive') return { ok: false, error: 'Review the YouTube Studio event first.' }
+  try {
+    const options = await c.vertical.options()
+    if (s.confirm === c && !live) return { ok: true, options }
+    return { ok: false, error: 'That review has closed.' }
+  } catch (e) {
+    return { ok: false, error: verticalProblem(e) }
+  }
+}
+
+async function answer(rawProjectId: unknown, rawId: unknown, yes: unknown, withPoll?: unknown, copy?: unknown, format?: unknown): Promise<LiveResult> {
   const project = projectOf(rawProjectId)
   if (!project) return { ok: false, error: 'No project.' }
   const s = studioOf(project.id)
   const c = s.confirm
   if (!c || c.view.id !== rawId) return { ok: false, error: 'That question has gone.' }
+  if (yes === true && c.view.verticalRequired && (format === undefined || copy !== undefined))
+    return { ok: false, error: 'Confirm the dual format for the selected YouTube Studio event.' }
+  const edit = c.view.kind === 'goLive' && yes === true && copy !== undefined
+  const listing = edit ? reviewedListing(copy) : null
+  if (edit && !listing) return { ok: false, error: 'Check the title, description and tags before going live.' }
+  let vertical: WindowsVertical | undefined
+  if (format !== undefined && yes === true) {
+    if (!c.vertical || c.view.kind !== 'goLive' || live) return { ok: false, error: 'Review the YouTube Studio event first.' }
+    try {
+      vertical = await c.vertical.confirm(format)
+    } catch (e) {
+      return { ok: false, error: verticalProblem(e) }
+    }
+    if (s.confirm !== c || live) return { ok: false, error: 'That review has closed.' }
+  }
   s.confirm = null
   emit(project.id)
   if (yes !== true) {
@@ -4123,7 +5090,7 @@ async function answer(rawProjectId: unknown, rawId: unknown, yes: unknown): Prom
     return { ok: true }
   }
   try {
-    await c.run()
+    await c.run(c.view.kind === 'goLive' && withPoll === true, listing ?? undefined, vertical)
   } catch (e) {
     note(s, errText(e))
   }
@@ -4169,6 +5136,7 @@ async function setSource(project: Project, raw: unknown): Promise<LiveResult> {
     if (!sources.some((x) => x.id === raw)) return { ok: false, error: 'That screen or window isn’t there any more.' }
   }
   const s = studioOf(project.id)
+  if (sceneOf(s.saved).id === PAIR_SCENE_ID) return { ok: false, error: 'Switch to a screen scene before sharing a screen or window.' }
   s.saved.sourceId = raw
   sceneOf(s.saved).share = raw
   s.saved.windows = knowWindow(s.saved.windows, sources.find((x) => x.id === raw))
@@ -4231,6 +5199,12 @@ function camPickOf(s: Studio): string | null {
   return cam.on && cam.sourceId && isCameraSourceId(cam.sourceId) ? cam.sourceId : null
 }
 
+function pairUnavailable(layout: LiveLayout, settings: Readonly<LiveSettings>): string | null {
+  if (layout.camera.secondId === undefined) return null
+  const choices = visibleCameras(cameraView(null, settings.cam).choices, settings.hiddenCameras)
+  return cameraPairProblem(layout, id => cameraAvailable(id) && choices.some(c => c.id === id))
+}
+
 // What is shared, in words: a screen or window from the picker, or a camera.
 const shareTitle = (id: string | null): string => (id && isCameraSourceId(id) ? (cameraTitle(id) ?? 'the picked camera') : sourceTitle(sources, id))
 
@@ -4245,13 +5219,16 @@ function syncCamPreview(projectId: string): void {
     return
   }
   const s = studioOf(projectId)
-  const id = stageCameraOf(projectId)
+  const layout = sceneOf(s.saved).layout
+  const id = pairUnavailable(layout, s.saved.settings) ? null : stageCameraOf(projectId)
+  const second = id && stageOn.has(projectId) && visible.has(projectId) ? layout.camera.secondId : null
+  const onAir = live?.projectId === projectId && !live.ended
   const want = !!id
   // (plugged back in counts as a change: its preview starts again by itself)
-  const key = `${id ?? ''}|${id ? cameraAvailable(id) : ''}|${s.saved.settings.cam.fps}|${s.saved.settings.cam.quality}`
+  const key = `${id ?? ''}|${second ?? ''}|${onAir}|${id ? cameraAvailable(id) : ''}|${s.saved.settings.cam.fps}|${s.saved.settings.cam.quality}`
   if (camWish.get(projectId) === key) return
   camWish.set(projectId, key)
-  previewCamera(want ? id : null, s.saved.settings.cam, want)
+  previewCamera(want ? id : null, s.saved.settings.cam, want, second, onAir)
 }
 const camWish = new Map<string, string>()
 
@@ -4265,6 +5242,9 @@ const stageOn = new Map<string, { big: boolean }>()
 let stageFeed: StageFeed | null = null
 
 function stageCameraOf(projectId: string): string | null {
+  // The program and approved private captures own the cameras while
+  // directing. A saved-scene preview must not reopen a camera mid-cut.
+  if (live?.projectId === projectId && (live.director?.active || live.director?.moving || live.guided?.moving || live.guided?.directing)) return null
   const s = studioOf(projectId)
   const stage = stageOn.has(projectId) && visible.has(projectId)
   // the camera spot's camera (with nothing shared it is the whole picture): for the Camera panel and
@@ -4280,6 +5260,7 @@ function stageCameraOf(projectId: string): string | null {
 // "Live in <name>" with a button to go there. (Another tab's preview used to replace the stream's
 // camera connection: the frozen stream camera, 2026-10-26.)
 let testProjectId: string | null = null
+export const voicePlanningAvailable = () => !testProjectId && !liveStreamOnAir()
 const cameraHolder = (): CameraLock | null => cameraHolderOf({ liveProjectId: live && !live.ended ? live.projectId : null, testProjectId })
 const lockOf = (projectId: string): CameraLock | null => cameraLockOf(cameraHolder(), projectId)
 const LOCKED_ERROR = 'Another project is using the camera and the stream right now. Go to that project, or wait until it has finished.'
@@ -4292,6 +5273,7 @@ function syncLock(): void {
   lockKey = key
   log(h ? `cameras held by ${h.projectId} (${h.why}); other projects' Live tabs are switched off` : 'cameras free: every project’s Live tab may use them')
   // the tabs that were switched off ask for their camera again
+  if (h?.why === 'live') syncCamPreview(h.projectId)
   if (!h) for (const id of new Set([...camOn, ...stageOn.keys()])) syncCamPreview(id)
   void syncStage().catch((e) => log(`stage preview: ${errText(e)}`))
   emitAll()
@@ -4306,10 +5288,11 @@ function lockViewOf(projectId: string): LiveLockView | null {
 
 function stageFeedWant(): StageFeedWant | null {
   const id = [...stageOn.keys()].find((p) => visible.has(p) && !lockOf(p))
-  const linkPick = id && ffmpegPath && toolView.state === 'ready' ? captureOf(studioOf(id).saved.sourceId) : null
+  const saved = id ? studioOf(id).saved : null
+  const sourceId = saved && sceneOf(saved).id !== PAIR_SCENE_ID ? saved.sourceId : null
+  const linkPick = id && ffmpegPath && toolView.state === 'ready' ? captureOf(sourceId) : null
   if (linkPick?.kind !== 'link') linkStageWant(null, { width: 0, height: 0 }, 0) // an Evani.Link preview's watch stops
   if (!id || !ffmpegPath || toolView.state !== 'ready') return null
-  const sourceId = studioOf(id).saved.sourceId
   const cap = captureOf(sourceId)
   if (cap?.kind === 'room') return null
   if (cap?.kind === 'link') return linkStageWant(cap.id, stageFeedSize(16 / 9, stageOn.get(id)?.big === true), live && !live.ended ? STAGE_FPS_LIVE : STAGE_FPS_IDLE, linkSharpOn())
@@ -4471,7 +5454,7 @@ function deviceKeyPressed(pid: string, action: string): void {
   const s = studioOf(pid)
   if (action.startsWith('cam:')) {
     const id = action.slice(4)
-    if (camPickOf(s) === id) return
+    if (camPickOf(s) === id && !live?.director?.active && !live?.guided?.directing && !live?.guided?.moving) return
     if (cameraHiddenTest(s)(action)) return // a hidden camera's key does nothing until it is unhidden
     if (!isCameraSourceId(id) || !cameraAvailable(id)) return note(s, `${hotkeyName(pid, action)} isn’t plugged in, so its shortcut can’t switch to it.`)
     void setCamera(p, id).then(
@@ -4510,13 +5493,13 @@ async function setDetails(project: Project, raw: { title?: unknown; description?
     said.push(meta.tagline ? `The tagline is now “${meta.tagline}”.` : 'The tagline is off.')
   }
   const next: { title?: string; description?: string } = {}
-  if (raw.title !== undefined && cleanTitle(raw.title) !== meta.title) next.title = cleanTitle(raw.title)
-  if (raw.description !== undefined && cleanDescription(raw.description) !== meta.description) next.description = cleanDescription(raw.description)
+  const b = liveFor(project)?.broadcast
+  const current = b ?? meta
+  if (raw.title !== undefined && cleanTitle(raw.title) !== current.title) next.title = cleanTitle(raw.title)
+  if (raw.description !== undefined && cleanDescription(raw.description) !== current.description) next.description = cleanDescription(raw.description)
   if (next.title !== undefined || next.description !== undefined) {
-    const l = live
-    const b = l && l.projectId === project.id && !l.ended ? l.broadcast : null
     if (b) {
-      ask(s, detailsQuestion({ id: randomUUID(), now: { title: meta.title, description: meta.description }, next }), async () => {
+      ask(s, detailsQuestion({ id: randomUUID(), now: { title: b.title, description: b.description }, next }), async () => {
         const cur = live?.broadcast?.id === b.id ? live.broadcast : b
         const updated = await updateBroadcastText(yt, cur, next)
         if (live?.broadcast?.id === b.id) live.broadcast = updated
@@ -4623,6 +5606,7 @@ function setOptions(project: Project, raw: unknown): string {
   const s = studioOf(project.id)
   const before = s.saved.settings
   const next = cleanLiveSettings(raw, before)
+  next.cam = migrateCameraBackground(next.cam, camPickOf(s) ?? before.cameraId ?? next.cameraId)
   // while live, who can watch changes only through setPrivacy (it changes YouTube's broadcast too)
   if (liveFor(project)) next.privacy = before.privacy
   // Hiding the camera in use: the next visible camera takes over, so the stream is never left on a
@@ -4631,8 +5615,17 @@ function setOptions(project: Project, raw: unknown): string {
   let stays = ''
   if (JSON.stringify(next.hiddenCameras ?? []) !== JSON.stringify(before.hiddenCameras ?? [])) {
     const inUse = camPickOf(s)
-    const all = inUse ? cameraView(inUse, next.cam).choices : []
-    if (inUse && hiddenCameraIds(all, next.hiddenCameras).has(inUse) && !hiddenCameraIds(all, before.hiddenCameras).has(inUse)) {
+    const all = cameraView(inUse, next.cam).choices
+    const after = hiddenCameraIds(all, next.hiddenCameras)
+    const prior = hiddenCameraIds(all, before.hiddenCameras)
+    const hidden = (id?: string | null) => !!id && after.has(id) && !prior.has(id)
+    const active = [sceneOf(s.saved).layout.camera, live?.layout?.camera]
+    if (active.some(cam => cam?.secondId && (hidden(cam.sourceId) || hidden(cam.secondId)))) {
+      const error = 'Switch away from Two cameras before hiding either webcam.'
+      note(s, error)
+      return error
+    }
+    if (inUse && hidden(inUse)) {
       const to = nextVisibleCamera(all, next.hiddenCameras, inUse)
       if (to) switchTo = { id: to.id, title: to.title }
       else {
@@ -4700,7 +5693,11 @@ function applySettingsLive(project: Project, s: Studio, before: Readonly<LiveSet
   if (l) {
     // Computer Setup's microphone wins over one picked earlier for this stream only (Live Studio's Mic arrow)
     if (next.micId !== before.micId && showOf(project.id).extras.mic) saveShow(project.id, { ...showOf(project.id), extras: { ...showOf(project.id).extras, mic: null } })
-    if (next.clock !== before.clock && running(l.stream)) l.stream.stdin?.write(clockCommand(next.clock))
+    const cameras = [cameraLayerOf(l)?.sourceId, l.layout?.camera.secondId]
+    if (cameras.some(id => id && cameraEffectChanged(cameraSettingsFor(before.cam, id), cameraSettingsFor(next.cam, id)))) {
+      void restartCameraEffect(l).catch(() => note(s, 'The camera background could not be changed. Check the camera preview.'))
+    }
+    if (next.clock !== before.clock && running(l.stream) && !l.directorShot) l.stream.stdin?.write(clockCommand(next.clock, l.vertical?.graph))
     if (next.showTagline !== before.showTagline) refreshTaglineLine(l, s)
     // Desktop sound and Microphone switch in the running stream (applyLiveSound says how it went)
     if ((['desktopAudio', 'mic', 'micId'] as const).some((k) => next[k] !== before[k])) {
@@ -4713,6 +5710,7 @@ function applySettingsLive(project: Project, s: Studio, before: Readonly<LiveSet
     // the mixer's sliders, mutes and ducking: lines to the running stream (no restart); the soundtrack's
     // folder, order and loop: to the helper; the zoom shortcut: its watcher
     if (JSON.stringify(next.mixer) !== JSON.stringify(before.mixer)) applyMixerLive(l, before.mixer, next.mixer)
+    if (!next.mic || next.mixer.mic.muted || !next.mixer.mic.volume) l.producer?.sync()
     // A new size or bitrate applies to the running stream with a controlled restart (applyQualityNow);
     // the delay and viewer rewind are written on the broadcast when it is made, so they wait for the next stream.
     if (next.height !== before.height || next.fps !== before.fps || next.kbps !== before.kbps) words.push(queueQualityChange(l, s, {}))
@@ -4815,11 +5813,12 @@ function bannerShownOf(project: Project, s: Studio, layout: LiveLayout): { loade
 // The live numbers, and what Evani.App knows itself.
 function valuesFor(s: Studio): Record<string, BannerValue> {
   const now = Date.now()
+  const l = live?.projectId === s.projectId && !live.ended ? live : null
   const local = (v: string | null): BannerValue => (v ? { value: v, state: 'fresh', at: now } : { value: null, state: 'unavailable', at: null, why: 'Not set.' })
   return {
     ...bannerData().values(),
     ...ownValues(s.saved.banner.own, now), // the owner's own number and goal; a shop isn't connected
-    'stream.title': local(s.saved.meta.title || null),
+    'stream.title': local(l?.broadcast?.title || l?.listing.title || s.saved.meta.title || null),
     'stream.tagline': local(s.saved.meta.tagline || null),
     'app.version': local(appVersion()),
     'youtube.channel': ytState().signedIn ? local(channel) : { value: null, state: 'unavailable', at: null, why: 'Not signed in to YouTube.' }
@@ -5104,9 +6103,10 @@ function centreIn(box: Rect, size: Rect, px: { width: number; height: number }):
 
 function startPipCapture(l: Live): void {
   const p = l.pip
-  if (!p || !p.on || p.proc || l.ended) return
+  if (!p || !p.on || p.proc || l.ended || l.layout?.camera.secondId !== undefined) return
   const s = studioOf(l.projectId)
-  const c = cameraCapture(p.sourceId, { width: p.rect.w, height: p.rect.h, settings: s.saved.settings.cam, output: p.relay.in, canvas: { width: p.relay.width, height: p.relay.height } })
+  let effectFailed = false
+  const c = cameraCapture(p.sourceId, { width: p.rect.w, height: p.rect.h, settings: s.saved.settings.cam, output: p.relay.in, canvas: { width: p.relay.width, height: p.relay.height, crop: l.layout?.camera.crop }, onEffectFailure: () => { effectFailed = true } })
   if (!c) {
     note(s, 'The camera spot’s camera isn’t available right now; its last picture stays.')
     return
@@ -5119,7 +6119,7 @@ function startPipCapture(l: Live): void {
     if (p.proc !== c.proc || l.ended) return
     p.proc = null
     p.stop = null
-    note(s, 'The camera spot’s camera stopped; its last picture stays.')
+    note(s, effectFailed ? 'Camera background unavailable. The last picture stays on screen.' : 'The camera spot’s camera stopped; its last picture stays.')
   })
 }
 
@@ -5172,6 +6172,11 @@ function startSoundWatch(l: Live): void {
       void (async () => {
         const states = audioStatesOf(await (l.helper as Helper).rpc.ask('audioState', {}, 3000))
         if (l.ended) return
+        const mic = states.find(a => a.kind === 'mic' && a.pipe === l.sound?.micPipe)
+        const heard = mic && mic.on && !mic.muted && !mic.ended && mic.connected && mic.state === 'capturing'
+        const changed = !!heard !== !!l.micHeardAt
+        l.micHeardAt = heard ? Date.now() : undefined
+        if (changed) pushStrip()
         const next = soundWarnings(states, Date.now(), l.soundWatch)
         if (next.join('\n') === l.soundWarnings.join('\n')) return
         for (const w of next) if (!l.soundWarnings.includes(w)) log(`sound: ${w}`)
@@ -5213,11 +6218,13 @@ async function applyLiveSound(l: Live, s: Studio, next: Readonly<LiveSettings>):
 }
 
 async function checkCameraLayer(l: Live): Promise<void> {
+  const layout = l.layout
   const layer = cameraLayerOf(l)
   const pipe = layer?.relay.out.split('\\').pop()
   const state = pipe ? videoStatesOf(await (l.helper as Helper).rpc.ask('audioState', {}, 3000)).find((v) => v.pipe === pipe) : undefined
   if (layer && !state) return
-  if (l.ended) return
+  // Neither a late stall check nor a holding card should reopen a stopped camera pair.
+  if (l.ended || l.layout !== layout || (layout?.camera.secondId !== undefined && (l.lost || breaks.has(l.projectId)))) return
   const ev = l.camGuard.see(state?.framesIn ?? 0, Date.now(), !!layer)
   if (!ev || !layer) {
     if (!layer && l.camStale) {
@@ -5247,6 +6254,32 @@ async function checkCameraLayer(l: Live): Promise<void> {
     l.camStale = false
     note(s, 'The camera picture is moving again.')
     emit(l.projectId)
+  }
+}
+
+// A change of background only reopens the active camera. If a second change
+// arrives during shutdown, the new capture reads the latest saved settings.
+async function restartCameraEffect(l: Live): Promise<void> {
+  const layer = cameraLayerOf(l)
+  if (!layer || l.ended) return
+  if (layer.main) {
+    const old = l.capture
+    if (!old || !l.camStop || l.lost || breaks.has(l.projectId)) return
+    l.capture = null
+    l.camStop()
+    l.camStop = null
+    kill(old)
+    await exitOf(old, 2000)
+    if (!l.ended && !l.capture && !l.lost && !breaks.has(l.projectId) && l.sourceId === layer.sourceId && l.video === layer.relay) {
+      startCameraCapture(l, layer.sourceId)
+    }
+  } else {
+    const pip = l.pip
+    const old = pip?.proc
+    if (!pip || !old) return
+    stopPip(l)
+    await exitOf(old, 2000)
+    if (l.pip === pip && pip.sourceId === layer.sourceId) startPipCapture(l)
   }
 }
 
@@ -5295,7 +6328,7 @@ function stackOf(l: Live): StreamStack {
 // changed since ffmpeg was last told is sent (it takes a command line every 0.1 s).
 const stackOn = (l: Live): StackState => stackEnableState(l.layout?.order ?? [], { camera: l.pip ? l.pip.on : undefined, screen: l.screen ? l.screen.on : undefined, banner: l.banner ? l.banner.on : undefined })
 function sendStack(l: Live): void {
-  const cmd = stackEnableCommands(l.layout?.order ?? [], { camera: l.pip ? l.pip.on : undefined, screen: l.screen ? l.screen.on : undefined, banner: l.banner ? l.banner.on : undefined }, l.enableState)
+  const cmd = stackEnableCommands(l.layout?.order ?? [], { camera: l.pip ? l.pip.on : undefined, screen: l.screen ? l.screen.on : undefined, banner: l.banner ? l.banner.on : undefined }, l.enableState, l.vertical?.graph)
   l.enableState = stackOn(l)
   if (cmd && running(l.stream)) l.stream.stdin?.write(cmd)
 }
@@ -5303,32 +6336,77 @@ function sendStack(l: Live): void {
 const stackSlotCount = (l: Live): number => [l.pip, l.screen, l.banner].filter(Boolean).length
 const sameSize = (a: Rect, b: Rect) => a.w === b.w && a.h === b.h
 
+// A standard camera-only scene can keep the desktop relay running underneath
+// a full-width camera. Moving that camera on the phone must never reveal it.
+function coverDesktop(layout: LiveLayout | null, source: string | null): boolean {
+  const c = layout?.camera
+  return !!c?.on && c.box.w === 1 && c.box.h === 1 && !isCameraSourceId(source)
+}
+
 // A layout change while live: what can change now does; the rest waits for the next stream.
 // `main`: what the picture is now (a screen or window, or with nothing shared the camera); it is
 // switched first, so the camera spot and the banner stay on with the new picture.
-async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main?: string | null): Promise<string[]> {
+async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main?: string | null, directed?: DirectedSwitch | 'restore'): Promise<string[]> {
   if (isRoomSource(l.sourceId)) return []
+  if (!directed) await manualControl(l)
+  const transition = directed === 'restore' ? undefined : directed
+  if (l.ended) return []
   const s = studioOf(project.id)
   const later: string[] = []
   const send = (cmd: string) => {
     if (cmd && running(l.stream)) l.stream.stdin?.write(cmd)
   }
   const before = l.layout
-  l.layout = structuredClone(next)
-  const pic = main ?? mainPictureOf(s.saved.sourceId, next) ?? l.sourceId
-  if (pic && pic !== l.sourceId) {
+  const paired = next.camera.secondId !== undefined
+  const pairChanged = before?.camera.secondId !== next.camera.secondId
+  // Keep the break card untouched. Resume into the latest selected scene.
+  if (breaks.has(l.projectId)) {
+    l.restoreSceneAfterBreak = true
+    return []
+  }
+  const pic = paired ? mainPictureOf(null, next) : main ?? mainPictureOf(s.saved.sourceId, next) ?? l.sourceId
+  if (paired && !pic) return ['two distinct webcams']
+  const wasCovered = l.portraitCover ?? coverDesktop(before, l.sourceId)
+  if (wasCovered || coverDesktop(next, pic)) {
+    l.portraitCover = true
+    if (!wasCovered && l.vertical?.graph) send(portraitCoverCommand(true))
+  }
+  const applied = structuredClone(next)
+  l.layout = applied
+  if (pairChanged && !paired && l.vertical?.graph) send(portraitPairCommand(false))
+  if (paired) {
+    if (l.zoom?.state.on) {
+      const out = zoomOutCommands(l.zoom.state.level)
+      l.zoom.state = out.state
+      send(out.commands)
+    }
+    if (l.screen) l.screen.on = false
+    if (l.pip) l.pip.on = false
+    if (l.banner) l.banner.on = false
+    l.banner?.ctl?.setOn(false)
+    sendStack(l)
+    l.lastThumb = null
+    const old = l.pip?.proc
+    if (old) {
+      stopPip(l)
+      await exitOf(old, 2000)
+      if (l.ended || l.layout !== applied) return later
+    }
+  }
+  if (pic && (pairChanged || pic !== l.sourceId || (!running(l.capture) && !breaks.has(l.projectId)))) {
     // a new picture (startCapture works out its place and tilt from the new layout)
     if (l.pip?.proc && isCameraSourceId(pic) && pic === l.pip.sourceId) stopPip(l) // the spot's camera becomes the picture
-    await switchSource(l, pic)
+    await switchSource(l, pic, transition)
   } else {
     // the screen: its place and tilt are drawn by the capture, so a change restarts only that
     const px0 = livePixels(l, next)
     const layer = captureLayerOf(px0, next, l.sourceId, !!l.screen)
     if (JSON.stringify(layer) !== JSON.stringify(l.layer) && l.sourceId) {
       l.layer = layer
-      await switchSource(l, l.sourceId)
+      await switchSource(l, l.sourceId, transition)
     }
   }
+  if (l.ended || l.layout !== applied || (transition && !transition.valid())) return later
   const px = livePixels(l, next)
   // the camera spot
   const p = l.pip
@@ -5340,21 +6418,21 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
     } else if (want && px.camera) {
       // exactly where and as big as the layout (and so the Layout preview) puts it: a new place is
       // sent to the running stream, a new size restarts only the camera's capture at that size
-      const ch = cameraSpotChange(p.rect, px.camera, stackSlotCount(l))
+      const ch = cameraSpotChange(p.rect, px.camera, stackSlotCount(l), l.vertical?.graph)
       p.rect = ch.rect
       if (ch.commands) send(ch.commands)
       const id = pipSourceOf(next, l.sourceId) as string
-      if (ch.resize || id !== p.sourceId) {
+      if (ch.resize || id !== p.sourceId || JSON.stringify(before?.camera.crop) !== JSON.stringify(next.camera.crop)) {
         const old = p.proc
         stopPip(l)
         if (old) await exitOf(old, 2000) // the camera is free again before it is opened at the new size
         p.sourceId = id
       }
-      if (l.ended) return later
+      if (l.ended || l.layout !== applied) return later
       p.on = true
       startPipCapture(l)
     }
-  } else if (next.camera.on && !before?.camera.on) later.push('the camera spot (turn it on before going live)')
+  } else if (!paired && next.camera.on && !before?.camera.on) later.push('the camera spot (turn it on before going live)')
   // the banner
   const b = l.banner
   if (b) {
@@ -5368,7 +6446,7 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
       const at = sameSize(px.banner, b.rect) ? px.banner : centreIn(px.banner, b.rect, px)
       if (at.x !== b.rect.x || at.y !== b.rect.y) {
         b.rect = { ...b.rect, x: at.x, y: at.y }
-        send(stackMoveCommands('banner', stackSlotCount(l), b.rect))
+        send(stackMoveCommands('banner', stackSlotCount(l), b.rect, l.vertical?.graph))
       }
       b.templateId = shown.loaded.template.id
       b.ctl?.show(shown.loaded, shown.options, { crossfade: true })
@@ -5385,6 +6463,10 @@ async function applyLayoutLive(l: Live, project: Project, next: LiveLayout, main
   refreshTaglineLine(l, s)
   // which layers show and in what order: at once, over ffmpeg's input
   sendStack(l)
+  if (l.portraitCover && !coverDesktop(l.layout, l.sourceId)) {
+    l.portraitCover = false
+    if (l.vertical?.graph) send(portraitCoverCommand(false))
+  }
   syncBannerData()
   return later
 }
@@ -5410,6 +6492,7 @@ async function applySceneNow(project: Project, s: Studio): Promise<string> {
 async function setLayout(project: Project, raw: unknown): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
   const s = studioOf(project.id)
   const sc = sceneOf(s.saved)
+  if (sc.id === PAIR_SCENE_ID) return { ok: false, error: 'Choose another scene to edit the layout or change the main camera.' }
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   let next = cleanLayout(r.layout ?? r, sc.layout)
   if (typeof r.preset === 'string' && (LAYOUT_PRESETS as readonly string[]).includes(r.preset)) next = applyPreset(next, r.preset as LayoutPreset)
@@ -5433,20 +6516,45 @@ async function setLayout(project: Project, raw: unknown): Promise<{ ok: true; wo
   // live with nothing shared, the camera is the whole picture: it can't go off until something is shared
   if (liveFor(project) && !s.saved.sourceId && sc.layout.camera.on && !next.camera.on) return { ok: false, error: 'The camera is all the stream shows right now. Pick a screen or window to share first, then turn the camera off.' }
   const newCamera = next.camera.sourceId && next.camera.sourceId !== sc.layout.camera.sourceId ? next.camera.sourceId : null
+  const scoped = migrateCameraBackground(s.saved.settings.cam, sc.layout.camera.sourceId ?? next.camera.sourceId)
+  if (scoped !== s.saved.settings.cam) {
+    s.saved.settings = { ...s.saved.settings, cam: scoped }
+    shareComputer(s)
+  }
   sc.layout = next
   // a different camera here is the camera for every scene (switching scenes never switches cameras)
   if (newCamera) adoptCameraPick(project, s, newCamera)
   return { ok: true, words: await applySceneNow(project, s) }
 }
 
-async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
+async function sceneOp(project: Project, raw: unknown, from?: 'panel'): Promise<{ ok: true; words: string } | { ok: false; error: string }> {
   const s = studioOf(project.id)
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const op = r.op
-  if (op === 'pick') {
-    const to = s.saved.scenes.find((x) => x.id === r.id)
+  if (op === 'pick' || op === 'pair') {
+    let to = s.saved.scenes.find(x => x.id === (op === 'pair' ? PAIR_SCENE_ID : r.id))
+    if (op === 'pair') {
+      if (!to && s.saved.scenes.length >= SCENES_MAX) return { ok: false, error: `At most ${SCENES_MAX} scenes.` }
+      const primary = sceneOf(s.saved).layout.camera.sourceId ?? followedCameraOf(project.id, s)
+      const layout = pairLayout(primary, r.id)
+      const error = pairUnavailable(layout, s.saved.settings)
+      if (error) return { ok: false, error }
+      if (!to) {
+        to = { id: PAIR_SCENE_ID, name: 'Two cameras', layout, share: null, hotkey: null }
+        s.saved.scenes.push(to)
+      } else to.layout = layout
+    }
     if (!to) return { ok: false, error: 'There’s no such scene.' }
-    if (to.id === s.saved.sceneId && r.again !== true) return { ok: true, words: '' } // a hotkey pressed twice
+    if (op === 'pick' && to.id === PAIR_SCENE_ID && s.saved.sceneId !== PAIR_SCENE_ID) {
+      const primary = sceneOf(s.saved).layout.camera.sourceId ?? followedCameraOf(project.id, s)
+      if (primary !== to.layout.camera.sourceId) return { ok: false, error: 'Your main camera changed. Choose the second webcam again in Scenes.' }
+    }
+    if (liveFor(project) && s.saved.sceneId === PAIR_SCENE_ID && !mainPictureOf(to.share ?? s.saved.sourceId, to.layout)) {
+      return { ok: false, error: 'That scene has no picture. Switch to Camera only before picking a screen.' }
+    }
+    const error = pairUnavailable(to.layout, s.saved.settings)
+    if (error) return { ok: false, error }
+    if (op === 'pick' && to.id === s.saved.sceneId && r.again !== true && !liveFor(project)?.director?.active && !liveFor(project)?.guided?.directing && !liveFor(project)?.guided?.moving) return { ok: true, words: '' } // a hotkey pressed twice
     s.saved.sceneId = to.id
     // the screen or window this scene shares, if it is still there (screens and windows get new
     // numbers after a restart: then what is shared stays, and the note says so)
@@ -5461,6 +6569,8 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     syncCamPreview(project.id)
     return { ok: true, words: `${words}${shareNote}`.trim() }
   } else if (op === 'add') {
+    if (r.id !== undefined && r.id !== s.saved.sceneId) return { ok: false, error: 'The current scene changed. Choose it again.' }
+    if (s.saved.sceneId === PAIR_SCENE_ID) return { ok: false, error: 'Choose another scene before making a copy.' }
     if (s.saved.scenes.length >= SCENES_MAX) return { ok: false, error: `At most ${SCENES_MAX} scenes.` }
     const id = newSceneId(s.saved.scenes)
     const name = cleanSceneName(r.name) || `Scene ${s.saved.scenes.length + 1}`
@@ -5473,7 +6583,8 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     const cur = sceneOf(s.saved).layout
     const cam = cur.camera.sourceId ?? s.saved.settings.cameraId ?? camPickOf(s) ?? null
     const next = withStandardScenes(s.saved.scenes, cur, cam, Object.values(s.saved.settings.hotkeys))
-    if (next.length === s.saved.scenes.length) return { ok: true, words: '' }
+    if (next.length === s.saved.scenes.length && s.saved.scenesReady) return { ok: true, words: '' }
+    s.saved.scenesReady = true
     s.saved.scenes = next
     save(s)
     syncSceneKeys()
@@ -5507,11 +6618,37 @@ async function sceneOp(project: Project, raw: unknown): Promise<{ ok: true; word
     const name = cleanSceneName(r.name)
     if (!sc || !name) return { ok: false, error: 'Give the scene a name.' }
     sc.name = name
+    // Renaming is metadata only. In particular it must not interrupt a Director shot.
+    save(s)
+    emit(project.id)
+    return { ok: true, words: '' }
   } else if (op === 'remove') {
+    if ((from === 'panel' || r.revision !== undefined) && (r.confirmed !== true || r.revision !== sceneRevisionOf(s))) {
+      return { ok: false, error: 'The scene list changed. Choose the scene again.' }
+    }
+    if (!s.saved.scenes.some(x => x.id === r.id)) return { ok: false, error: 'There’s no such scene.' }
     if (s.saved.scenes.length <= 1) return { ok: false, error: 'A studio keeps at least one scene.' }
-    s.saved.scenes = s.saved.scenes.filter((x) => x.id !== r.id)
-    if (!s.saved.scenes.some((x) => x.id === s.saved.sceneId)) s.saved.sceneId = s.saved.scenes[0]?.id ?? DEFAULT_SCENE_ID
+    const remaining = s.saved.scenes.filter(x => x.id !== r.id)
+    const fallback = remaining.find(x => x.id !== PAIR_SCENE_ID)
+    if (!fallback) return { ok: false, error: 'Keep one scene that works without the second camera.' }
+    if (r.id === PAIR_SCENE_ID && s.saved.sceneId === r.id && liveFor(project)) {
+      return { ok: false, error: 'Switch to another scene before removing Two cameras.' }
+    }
+    s.saved.scenes = remaining
+    s.sceneList = undefined
+    for (const key of ['startScene', 'introThen'] as const) {
+      if (s.saved.settings[key] === r.id) delete s.saved.settings[key]
+    }
+    if (r.id !== s.saved.sceneId) {
+      // Reapplying the layout would take control away from Director or a guided show.
+      save(s)
+      syncSceneKeys()
+      emit(project.id)
+      return { ok: true, words: '' }
+    }
+    s.saved.sceneId = fallback.id
   } else return { ok: false, error: 'Unknown scene step.' }
+  syncSceneKeys()
   return { ok: true, words: await applySceneNow(project, s) }
 }
 
@@ -5681,7 +6818,8 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
   const sc = sceneOf(s.saved)
   const layout = sc.layout
   const canvas = canvasSize(s.saved.settings.height)
-  const crop = previewCropOf(s) // the part of the screen the stream shows (or will, once live)
+  const source = sc.id === PAIR_SCENE_ID ? null : s.saved.sourceId
+  const crop = source ? previewCropOf(s) : null // the part of the screen the stream shows (or will, once live)
   let cached = templateLists.get(project.id)
   if (!cached || Date.now() - cached.at > 3000) {
     const list = bannerStore().list(project.path)
@@ -5717,17 +6855,19 @@ function sceneViewOf(project: Project, s: Studio): LiveSceneView {
     numbers,
     numberSources,
     own: s.saved.banner.own,
-    scenes: s.saved.scenes.map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey, share: x.share ? sourceTitle(sources, x.share) : null })),
+    scenesReady: s.saved.scenesReady,
+    sceneRevision: sceneRevisionOf(s),
+    scenes: orderedScenes(s.saved.scenes).map((x) => ({ id: x.id, name: x.name, hotkey: x.hotkey, share: x.share ? sourceTitle(sources, x.share) : null })),
     sceneId: sc.id,
     keyProblems: sceneKeys?.problems(project.id) ?? [],
     keysOn: !headless && keysProject() === project.id,
     layout,
     canvas,
-    screenAspect: sourceAspect(s.saved.sourceId, crop),
-    screenCrop: cropShare(s.saved.sourceId, crop),
+    screenAspect: sourceAspect(source, crop),
+    screenCrop: cropShare(source, crop),
     cameraAspect: cameraAspect(),
-    screenThumb: (s.saved.sourceId && thumbs[s.saved.sourceId]) || null,
-    cameras: visibleCameras(cameraView(null, s.saved.settings.cam).choices, s.saved.settings.hiddenCameras, camPickOf(s)).map((c) => ({ id: c.id, title: `${c.title} (${c.group})` })),
+    screenThumb: (source && thumbs[source]) || null,
+    cameras: visibleCameras(cameraView(null, s.saved.settings.cam).choices, s.saved.settings.hiddenCameras, sc.id === PAIR_SCENE_ID ? null : camPickOf(s)).map((c) => ({ id: c.id, title: `${c.title} (${c.group})` })),
     templates: cached.list.map((e) => ({ id: e.id, name: e.name, description: e.description, source: e.source, ok: e.ok, problems: e.problems, canvas: e.canvas, versions: cached.versions[e.id] ?? 0, ...(e.interactive ? { interactive: e.interactive } : {}), ...(e.chatHint ? { chatHint: true } : {}) })),
     bannerPreview: preview,
     bannerName: t?.name ?? null,
@@ -6086,7 +7226,9 @@ export function controlState(project: Project) {
     sceneId: scene.id,
     sceneName: scene.name,
     sourceId,
+    layoutPreset: presetOf(scene.layout),
     camera: scene.layout.camera.on,
+    cameraFrame: { box: scene.layout.camera.box, crop: scene.layout.camera.crop ?? null },
     cameraId: scene.layout.camera.sourceId,
     banner: scene.layout.banner.on,
     templateId: scene.layout.banner.templateId,
@@ -6095,6 +7237,8 @@ export function controlState(project: Project) {
     micVolume: mic.volume,
     desktopAudio: settings.desktopAudio,
     desktopMuted: desktop.muted,
+    ducking: settings.mixer.duck.on,
+    voice: settings.mixer.voice,
     desktopVolume: desktop.volume,
     musicVolume: music.volume,
     musicRoute: music.route,
@@ -6279,18 +7423,30 @@ function showOf(projectId: string): LiveShow {
   return sh
 }
 
-function saveShow(projectId: string, next: LiveShow): void {
+export function studioLineup(project: Project, canPrepare: () => boolean) {
+  return configureWindowsLineup(dataDir(), project.id, {
+    plans: () => showOf(project.id).plans,
+    save: (plan) => {
+      const show = showOf(project.id)
+      const plans = [...show.plans.filter((p) => p.id !== plan.id), plan]
+      saveShow(project.id, { ...show, plans }, true)
+    }
+  }, () => canPrepare() && !studioOf(project.id).confirm && !planYtBusy.has(project.id))
+}
+
+function saveShow(projectId: string, next: LiveShow, requireDisk = false): void {
   const clean = cleanShow(next)
-  thumbSeen.delete(projectId)
-  shows.set(projectId, clean)
   try {
     fs.mkdirSync(dataDir(), { recursive: true })
     const file = showFile(projectId)
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(clean))
     fs.renameSync(`${file}.tmp`, file)
   } catch (e) {
+    if (requireDisk) throw e
     log(`couldn't keep the project's show: ${errText(e)}`)
   }
+  thumbSeen.delete(projectId)
+  shows.set(projectId, clean)
   emit(projectId)
 }
 
@@ -6407,8 +7563,9 @@ async function startPoll(project: Project, raw: unknown): Promise<LiveResult> {
   const l = liveHere(project)
   const chatId = l?.broadcast?.liveChatId
   if (!perms.poll || !l || !chatId) return { ok: false, error: perms.why ?? 'Your channel can’t start a poll here.' }
-  if (l.ytPoll) return { ok: false, error: 'A poll is already running. End it before starting another.' }
+  if (l.postingPoll || l.ytPoll) return { ok: false, error: 'A poll is already running. End it before starting another.' }
   const ready = pollReady(draft)
+  l.postingPoll = true
   try {
     const p = await startChatPoll(yt, chatId, ready.question, ready.options)
     l.ytPoll = { id: p.id, question: p.question || ready.question, options: p.options.length ? p.options : ready.options.map((text) => ({ text, votes: null })), startedAt: Date.now(), mine: true }
@@ -6418,6 +7575,8 @@ async function startPoll(project: Project, raw: unknown): Promise<LiveResult> {
     return { ok: true }
   } catch (e) {
     return { ok: false, error: errText(e) }
+  } finally {
+    l.postingPoll = false
   }
 }
 
@@ -6486,6 +7645,7 @@ async function applyBranding(project: Project, raw: unknown): Promise<{ ok: true
   const t = brandingTemplate(b, { logoAsset })
   const size = (t.canvas.height / t.canvas.width) * (16 / 9)
   for (const sc of s.saved.scenes) {
+    if (sc.id === PAIR_SCENE_ID) continue
     if (b.on) sc.layout = cleanLayout({ banner: { on: true, templateId: BRANDING_TEMPLATE_ID, dock: b.banner.dock, size } }, sc.layout)
     else if (sc.layout.banner.templateId === BRANDING_TEMPLATE_ID) sc.layout = cleanLayout({ banner: { on: false } }, sc.layout)
   }
@@ -6722,6 +7882,50 @@ const ytRemote = new Map<string, { at: number; events: Map<string, RemoteEvent |
 const planYtBusy = new Set<string>() // one YouTube step per project at a time (a double click sends nothing twice)
 const YT_CHECK_MS = 60_000
 
+function thumbnailAccount() {
+  return ytState().signedIn && !ytBusy && !ytExpired && channelId && channel
+    ? { id: channelId, name: channel, revision: channelRevision }
+    : null
+}
+
+// Only the private planner can submit a reviewed option. An existing event
+// gets one thumbnails.set, with no schedule, metadata or broadcast changes.
+export async function applyProducerThumbnail(project: Project, target: ThumbnailTarget, data: Buffer, available: () => boolean) {
+  const account = thumbnailAccount()
+  const plan = showOf(project.id).plans.find((p) => (p.broadcastId || p.id) === target.id)
+  const current = () => {
+    if (!plan || !available()) return false
+    const saved = showOf(project.id).plans.find((p) => p.id === plan.id)
+    const expected = saved && thumbnailTarget(saved, thumbnailAccount())
+    return !!expected && expected.id === target.id && expected.kind === target.kind && expected.version === target.version &&
+      expected.title === target.title && expected.start === target.start && expected.channel === target.channel
+  }
+  if (!plan || !current()) throw Error('The plan or channel changed. Review it in Planner.')
+  if (planYtBusy.has(project.id)) throw Error('Wait for the current YouTube request to finish.')
+  planYtBusy.add(project.id)
+  try {
+    if (plan.broadcastId) {
+      if (!account) throw Error('Reconnect the YouTube channel first.')
+      await publishThumbnail(yt, plan, account, data, current)
+      if (!current()) throw Error('YouTube accepted the image, but the plan changed. Review the local copy.')
+    }
+    let thumbnail: string
+    try {
+      thumbnail = storeThumbnail(project.path, data)
+    } catch {
+      throw Error(plan.broadcastId
+        ? 'YouTube accepted the image. Evani could not save the local copy.'
+        : 'Could not save the thumbnail in this project.')
+    }
+    const show = showOf(project.id)
+    const sent = plan.yt ? { ...plan.yt, thumb: planThumbStamp(project, thumbnail, true) } : null
+    thumbAsked.get(project.id)?.delete(plan.id)
+    saveShow(project.id, { ...show, plans: show.plans.map((p) => p.id === plan.id ? { ...p, thumbnail, yt: sent } : p) })
+  } finally {
+    planYtBusy.delete(project.id)
+  }
+}
+
 // a planned thumbnail's stamp (its path, time and size): a new picture at the same path counts as a change
 // (looked at again after 3 s at most: the view is drawn often while live)
 const stampSeen = new Map<string, { at: number; stamp: string | null }>()
@@ -6849,15 +8053,16 @@ function planYtViews(project: Project, plans: readonly PlannedStream[]): Record<
 // scheduled broadcast), then the tab opens the normal Review & go live.
 async function loadPlan(project: Project, planId: unknown): Promise<LiveResult> {
   const show = showOf(project.id)
-  const plan = (typeof planId === 'string' ? show.plans.find((p) => p.id === planId) : null) ?? todaysPlan(show.plans, Date.now())
-  if (!plan) return { ok: false, error: 'There’s no planned stream for today.' }
+  const plan = typeof planId === 'string' ? show.plans.find((p) => p.id === planId) : todaysPlan(show.plans, Date.now())
+  if (!plan) return { ok: false, error: typeof planId === 'string' ? 'That planned stream isn’t there any more.' : 'There’s no planned stream for today.' }
   if (liveFor(project)) return { ok: false, error: 'You’re live already: load a plan before going live.' }
   const d = await setDetails(project, { title: plan.title, description: plan.description, tagline: plan.tagline })
   if (!d.ok) return d
   const fresh = showOf(project.id)
   saveShow(project.id, {
     ...fresh,
-    extras: { ...fresh.extras, tags: plan.tags.length ? plan.tags : fresh.extras.tags, planId: plan.id, scheduledAt: plan.at, useBroadcast: plan.broadcastId ? { id: plan.broadcastId, title: plan.title, at: plan.at } : fresh.extras.useBroadcast }
+    // A local draft must never inherit a different show's YouTube event.
+    extras: { ...fresh.extras, tags: plan.tags.length ? plan.tags : fresh.extras.tags, planId: plan.id, scheduledAt: plan.at, useBroadcast: plan.broadcastId ? { id: plan.broadcastId, title: plan.title, at: plan.at } : null }
   })
   if (plan.thumbnail) {
     const f = path.resolve(project.path, plan.thumbnail)
@@ -6980,6 +8185,15 @@ async function showOp(project: Project, raw: unknown): Promise<unknown> {
       if (!p0) return { ok: false, error: 'Give the planned stream a date and time.' }
       // the YouTube link and what was sent are main's own: a save from the tab keeps them as they are
       const prev = show.plans.find((x) => x.id === p0.id)
+      if (r.producerThumbnail !== undefined) {
+        if (headless || !voicePlanningAvailable() || prev || show.plans.length >= PLANS_MAX)
+          return { ok: false, error: 'Check the planner before saving this new draft.' }
+        try {
+          p0.thumbnail = storeThumbnail(project.path, thumbnailBytes(r.producerThumbnail))
+        } catch {
+          return { ok: false, error: 'Could not save the thumbnail. Check the picture and project folder.' }
+        }
+      }
       // and a thumbnail main attached (Make thumbnail, Browse…, a made picture) isn't wiped by a form that never took it up
       const p = { ...keepPlanThumb(p0, prev), broadcastId: prev?.broadcastId ?? null, yt: prev?.yt ?? null }
       saveShow(project.id, { ...show, plans: [...show.plans.filter((x) => x.id !== p.id), p] })
@@ -7109,8 +8323,21 @@ function showViewOf(project: Project): LiveShowView {
     t = { at: Date.now(), thumbs, urls }
     thumbSeen.set(project.id, t)
   }
+  const ytViews = planYtViews(project, show.plans)
+  const account = thumbnailAccount()
+  const thumbnailTargets: ThumbnailTarget[] = []
+  if (!live) {
+    for (const plan of show.plans) {
+      if (plan.at < Date.now()) continue
+      if (plan.broadcastId && !['scheduled', 'unknown'].includes(ytViews[plan.id]?.state)) continue
+      const target = thumbnailTarget(plan, account)
+      if (target) thumbnailTargets.push(target)
+    }
+    thumbnailTargets.sort((a, b) => a.start - b.start)
+  }
   return {
     ...show,
+    extras: l ? { ...show.extras, tags: [...l.listing.tags] } : show.extras,
     activePoll: l?.ytPoll ?? null,
     perms: chatPermsFor(project),
     running: run ? { scriptId: run.scriptId, name: run.name, step: run.step, words: run.words } : null,
@@ -7118,7 +8345,8 @@ function showViewOf(project: Project): LiveShowView {
     thumbs: t.thumbs,
     thumbUrls: t.urls,
     upcoming: upcomingCache.get(project.id) ?? null,
-    yt: planYtViews(project, show.plans)
+    yt: ytViews,
+    thumbnailTargets
   }
 }
 
@@ -7142,15 +8370,17 @@ export function liveView(rawProjectId: unknown): LiveView {
     tool: toolView,
     youtube: { hasClient: y.hasClient, signedIn: y.signedIn, expired: y.signedIn && ytExpired, channel, busy: ytBusy, connectionState: youtubeConnectionState, note: ytNote, apiKey: y.apiKey, keyBusy, keyStatus: apiKeyStatusWords(!!y.apiKey, y.signedIn) },
     sources: sources.map((x) => (thumbs[x.id] ? { ...x, thumb: thumbs[x.id] } : x)),
-    sourceId: l && isRoomSource(l.sourceId) ? l.sourceId : s?.saved.sourceId ?? null,
+    sourceId: l && isRoomSource(l.sourceId) ? l.sourceId : s && s.saved.sceneId !== PAIR_SCENE_ID ? s.saved.sourceId : null,
     mics: [...mics, ...phoneMicChoices()],
     settings,
-    meta,
+    meta: l ? { ...meta, title: l.broadcast?.title || l.listing.title, description: l.broadcast?.description ?? l.listing.description } : meta,
     thumbPreview: s ? previewOf(s) : null,
     phase,
     phaseNote,
     stats: {
       ...EMPTY_STATS,
+      subscribers: l?.subscribers,
+      viewers: l?.viewers,
       encoder: encoder ? ENCODER_LABEL[encoder] : null,
       ...(l ? { fps: l.stats.fps, kbps: l.stats.kbps, dropped: l.stats.dropped, health: l.stats.health, uptimeS: Math.round((Date.now() - (l.sendingSince ?? l.started)) / 1000) } : {}),
       delayMs: s?.delayMs ?? null,
@@ -7158,6 +8388,7 @@ export function liveView(rawProjectId: unknown): LiveView {
       delayWhere: s?.delayMs !== null && s?.delayMs !== undefined ? 'local' : null
     },
     confirm: s?.confirm?.view ?? null,
+    ...(l?.vertical && { vertical: l.vertical.view() }),
     chat: l?.chat ?? [],
     ...(project ? { show: showViewOf(project) } : {}),
     watchUrl: l?.broadcast ? watchUrl(l.broadcast.id) : null,
@@ -7253,7 +8484,11 @@ function openPage(rawProjectId: unknown, which: unknown): LiveResult {
   if (headless) return { ok: false, error: NOT_HERE }
   const id = parseProjectId(rawProjectId)
   const l = live && live.projectId === id ? live : null
-  const url = which === 'youtubeApi' ? ENABLE_API_URL : which === 'setup' ? SETUP_URL : which === 'keyPage' ? CREDENTIALS_URL : which === 'enableApi' && enableUrl ? enableUrl : which === 'watch' && l?.broadcast ? watchUrl(l.broadcast.id) : which === 'studio' && l?.broadcast ? studioUrl(l.broadcast.id) : null
+  const review = id && studios.get(id)?.confirm?.view
+  const target = review && review.kind === 'goLive' && !review.group
+    ? review.verticalEvent ? studioUrl(review.verticalEvent.id) : 'https://studio.youtube.com/'
+    : null
+  const url = which === 'studio' && !l && target ? target : which === 'youtubeApi' ? ENABLE_API_URL : which === 'setup' ? SETUP_URL : which === 'keyPage' ? CREDENTIALS_URL : which === 'enableApi' && enableUrl ? enableUrl : which === 'watch' && l?.broadcast ? watchUrl(l.broadcast.id) : which === 'studio' && l?.broadcast ? studioUrl(l.broadcast.id) : null
   if (!url) return { ok: false, error: 'There’s no page to open yet.' }
   void shell.openExternal(url)
   return { ok: true }
@@ -7313,6 +8548,7 @@ export function registerLive(handle: Handle): void {
   app.on('will-quit', () => sceneKeys?.clear())
   app.on('will-quit', () => deviceKeys?.clear())
   handle('live:view', (projectId: unknown) => liveView(projectId))
+  handle('live:producerReply', (reply: unknown) => live?.producer?.reply(reply) ?? null)
   handle('live:visible', (projectId: unknown, on: unknown) => setVisible(projectId, on === true))
   handle('live:refresh', async (projectId: unknown) => {
     await refreshSources().catch((e) => log(`sources: ${errText(e)}`))
@@ -7343,17 +8579,21 @@ export function registerLive(handle: Handle): void {
     })
   )
   handle('live:intro', (op: unknown) => introOp(op))
+  handle('live:backgroundVideo', registerCameraVideo(dataDir(), () => headless ? null : win, () => ffmpegPath))
   // "Save as default" and "Reset to defaults" (the tab's top right)
-  handle('live:defaults', (projectId: unknown, op: unknown) => withProject(projectId, (p) => (op === 'save' ? saveDefaults(p) : op === 'reset' ? resetDefaults(p) : { ok: false as const, error: 'Unknown step.' })))
+  handle('live:defaults', (projectId: unknown, op: unknown) => withProject(projectId, (p) => (op === 'save' ? saveDefaults(p) : op === 'reset' ? resetDefaults(p) : op === 'restoreSettings' ? restoreStudioSettings(p) : { ok: false as const, error: 'Unknown step.' })))
   // Live Studio's music player: its playlist (pick, remove, move, clear, or just look), what it is doing,
   // and its sound for the stream (src/shared/liveMusicPlayer.ts)
   handle('live:music', (projectId: unknown, op: unknown) => withProject(projectId, (p) => musicOp(p, op)))
   handle('live:musicState', (projectId: unknown, st: unknown) => withProject(projectId, (p) => musicReport(p, st)))
   ipcMain.on('live:musicPcm', (_e, projectId: unknown, data: unknown) => musicPcm(projectId, data))
   handle('live:pickThumbnail', (projectId: unknown) => withProject(projectId, (p) => pickThumbnail(p)))
-  handle('live:goLive', (projectId: unknown) => withProject(projectId, (p) => askGoLive(p)))
+  handle('live:goLive', (projectId: unknown) => withProject(projectId, requestOpening))
   handle('live:stop', (projectId: unknown) => withProject(projectId, (p) => stopStream(p)))
-  handle('live:answer', (projectId: unknown, id: unknown, yes: unknown) => answer(projectId, id, yes))
+  handle('live:verticalEvents', verticalEvents)
+  handle('live:verticalPick', verticalPick)
+  handle('live:verticalOptions', verticalOptions)
+  handle('live:answer', (projectId: unknown, id: unknown, yes: unknown, withPoll?: unknown, listing?: unknown, vertical?: unknown) => answer(projectId, id, yes, withPoll, listing, vertical))
   // Evani Live redesign, step 2: polls, chat, branding, the planner, scripts, this stream's extras
   handle('live:show', (projectId: unknown, op: unknown) => withProject(projectId, (p) => showOp(p, op)))
   handle('live:chat', (projectId: unknown, op: unknown) => withProject(projectId, (p) => chatOp(p, op)))
@@ -7415,7 +8655,7 @@ export function registerLive(handle: Handle): void {
   })
   // The Layout panel: the scene's layout, the scenes, the banner's options and tick boxes.
   handle('live:layout', (projectId: unknown, patch: unknown) => withProject(projectId, (p) => setLayout(p, patch)))
-  handle('live:scene', (projectId: unknown, op: unknown) => withProject(projectId, (p) => sceneOp(p, op)))
+  handle('live:scene', (projectId: unknown, op: unknown) => withProject(projectId, (p) => sceneOp(p, op, 'panel')))
   handle('live:banner', (projectId: unknown, patch: unknown) => withProject(projectId, (p) => setBanner(p, patch)))
   handle('live:bannerImport', (projectId: unknown) => withProject(projectId, (p) => importBanner(p)))
   // "Make a banner with AI": a request in, a draft with a preview picture out; then approve, change or cancel; undo.
@@ -7469,6 +8709,7 @@ export function stopLive(): void {
   if (l) finishChatLog(l, 'Evani.App was closed during the stream.')
   if (l && !l.ended) {
     l.ended = true
+    l.producer?.dispose()
     l.abort.abort()
     if (l.poll) clearTimeout(l.poll)
     for (const t of l.timers) clearTimeout(t)
@@ -7597,7 +8838,7 @@ export function productionState(p: Project) {
     stage: stageOn.get(p.id) ?? null,
     intro: { name, volume, armed, playing, startedAt },
     playback: musicPlays.get(p.id) ?? { playing: false, track: null },
-    readiness: goLiveProblem(p, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout)),
+    readiness: pairUnavailable(sceneOf(s.saved).layout, s.saved.settings) ?? goLiveProblem(p, mainPictureOf(s.saved.sourceId, sceneOf(s.saved).layout)),
   }
 }
 
@@ -7608,16 +8849,16 @@ async function requestOpening(p: Project): Promise<LiveResult> {
   if (headless || live) return askGoLive(p)
   if (s.confirm) return { ok: false, error: 'Finish the current review in Evani Live first.' }
   const show = showOf(p.id)
-  const first = show.plans.find((plan) => plan.id === show.extras.planId)?.scene ?? s.saved.settings.startScene
-  if (first === 'intro') {
-    const r = await introOp({ kind: 'play' })
-    if (!r.ok) return r
-    refreshIntro()
-  } else if (first && first !== s.saved.sceneId) {
-    const r = await sceneOp(p, { op: 'pick', id: first })
+  const planned = show.plans.find((plan) => plan.id === show.extras.planId)?.scene
+  const { intro, scene } = openingOf(s.saved.settings, planned, introArmed)
+  // Put the approved destination underneath the overlay. FFmpeg reveals that
+  // picture at EOF even if the viewer navigates away from the studio.
+  if (scene && scene !== s.saved.sceneId) {
+    if (scene === PAIR_SCENE_ID) return { ok: false, error: 'Select Two cameras in Scenes before reviewing this opening.' }
+    const r = await sceneOp(p, { op: 'pick', id: scene })
     if (!r.ok) return r
   }
-  return askGoLive(p)
+  return askGoLive(p, intro)
 }
 
 export function clearOffline(p: Project, what: 'clearSource' | 'clearThumbnail'): ControlResult {
@@ -7640,9 +8881,14 @@ export function selectIntro(file: string | null): ControlResult {
   if (introArmed || introPlaying(live)) return { ok: false, error: 'Stop the intro first.' }
   if (file && !INTRO_TYPES.test(file)) return { ok: false, error: 'Choose an MP4, MOV, MKV, WebM or M4V video.' }
   introServe()
-  introKept().file = file
+  const kept = introKept()
+  const previous = kept.file
+  kept.file = file
+  if (!introKeep()) {
+    kept.file = previous
+    return { ok: false, error: 'Could not save your intro choice. Check available disk space and try again.' }
+  }
   introStamp++
-  introKeep()
   refreshIntro()
   return { ok: true }
 }

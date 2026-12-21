@@ -1,0 +1,64 @@
+.ls-scene-actions,
+.ls-scene-actions form {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.ls-scene-actions :is(strong, label, span) {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ls-scene-actions :is(input, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+}
+.ls-scene-actions form:has(select) {
+  width: 100%;
+}
+.ls-scene-actions select {
+  padding: 8px;
+  border: 1px solid #444d58;
+  border-radius: 6px;
+  font: inherit;
+  background: #19212a;
+  color: #f4f6fb;
+}
+.ev-sheet .ls-scene-actions {
+  margin-top: 10px;
+  padding: 12px 0 6px;
+  border-top: 1px solid #393f48;
+}
+.ev-sheet .ls-scene-actions button {
+  font: inherit;
+  border: 1px solid #444d58;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: #232b35;
+  color: #f4f6fb;
+}
+.ev-sheet .ls-scene-actions button.primary {
+  background: var(--mint);
+  color: #08251c;
+}
+.ev-sheet .ls-scene-actions button.danger-text {
+  color: #ffabae;
+}
+.ls-scene-actions button:disabled {
+  opacity: 0.5;
+}
+.ls-scene-background {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.ls-scene-background summary {
+  cursor: pointer;
+  font-weight: 600;
+}

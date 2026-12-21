@@ -1,0 +1,84 @@
+.ev-key {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 12px;
+  margin-block: 4px 10px;
+  color-scheme: dark;
+  color: #f5f7fb;
+  background: #182129;
+  border: 1px solid #354350;
+  border-radius: 12px;
+  font:
+    600 14px/1.35 system-ui,
+    sans-serif;
+  text-align: left;
+}
+.ev-key .ek-head,
+.ev-key .ek-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ev-key .ek-head {
+  justify-content: space-between;
+}
+.ev-key .ek-head span {
+  font-size: 12px;
+  color: #c3ccda;
+}
+.ev-key .ek-head span[data-ok='true'] {
+  color: #5af5c3;
+}
+.ev-key .ek-actions,
+.ev-key small,
+.ev-key p,
+.ev-key input {
+  margin-top: 9px;
+}
+.ev-key .ek-actions button {
+  cursor: pointer;
+  font:
+    650 13px/1.4 system-ui,
+    sans-serif;
+  border-radius: 7px;
+  border: 1px solid #415160;
+  background: #222e3a;
+  color: #f0f6fc;
+  padding: 5px 10px;
+  width: auto;
+}
+.ev-key .ek-actions button.ek-save {
+  background: #48f3bc;
+  color: #10251c;
+  border-color: transparent;
+}
+.ev-key .ek-actions button:hover:enabled {
+  border-color: #48f3bc;
+}
+.ev-key input[type='password'] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border-radius: 7px;
+  padding: 8px;
+  background: #0f141b;
+  color: #fff;
+  border: 1px solid #475767;
+}
+.ev-key small,
+.ev-key p {
+  display: block;
+  font-size: 12px;
+  color: #b9c9d8;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.ev-key small[role='status'] {
+  color: #f3e5b4;
+}
+.ev-monitor .ev-key small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}

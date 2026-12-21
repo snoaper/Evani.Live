@@ -1,0 +1,78 @@
+.ev-window {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  background: #101318;
+  color: #f5f7fa;
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+}
+.ev-window section {
+  max-width: 430px;
+  padding: 28px;
+}
+.ev-window strong {
+  color: #52edc5;
+}
+.ev-window h1 {
+  font-size: clamp(22px, 4vw, 29px);
+  margin: 14px 0;
+}
+.ev-window p {
+  color: #b8c2ce;
+}
+.ev-window button {
+  background: #52edc5;
+  color: #081c17;
+  font: inherit;
+  font-weight: 650;
+  border: 0;
+  border-radius: 9px;
+  padding: 10px 24px;
+  cursor: pointer;
+}
+.ev-console .ev-follow {
+  margin-left: auto;
+  font-size: 12px;
+  color: #b8c2ce;
+  text-align: right;
+}
+.ev-console .ev-output-details {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+}
+.ev-output-details label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+.ev-console .ev-output-details select {
+  color-scheme: dark;
+  background: #202630;
+  border: 1px solid #384451;
+  border-radius: 6px;
+  color: #edf2f7;
+  font: inherit;
+  min-width: 0;
+  width: 65%;
+  max-width: 65%;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  padding: 4px;
+}
+.ev-console .ev-output-details select:disabled {
+  opacity: 1;
+  color: #bfced9;
+}
+.ev-output-details span {
+  color: #b8c2ce;
+  overflow-wrap: anywhere;
+}
+.ev-output-details span:empty {
+  display: none;
+}

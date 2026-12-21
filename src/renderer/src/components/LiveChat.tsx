@@ -8,6 +8,7 @@ import type { LiveChatMessage, LiveView } from '../../../shared/liveStream'
 import { MOD_WORD, messageActions, type ChatPerms, type ModAction } from '../../../shared/liveShow'
 import { api } from '../util'
 import type { Act, Busy } from './LiveStudio'
+import {EmojiBar} from './EmojiBar'
 import { PollDialog } from './LivePolls'
 
 const NO_PERMS: ChatPerms = { post: false, moderate: false, poll: false, why: 'The chat opens once you’re live.' }
@@ -120,6 +121,7 @@ export function ChatPane({ view, pid, act, busy }: { view: LiveView; pid: string
         })}
       </div>
       {perms.why && !perms.post && <p className="small muted" data-test="lc-why">{perms.why}</p>}
+      <EmojiBar messages={view.chat} insert={emoji=>setText(old=>old.length+emoji.length<=200?old+emoji:old)}/>
       <form
         className="lc-post"
         onSubmit={(e) => {

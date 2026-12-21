@@ -18,6 +18,7 @@ import {
   ELEMENT_LOCKS,
   ELEMENT_LOCK_WORD,
   canEdit,
+  cleanBranding,
   newShowId,
   type BrandCounter,
   type CounterKind,
@@ -25,6 +26,8 @@ import {
   type LiveBranding
 } from '../../../shared/liveShow'
 import { api } from '../util'
+import { brandingDraft } from '../../../shared/bannerTemplates'
+import { BannerTemplates } from './BannerTemplates'
 import type { Act, Busy } from './LiveStudio'
 
 const LOCK_HELP: Record<ElementLock, string> = {
@@ -306,8 +309,24 @@ export default function LiveBrandingEditor({ view, pid, projectName, act, busy, 
         </div>
 
         <div className="lb-side">
-          <BrandingPreview b={d} projectName={projectName} />
-          <p className="small muted">Saved branding is drawn by the stream’s banner, so Live Studio’s preview and what viewers see match.</p>
+          <BrandingPreview b={{ ...d, on: true }} projectName={projectName} />
+          <p className="small muted">{d.on ? 'Save branding to apply this preview to every scene.' : 'Preview only. Turn on branding and save to show it in your scenes.'}</p>
+          <section className="lb-part" aria-label="Saved banners">
+            <b>Banner templates</b>
+            <BannerTemplates
+              scope={'project:' + pid}
+              draft={d}
+              disabled={busy.branding}
+              clean={cleanBranding}
+              load={(template) => {
+                const result = brandingDraft({ ...saved, on: d.on }, template)
+                setD(result.branding)
+                setRefused(result.refused)
+                setLogoErr('')
+              }}
+            />
+            <span className="small muted">Saved on this device. Loading keeps this project’s logo and locks.</span>
+          </section>
           {refused.length > 0 && (
             <ul className="lb-refused small" data-test="lb-refused">
               {refused.map((r) => (
@@ -319,7 +338,7 @@ export default function LiveBrandingEditor({ view, pid, projectName, act, busy, 
       </div>
       <div className="ls-modal-foot">
         <button type="button" className="primary" disabled={!dirty || busy.branding} onClick={() => send(d)} data-test="lb-save">
-          💾 Save branding
+          {view.phase === 'live' ? (d.on ? 'Save and show on stream' : 'Save and hide on stream') : 'Save branding'}
         </button>
         <button type="button" disabled={!dirty || busy.branding} onClick={() => (setD(structuredClone(saved)), setRefused([]))} data-test="lb-discard">
           Discard changes

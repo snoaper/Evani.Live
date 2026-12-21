@@ -1,0 +1,67 @@
+.ev-camera-pair label {
+  display: grid;
+  gap: 5px;
+  font-weight: 650;
+}
+.ev-checkout.ev-camera-pair select,
+.ev-pair-backgrounds select {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  color: #eef5fb;
+  background: #10161e;
+  border: 1px solid #495869;
+  border-radius: 7px;
+  font: inherit;
+  padding: 9px;
+}
+.ev-pair-backgrounds {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  margin: 6px 0;
+}
+.ev-pair-backgrounds select {
+  padding: 4px 6px;
+}
+.ev-monitor .ev-pair-backgrounds button {
+  color: var(--mint);
+}
+.ev-checkout.ev-camera-pair button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.ev-camera-pair p {
+  overflow-wrap: anywhere;
+}
+.ev-camera-pair p[role='alert'] {
+  color: #ffcd96;
+}
+.ev-pair-plan,
+.ev-pair-plan span {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+.ev-pair-plan span {
+  height: 72px;
+  aspect-ratio: 16/9;
+  gap: 2px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.ev-pair-plan span + span {
+  aspect-ratio: 9/16;
+  flex-direction: column;
+}
+.ev-pair-plan b {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  color: var(--mint);
+  background: #163831;
+}
+.ev-pair-plan b + b {
+  color: #a4caff;
+  background: #213650;
+}

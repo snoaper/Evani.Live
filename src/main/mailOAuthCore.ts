@@ -74,6 +74,7 @@ export interface TokenSet {
   accessToken: string
   refreshToken: string
   expiresAt: number // ms
+  scopes?: string[] // Permissions actually returned by the provider, if reported.
 }
 
 export class OAuthError extends Error {
@@ -95,7 +96,7 @@ function plainTokenError(provider: OAuthProvider, body: any, status: number): OA
   return new OAuthError('server', `${who} couldn’t finish the sign-in (${code || `error ${status}`}).`)
 }
 
-async function tokenRequest(fetchFn: FetchLike, provider: OAuthProvider, ep: OAuthEndpoints, form: Record<string, string>, now: () => number): Promise<{ accessToken: string; refreshToken?: string; expiresAt: number }> {
+async function tokenRequest(fetchFn: FetchLike, provider: OAuthProvider, ep: OAuthEndpoints, form: Record<string, string>, now: () => number): Promise<Omit<TokenSet, 'refreshToken'> & { refreshToken?: string }> {
   let res
   try {
     res = await fetchFn(ep.token, {
@@ -115,7 +116,12 @@ async function tokenRequest(fetchFn: FetchLike, provider: OAuthProvider, ep: OAu
   }
   if (!res.ok || !body?.access_token) throw plainTokenError(provider, body, res.status)
   const expiresIn = Number(body.expires_in) > 0 ? Number(body.expires_in) : 3600
-  return { accessToken: String(body.access_token), ...(body.refresh_token ? { refreshToken: String(body.refresh_token) } : {}), expiresAt: now() + expiresIn * 1000 }
+  return {
+    accessToken: String(body.access_token),
+    ...(body.refresh_token ? { refreshToken: String(body.refresh_token) } : {}),
+    expiresAt: now() + expiresIn * 1000,
+    ...(typeof body.scope === 'string' ? { scopes: body.scope.split(/\s+/).filter(Boolean) } : {})
+  }
 }
 
 export interface ClientKey {
@@ -129,7 +135,7 @@ export async function exchangeCode(o: { fetch: FetchLike; provider: OAuthProvide
   if (o.provider === 'microsoft') form.scope = OAUTH_SCOPES.microsoft.join(' ')
   const t = await tokenRequest(o.fetch, o.provider, o.ep, form, o.now ?? Date.now)
   if (!t.refreshToken) throw new OAuthError('config', 'The sign-in worked but gave no lasting permission (no refresh token). Try again; for Google, make sure the app is a Desktop app.')
-  return { accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt }
+  return { ...t, refreshToken: t.refreshToken }
 }
 
 // A fresh access token. Microsoft may hand back a new refresh token too: keep it.
@@ -138,7 +144,7 @@ export async function refreshTokens(o: { fetch: FetchLike; provider: OAuthProvid
   if (o.key.clientSecret) form.client_secret = o.key.clientSecret
   if (o.provider === 'microsoft') form.scope = OAUTH_SCOPES.microsoft.join(' ')
   const t = await tokenRequest(o.fetch, o.provider, o.ep, form, o.now ?? Date.now)
-  return { accessToken: t.accessToken, refreshToken: t.refreshToken ?? o.refreshToken, expiresAt: t.expiresAt }
+  return { ...t, refreshToken: t.refreshToken ?? o.refreshToken }
 }
 
 // Refresh when the token has less than five minutes left.
@@ -163,7 +169,7 @@ export interface RedirectWaiter {
 // host: the name in the address the provider sends you back to. Microsoft's app page
 // only takes "http://localhost" (any port) without hand-editing the app's manifest,
 // so its sign-in comes back to localhost, which is this computer too.
-export function listenForRedirect(state: string, timeoutMs = 5 * 60_000, host: '127.0.0.1' | 'localhost' = '127.0.0.1'): Promise<RedirectWaiter> {
+export function listenForRedirect(state: string, timeoutMs = 5 * 60_000, host: '127.0.0.1' | 'localhost' = '127.0.0.1', returnToStudio = false): Promise<RedirectWaiter> {
   return new Promise((resolveListen, rejectListen) => {
     let settle: { resolve: (c: string) => void; reject: (e: Error) => void }
     const code = new Promise<string>((resolve, reject) => (settle = { resolve, reject }))
@@ -183,8 +189,13 @@ export function listenForRedirect(state: string, timeoutMs = 5 * 60_000, host: '
         res.writeHead(400).end(DONE_PAGE(false, 'This response did not match the sign-in started by Evani Live.'))
         return
       }
+      // Only a state-validated callback may return to the local studio. Never forward the query.
+      const done = (ok: boolean, words: string) => {
+        if (returnToStudio) res.writeHead(303, { Location: 'http://127.0.0.1:41783/google-return' }).end()
+        else res.writeHead(200).end(DONE_PAGE(ok, words))
+      }
       if (got.get('error')) {
-        res.writeHead(200).end(DONE_PAGE(false, 'Sign-in was cancelled or refused. You can close this tab and return to Evani Live.'))
+        done(false, 'Sign-in was cancelled or refused. You can close this tab and return to Evani Live.')
         finish(new OAuthError('denied', 'The sign-in was cancelled or refused.'))
         return
       }
@@ -193,7 +204,7 @@ export function listenForRedirect(state: string, timeoutMs = 5 * 60_000, host: '
         res.writeHead(400).end(DONE_PAGE(false, 'No sign-in code came back. Return to Evani Live and try again.'))
         return
       }
-      res.writeHead(200).end(DONE_PAGE(true, 'Google sent a response. Evani Live will check your YouTube channel. You can close this tab.'))
+      done(true, 'Google sent a response. Evani Live will check your YouTube channel. You can close this tab.')
       finish(null, c)
     })
     let finished = false
@@ -226,11 +237,12 @@ export async function signInWithBrowser(o: {
   signal?: AbortSignal
   fetch: FetchLike
   timeoutMs?: number
+  returnToStudio?: boolean
   now?: () => number
 }): Promise<TokenSet> {
   if (!o.key.clientId.trim()) throw new OAuthError('config', 'Add the sign-in key (client ID) first: see “How to set this up”.')
   const pkce = makePkce()
-  const waiter = await listenForRedirect(pkce.state, o.timeoutMs, o.provider === 'microsoft' ? 'localhost' : '127.0.0.1')
+  const waiter = await listenForRedirect(pkce.state, o.timeoutMs, o.provider === 'microsoft' ? 'localhost' : '127.0.0.1', o.returnToStudio)
   const cancel = () => waiter.close()
   o.signal?.addEventListener('abort', cancel, { once: true })
   try {

@@ -1,0 +1,42 @@
+.ev-intro-templates {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+.ev-intro-templates > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ev-intro-templates > button[aria-expanded] {
+  justify-self: start;
+  color: var(--mint, #80f5d2);
+}
+.ev-intro-templates > button[aria-expanded]::after {
+  content: ' ▾';
+}
+.ev-intro-templates > button[aria-expanded='true']::after {
+  content: ' ▴';
+}
+.ev-intro-templates button {
+  white-space: nowrap;
+  font: inherit;
+  cursor: pointer;
+}
+.ev-intro-templates :is(input[type='text'], select) {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  color: #e6edf5;
+  background: #10191e;
+  border: 1px solid #35444d;
+  border-radius: 6px;
+  padding: 5px;
+  font: inherit;
+}
+.ev-intro-templates small {
+  overflow-wrap: anywhere;
+}

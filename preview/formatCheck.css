@@ -1,0 +1,32 @@
+.ev-format-check {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 12px;
+}
+.ev-format-check button[type='button']:not(.ev-go-live) {
+  padding: 8px;
+  border-radius: 8px;
+  background: #15362f;
+  color: var(--mint);
+  font-weight: 650;
+}
+.ev-format-check button[type='button']:not(:disabled):hover {
+  background: #1c493f;
+}
+.ev-format-check button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ev-format-check [role='status']:empty {
+  display: none;
+}
+.ev-format-check [data-passed='true'] {
+  color: var(--mint);
+  text-wrap: balance;
+}
+.ev-format-check [data-passed='false'] {
+  color: #ffcd96;
+}
