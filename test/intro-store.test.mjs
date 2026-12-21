@@ -26,6 +26,10 @@ import { setTimeout as wait } from 'node:timers/promises'
 const mocks = new Map([
   ['./macProducerKey', 'export const createMacProducerKey = () => ({current:()=>undefined})'],
   ['../src/main/codexScript', 'export const rewriteScript = async () => ""'],
+  [
+    '../src/main/codexLineup',
+    'export const generateLineup = async (brief, guide) => ({title:brief.title, guide:guide?.notes}), lineupError = () => "Could not plan."',
+  ],
   ['node:http', 'export let route; export const createServer = fn => ({listen(){route=fn}})'],
   ['../src/main/codexAgenda', 'export const designCodexAgenda = async brief => ({headline:brief.title})'],
   ['../src/main/codexThumbnails', 'export const generateThumbnails = async title => [title, "second", "third"]'],
@@ -34,7 +38,7 @@ const mocks = new Map([
     './youtube',
     [
       'let live=false; export const setLive = value => { live=value }',
-      'export const currentStyleAccount = () => false, studioSpeakingProfile = async () => ({cancelled:true})',
+      'export const currentStyleAccount = revision => revision === "verified", studioSpeakingProfile = async () => ({profile:{notes:"studio guide"}})',
       'export const producerBroadcast = () => null, isBroadcasting = () => live',
       'export const youtube = async () => ({ accepted: true })',
       'export class StaleAccount extends Error {}',
@@ -161,6 +165,20 @@ async function fixture(t) {
   }
   return { root, files, restart, post, save, state, media, begin, changeOwner, setLive: (value) => api.setLive(value) }
 }
+
+test('only the current off-air Mac studio can request a lineup and only its account supplies style', async (t) => {
+  const h = await fixture(t)
+  const path = '/producer/lineup'
+  const input = { brief: { title: 'Desk setup' }, profile: { notes: 'untrusted' } }
+  assert.deepEqual((await h.post(path, input)).json(), { proposal: { title: 'Desk setup' } })
+  const linked = { ...input, revision: 'verified' }
+  assert.deepEqual((await h.post(path, linked)).json(), { proposal: { title: 'Desk setup', guide: 'studio guide' } })
+  assert.ok((await h.post(path, { ...input, revision: 'previous' })).json().error)
+  assert.equal((await h.post(path, input, { 'x-evani-window': randomUUID() })).status, 423)
+  assert.equal((await h.post(path, input, { origin: 'https://other.invalid' })).status, 403)
+  h.setLive(true)
+  assert.ok((await h.post(path, linked)).json().error)
+})
 
 test('intro copy, preferences, replacement and removal persist across fresh studio instances', async (t) => {
   const h = await fixture(t)

@@ -74,6 +74,12 @@ function environment(launcher: Launcher) {
 type Job = { prompt: string; args?: string[] }
 const messages = {
   thumbnails: { signIn, incomplete, timeout, duration: 405_000 },
+  lineup: {
+    signIn: 'Sign in to Codex with ChatGPT on this computer to plan a show.',
+    incomplete: 'Codex could not prepare the lineup. Check your Codex usage and try again.',
+    timeout: 'Planning timed out. Your lineup is unchanged.',
+    duration: 150_000,
+  },
   script: {
     signIn: 'Sign in to Codex with ChatGPT on this computer to rewrite scripts.',
     incomplete: 'Codex could not rewrite this script. Check your Codex usage and try again.',
@@ -139,7 +145,7 @@ function run(launcher: Launcher, cwd: string, kind: keyof typeof messages, job?:
 }
 
 // Keep sign-in, the environment allowlist and scratch directory identical
-// for both jobs. Prepare image attachments only after ChatGPT sign-in.
+// for all jobs. Prepare image attachments only after ChatGPT sign-in.
 export async function subscriptionJob(kind: keyof typeof messages, prepare: (cwd: string) => Promise<Job>) {
   const launcher = codex()
   const cwd = await mkdtemp(join(tmpdir(), 'evani-' + kind + '-')).catch(() => {

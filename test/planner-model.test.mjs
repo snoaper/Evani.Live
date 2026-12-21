@@ -83,6 +83,33 @@ test('voice planning uses an independent audio-only GPT-Live conversation with n
   await assert.rejects(exchangePlanner('fixture', offer, signal), { status: 502 })
 })
 
+test('one-show briefing is audio only, conversational and separate from the labelled draft planner', async (t) => {
+  const signal = new AbortController().signal
+  const mock = t.mock.method(globalThis, 'fetch', async () => accepted())
+  await assert.rejects(exchangePlanner('fixture', offer + video, signal, true), { status: 400 })
+  assert.equal(mock.mock.callCount(), 0)
+  assert.equal(await exchangePlanner('fixture', offer, signal, true), answer)
+  const { session, transport } = JSON.parse(mock.mock.calls[0].arguments[1].body)
+  assert.deepEqual(transport, { type: 'webrtc', sdp: offer })
+  assert.equal(session.model, 'gpt-live-1.2')
+  assert.equal(session.store, false)
+  assert.deepEqual(session.delegation, { type: 'client' })
+  assert.equal(session.tools, undefined)
+  assert.equal(session.input.length, 1)
+  assert.equal(session.input[0].role, 'developer')
+  assert.match(session.input[0].content[0].text, /Ask Chris.*viewers.*listen/)
+  assert.doesNotMatch(JSON.stringify(session.input), /date|time|calendar|history/i)
+  assert.match(session.instructions, /one livestream/)
+  assert.match(session.instructions, /only Chris’s microphone/)
+  assert.match(session.instructions, /one short follow-up at a time/)
+  assert.match(session.instructions, /demo.*which link/)
+  assert.match(session.instructions, /Once Chris agrees.*Build lineup.*review a draft/)
+  assert.match(session.instructions, /Never claim/)
+  assert.doesNotMatch(session.instructions, /Show title|First topic|Next topic|End of plan|thumbnail|publish/i)
+  mock.mock.mockImplementationOnce(async () => accepted(answer + video))
+  await assert.rejects(exchangePlanner('fixture', offer, signal, true), { status: 502 })
+})
+
 test('the audio limit includes reconnects, charges 15s minimum, and signals the peer to close before exhaustion', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 })
   const mock = t.mock.method(globalThis, 'fetch', async () => accepted())

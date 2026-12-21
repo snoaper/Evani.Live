@@ -2,6 +2,10 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../src/shared/liveProducer'
 import { Teleprompter } from '../src/renderer/src/components/Teleprompter'
+import { LineupProducer } from '../src/renderer/src/components/LineupProducer'
+import type { LineupProposal } from '../src/shared/lineupProducer'
+import { planVoice } from './planVoice'
+import { studioBuildLineup } from './speakingClient'
 import {
   segmentTimes,
   checkSegments,
@@ -70,6 +74,33 @@ export function Lineup(p: Props) {
   const [discard, ask] = useState(false)
   const row = rows[index]
   const schedule = useLineupSchedule(p, rows)
+  const [backup, setBackup] = useState<{
+    rows: Row[]
+    index: number
+    title: string
+    description: string
+    applied: Row[]
+    listing: string
+  }>()
+  const canUndo = backup && backup.applied === rows && backup.listing === JSON.stringify(schedule.listing)
+  function applyDraft({ title, description, segments }: LineupProposal) {
+    const applied = segments.map(({ shot, ...details }) => ({ ...details, target: shot }))
+    setBackup({ rows, index, ...schedule.listing, applied, listing: JSON.stringify({ title, description }) })
+    schedule.replaceListing(title, description)
+    set(applied)
+    select(0)
+    check([])
+    note('')
+  }
+  function undoDraft() {
+    if (!backup || !canUndo) return
+    schedule.replaceListing(backup.title, backup.description)
+    set(backup.rows)
+    select(backup.index)
+    setBackup(undefined)
+    check([])
+    note('')
+  }
   const timing = segmentTimes(rows, schedule.start)
   const choices = [
     ['studio', 'Studio layout'],
@@ -194,6 +225,7 @@ export function Lineup(p: Props) {
       ref={dialog}
       aria-label="Show lineup"
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
         e.preventDefault()
         cancel()
       }}
@@ -201,6 +233,34 @@ export function Lineup(p: Props) {
       <header>
         <h1>Show lineup</h1>
         <span>Off air</span>
+        {!discard && !playing && (
+          <>
+            <LineupProducer
+              request={planVoice}
+              build={(input) => studioBuildLineup(input, p.booking.channelName ? p.booking.accountRevision : undefined)}
+              current={{
+                ...schedule.listing,
+                segments: rows
+                  .filter((r) => r.topic.trim())
+                  .map(({ topic, link, minutes }) => ({ topic, link, minutes })),
+              }}
+              replacing={
+                !!(
+                  schedule.listing.title ||
+                  schedule.listing.description ||
+                  rows.some((r) => r.topic || r.script || r.link || r.minutes !== undefined || r.target !== 'studio')
+                )
+              }
+              disabled={!schedule.canPlan || picking}
+              apply={applyDraft}
+            />
+            {canUndo && (
+              <button disabled={!schedule.canPlan || picking} onClick={undoDraft}>
+                Undo draft
+              </button>
+            )}
+          </>
+        )}
         <div>
           {discard && <button onClick={() => ask(false)}>Keep editing</button>}
           <button disabled={schedule.busy} onClick={cancel}>
@@ -317,7 +377,27 @@ export function Lineup(p: Props) {
               </div>
             </div>
             <div className="el-monitor">
-              {unavailable ? (
+              {unavailable && !playing && row.script.trim() ? (
+                <div className="el-readthrough">
+                  <div>
+                    <strong>Private script</strong>
+                    <span>
+                      {[timing.labels[index], row.minutes ? row.minutes + ' min' : '', label(row.target)]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                  <p key={index} tabIndex={0} aria-label="Script preview">
+                    {row.script}
+                  </p>
+                  {rows[index + 1]?.topic && (
+                    <div>
+                      <strong>Up next</strong>
+                      <span>{rows[index + 1].topic}</span>
+                    </div>
+                  )}
+                </div>
+              ) : unavailable ? (
                 <p>{unavailable}</p>
               ) : (
                 <>
@@ -326,6 +406,7 @@ export function Lineup(p: Props) {
                 </>
               )}
             </div>
+            {unavailable && !playing && !!row.script.trim() && <p>{unavailable}</p>}
             {playing && <h2>{row.topic}</h2>}
             {playing && !!row.script.trim() && (
               <Teleprompter

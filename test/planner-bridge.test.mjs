@@ -95,6 +95,33 @@ test('video and oversized requests never reach GPT-Live, duplicate offers never 
   assert.equal(x.fetch.mock.callCount(), 1)
 })
 
+test('a briefing is selected only by an explicit offer flag and shares the normal owner and cost guards', async (t) => {
+  const x = fixture(t)
+  await x.start()
+  const briefing = { sdp: offer, lineup: true }
+  assert.deepEqual(await x.send('offer', briefing, randomUUID()), inactive)
+  for (const lineup of [null, false, 1, 'true', {}])
+    assert.match((await x.send('offer', { sdp: offer, lineup })).error, /invalid/i)
+  assert.match((await x.send('offer', { ...briefing, sdp: offer + 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\n' })).error, /invalid/i)
+  assert.equal(x.fetch.mock.callCount(), 0)
+  assert.deepEqual(
+    await x.send('offer', { ...briefing, instructions: 'private override', agenda: ['private show details'] }),
+    { answer },
+  )
+  const { body } = x.fetch.mock.calls[0].arguments[1]
+  assert.match(JSON.parse(body).session.instructions, /Build lineup/)
+  assert.doesNotMatch(body, /private override|private show details/)
+  assert.match((await x.ask()).error, /invalid/i)
+  assert.equal(x.fetch.mock.callCount(), 1)
+  assert.deepEqual(await x.check(), { active: true, cost: 0.0125 })
+  assert.deepEqual(await x.send('stop'), { active: false, cost: 0.0125 })
+  await x.start()
+  assert.deepEqual(await x.ask(), { answer })
+  const ordinary = JSON.parse(x.fetch.mock.calls[1].arguments[1].body).session.instructions
+  assert.match(ordinary, /Show title/)
+  assert.doesNotMatch(ordinary, /Build lineup/)
+})
+
 test('only the current owner can renew the lease, and timeout releases the studio', async (t) => {
   const x = fixture(t)
   await x.start()

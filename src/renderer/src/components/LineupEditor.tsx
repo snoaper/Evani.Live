@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { agendaLink } from '../../../shared/agendaLinks'
+import type { LineupBrief, LineupProposal } from '../../../shared/lineupProducer'
 import { TOPIC_LENGTH, TOPIC_LIMIT } from '../../../shared/liveProducer'
 import { canReschedule, type PlannedStream, type PlanYtState } from '../../../shared/liveShow'
 import { unsafeScript } from '../../../shared/speakingProfile'
@@ -13,6 +14,7 @@ import {
   type LineupShow,
 } from '../../../shared/windowsLineup'
 import { api } from '../util'
+import { LineupProducer } from './LineupProducer'
 import { estimatedStarts, localInput, localStart } from './lineupTime'
 import './lineupEditor.css'
 
@@ -32,6 +34,7 @@ const shots = {
   '@screen': 'Screen or window',
 }
 const shotName = (s: LineupSegment) => shots[(s.target || '@keep') as keyof typeof shots]
+const producerShots = { studio: '@original', camera: '@camera', link: '@link' }
 const showFields = (show: LineupShow) => ({
   title: show.title,
   description: show.description,
@@ -48,6 +51,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
   const selected = useRef<HTMLButtonElement>(null)
   const [rows, setRows] = useState<LineupSegment[]>([])
   const [fields, setFields] = useState({ title: '', description: '', when: '' })
+  const [undo, setUndo] = useState<{ rows: LineupSegment[]; fields: typeof fields; index: number }>()
   const [index, select] = useState(0)
   const [saved, setSaved] = useState<{
     revision: string
@@ -65,6 +69,41 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
   const [checked, setChecked] = useState<string[]>([])
   const [refresh, reload] = useState(0)
   const dirty = saved && saved.snapshot !== stamp(rows, fields)
+  const producerDisabled = !saved || !!busy || !!ask || rehearsing
+  const replacing = !!(
+    fields.title.trim() ||
+    fields.description.trim() ||
+    rows.some(
+      (s) =>
+        s.topic.trim() ||
+        s.script?.trim() ||
+        s.link?.trim() ||
+        s.minutes !== undefined ||
+        (s.target && s.target !== '@keep'),
+    )
+  )
+  // Only the show concept and outline belong in a planning request. Keep
+  // private scripts, source choices and event identifiers in this editor.
+  const outline = useMemo<Omit<LineupBrief, 'notes'>>(
+    () => ({
+      title: unsafeScript(fields.title) ? '' : fields.title,
+      description: unsafeScript(fields.description) ? '' : fields.description,
+      segments: rows.flatMap(({ topic, minutes, link }) => {
+        if (!topic.trim() || unsafeScript(topic)) return []
+        const url = link && !unsafeScript(link) ? agendaLink(link) : ''
+        return [
+          {
+            topic: topic.trim(),
+            ...(minutes && Number.isInteger(minutes) && minutes > 0 && minutes <= LINEUP_MINUTES_LIMIT
+              ? { minutes }
+              : {}),
+            ...(url && { link: url }),
+          },
+        ]
+      }),
+    }),
+    [fields.title, fields.description, rows],
+  )
   const at = localStart(fields.when, saved?.at)
   const { starts, total } = estimatedStarts(rows, at)
   const needsDate = !!saved?.id || !!newShow
@@ -98,6 +137,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
         // project's undated private draft when creating a separate plan.
         const initial = showFields(newShow ?? result.show)
         const segments = newShow ? [] : result.segments
+        setUndo(undefined)
         setRows(segments)
         setFields(initial)
         select(0)
@@ -144,8 +184,36 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
     setError('')
   }
   function change(next: LineupSegment[], to: number) {
+    setUndo(undefined)
     setRows(next)
     go(to)
+  }
+  function applyDraft({ title, description, segments }: LineupProposal) {
+    if (producerDisabled) return
+    const show = validateLineupShow({ title, description })
+    if (!show.ok) return setError(show.error)
+    if (!show.show.title || !segments.length || segments.some(({ shot }) => !Object.hasOwn(producerShots, shot)))
+      return setError('Check the proposed title and segments before applying this draft.')
+    const next = validateLineup(
+      segments.map(({ topic, minutes, script, link, shot }) => ({
+        topic,
+        minutes,
+        script,
+        link,
+        target: producerShots[shot],
+      })),
+    )
+    if (!next.ok) return setError(next.error)
+    setUndo({ rows, fields, index })
+    setRows(next.segments)
+    setFields({ ...fields, ...show.show })
+    go(0)
+    setNotice('Producer draft applied. Review and edit before saving.')
+  }
+  function undoDraft() {
+    if (!undo || producerDisabled) return
+    setFields(undo.fields)
+    change(undo.rows, undo.index)
   }
   function patch(fields: Partial<LineupSegment>) {
     change(
@@ -154,6 +222,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
     )
   }
   function editShow(change: Partial<typeof fields>) {
+    setUndo(undefined)
     setFields({ ...fields, ...change })
     setError('')
     setNotice('')
@@ -208,6 +277,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
       })
       if (!result.ok) return setError(result.error)
       const updated = showFields(result.show)
+      setUndo(undefined)
       setRows(result.segments)
       setFields(updated)
       setSaved({
@@ -291,6 +361,7 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
       data-test="lineup-editor"
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return
         event.preventDefault()
         if (ask) confirm(undefined)
         else leave()
@@ -312,7 +383,22 @@ export function LineupEditor({ pid, planId, newShow, eventState, onSaved, close 
             Lineup <span>{rehearsing && fields.title}</span>
           </h2>
         </div>
-        <button type="button" aria-label="Close lineup" disabled={!!busy} onClick={leave}>
+        <div className="lu-producer-controls">
+          {undo && (
+            <button type="button" disabled={producerDisabled} onClick={undoDraft}>
+              Undo draft
+            </button>
+          )}
+          <LineupProducer
+            request={api.planVoice}
+            build={api.buildLineup}
+            current={outline}
+            replacing={replacing}
+            disabled={producerDisabled}
+            apply={applyDraft}
+          />
+        </div>
+        <button type="button" className="lu-close" aria-label="Close lineup" disabled={!!busy} onClick={leave}>
           ×
         </button>
       </header>

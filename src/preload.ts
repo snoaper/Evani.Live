@@ -5,11 +5,13 @@ function listen(channel:string, callback:Function) {
   ipcRenderer.on(channel, receive)
   return () => { ipcRenderer.removeListener(channel, receive) }
 }
+const buildLineup: import('./shared/lineupProducer').BuildLineup = (input) => invoke('studio:buildLineup', input)
 export const bridge = {
   project: () => invoke('studio:project'),
   guide: () => invoke('studio:guide'),
   lineup: (request: import('./shared/windowsLineup').LineupRequest): Promise<import('./shared/windowsLineup').LineupResult> =>
     invoke('studio:lineup', request),
+  buildLineup,
   onRequests: (fn:Function) => listen('studio:requests',fn),
   onNavigate: (fn: (page: string) => void) => listen('live:navigate', fn),
   onIntroChanged: (fn: () => void) => listen('live:introChanged', fn),

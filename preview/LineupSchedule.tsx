@@ -171,7 +171,7 @@ export function useLineupSchedule(p: PlannerProps, rows: Row[]) {
         <label>
           What’s the stream about?
           <textarea
-            rows={2}
+            rows={3}
             placeholder="Describe the show for viewers…"
             maxLength={5000}
             value={form.description}
@@ -306,5 +306,14 @@ export function useLineupSchedule(p: PlannerProps, rows: Row[]) {
       )}
     </>
   )
-  return { start, controls, fields, changed, busy }
+  return {
+    start,
+    controls,
+    fields,
+    changed,
+    busy,
+    listing: { title: form.title, description: form.description },
+    replaceListing: (title: string, description: string) => patch({ title, description }),
+    canPlan: !busy && !review && !mismatch && !instant,
+  }
 }

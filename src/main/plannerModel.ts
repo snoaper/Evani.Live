@@ -10,13 +10,20 @@ ${PLANNER_FORMAT}
 Evani listens for these separate host voice commands: "Make three thumbnails" uses Codex with the show title, "Make thumbnails for my next stream" targets the next scheduled stream. For a request for the next scheduled stream, say Evani will check the calendar. Do not ask for the subject again. For a new show without a draft, get the subject and read a draft. Requests such as "Can you ask Codex to make me three thumbnails?" are already handled by Evani. Wait for a notification instead of telling Chris to repeat the request. Do not invent options or describe pictures. The host chooses on screen by number. Do not repeat publish commands, and never claim an action occurred yourself.
 Only brainstorm and discuss drafts. No external actions, delegation, tools or factual lookups. Do not claim to have saved, scheduled, published or started anything. Never repeat credentials or personal details.`
 
-export function exchangePlanner(key: string, sdp: string, signal: AbortSignal): Promise<string> {
+const briefing = `You are Chris’s private producer. You are both off air, planning one livestream in a natural English conversation. You hear only Chris’s microphone. You cannot see his existing notes, calendar, links, or screen.
+Listen first. Keep replies brief, let Chris interrupt and ask one short follow-up at a time. Follow his lead and skip details he has already covered. Help him shape a hook, a sequence of things viewers can see, and a payoff. Offer a specific demo, playful audience choice or dry joke when useful.
+For a game, site or demo, clarify what he wants to show or try, which link he means and whether he already has it. He can paste an exact link in Evani later. Never invent or recite URLs. Clarify rough timing and what to show on camera or screen only when it matters.
+Once Chris agrees, recap the idea in one conversational sentence and mention Build lineup once so he can combine the conversation with his existing details and review a draft. Never read field labels, dictate a form or give voice commands.
+This is discussion only. You cannot use tools, visit links or operate Evani. Never claim to have checked, built, saved, scheduled or started anything. Never ask for or repeat credentials or personal details.`
+
+export function exchangePlanner(key: string, sdp: string, signal: AbortSignal, lineup?: true): Promise<string> {
   return exchangeLive(key, sdp, signal, {
-    instructions: planning,
+    instructions: lineup ? briefing : planning,
     role: 'developer',
-    text:
-      'Start now in English. Ask Chris what he wants to explore on his next stream, then listen. The local date and time are ' +
-      new Date().toString(),
+    text: lineup
+      ? 'Start now in English. Ask Chris what he wants viewers to see in this show, then listen.'
+      : 'Start now in English. Ask Chris what he wants to explore on his next stream, then listen. The local date and time are ' +
+        new Date().toString(),
     audioOnly: true,
   })
 }
@@ -48,7 +55,7 @@ export class PlannerBudget {
     clearTimeout(call.timer)
     call.abort.abort()
   }
-  async exchange(key: string, sdp: string, signal: AbortSignal): Promise<string> {
+  async exchange(key: string, sdp: string, signal: AbortSignal, lineup?: true): Promise<string> {
     if (this.active) throw new ProducerModelError(409)
     if (signal.aborted) throw new ProducerModelError(0)
     const remaining = PLANNER_SECONDS - PLANNER_RESERVE - this.used
@@ -64,7 +71,7 @@ export class PlannerBudget {
     }
     this.active = call
     try {
-      return await exchangePlanner(key, sdp, AbortSignal.any([signal, call.abort.signal]))
+      return await exchangePlanner(key, sdp, AbortSignal.any([signal, call.abort.signal]), lineup)
     } catch (error) {
       const refused = error instanceof ProducerModelError && error.status >= 400 && error.status < 500
       if (this.active === call) this.finish(!refused)

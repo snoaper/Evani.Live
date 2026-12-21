@@ -20,6 +20,14 @@ When deploying the Mac studio, keep `evani-openai-keychain` beside `evani-server
 
 ### Talk to Producer before going live
 
+For **one complete show**, open **Schedules → Plan stream → Talk to Producer** on Mac or **Planner → Lineup → Talk to Producer** on Windows. Choose **Start conversation** to talk through the show, or type the idea. End the call to edit the transcript if needed. Paste exact public HTTPS addresses for any games, posts or demos. Producer can suggest a familiar homepage, but cannot open a URL or read a linked document. Include the details you want covered.
+
+**Build lineup** ends the call and uses your signed-in Codex subscription to write a proposed title, description, running order, timings, shots, links and private scripts. It sends the conversation, brief, title, description, existing topics, minutes, links and saved speaking guide if available. Current private scripts, source IDs, calendar selection and audio stay out of this request. Review the links and scripts, choose **Use lineup**, then edit or rehearse. **Undo draft** restores the previous outline before further edits. Saving and scheduling are separate.
+
+For an existing Evani JSON proposal, choose **Open lineup file** in that same dialog. The file is validated locally and shown for review without a model call. It contains private script text. Share it only with people who should see those notes.
+
+For **several ideas**, use the calendar conversation below.
+
 Open **Schedules → Producer** on Mac or **Planner → Producer** on Windows. Choose **Talk to Producer** to start a private microphone conversation. Ask for a few ideas, refine them, then choose **Draft my shows**. Wait for the readback and select **End conversation**. Review up to three drafts. Each has an editable title, private agenda and local start time. Check the suggested times, especially if you spoke a relative date. **Save draft** keeps the plan local. Scheduling on YouTube is a separate confirmation.
 
 The call shares microphone audio with GPT-Live 1.2 and plays the replies on your device. It runs only off air. Evani keeps the working transcript in memory and closes the microphone when you end the conversation or leave the planner. At $0.05 per minute, each planning call stops just before 20 minutes, about $1. **Add draft** also works without an API key.

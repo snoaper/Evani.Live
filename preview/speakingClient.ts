@@ -1,4 +1,5 @@
 import type { ProfileRequest } from '../src/shared/speakingProfile'
+import type { LineupBrief, LineupProposal } from '../src/shared/lineupProducer'
 import { studioHeaders } from './windowId'
 
 async function request(path: string, data: unknown) {
@@ -8,13 +9,19 @@ async function request(path: string, data: unknown) {
     body: JSON.stringify(data),
     cache: 'no-store',
     redirect: 'error',
-    signal: AbortSignal.timeout(path === 'rewrite' ? 110000 : 15000),
+    signal: AbortSignal.timeout(path === 'lineup' ? 175000 : path === 'rewrite' ? 110000 : 15000),
   }).catch(() => null)
   if (!response?.ok) throw Error('Could not reach the current studio. Check your channel and try again.')
   return response.json()
 }
 
 export const studioProfile: ProfileRequest = (input) => request('speaking-profile', input)
+
+export async function studioBuildLineup(brief: LineupBrief, revision?: string): Promise<LineupProposal> {
+  const response = await request('lineup', { brief, revision })
+  if (!response.proposal) throw Error(response.error || 'Could not build this lineup.')
+  return response.proposal
+}
 
 export async function studioRewrite(script: string, revision?: string): Promise<string> {
   const response = await request('rewrite', { script, revision })

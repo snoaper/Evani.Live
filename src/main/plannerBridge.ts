@@ -59,6 +59,7 @@ export function createPlannerBridge(
     if (
       request.type !== 'offer' ||
       call.offered ||
+      (request.lineup !== undefined && request.lineup !== true) ||
       typeof request.sdp !== 'string' ||
       request.sdp.length > 65536 ||
       /^m=video\s/m.test(request.sdp)
@@ -70,6 +71,7 @@ export function createPlannerBridge(
         key(),
         request.sdp,
         AbortSignal.any([call.abort.signal, AbortSignal.timeout(18000)]),
+        request.lineup,
       )
       check()
       return active === call ? { answer } : { active: false }

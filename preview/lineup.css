@@ -252,6 +252,44 @@
   color: #d9e8f4;
   overflow-wrap: anywhere;
 }
+.el-lineup .el-readthrough {
+  width: 100%;
+  min-width: 0;
+  background: #151d25;
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+  overflow: hidden;
+}
+.el-lineup .el-readthrough > div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 14px;
+  color: #c4d2e0;
+  overflow-wrap: anywhere;
+  padding: 16px clamp(16px, 2vw, 36px);
+}
+.el-lineup .el-readthrough strong {
+  color: var(--green);
+}
+.el-lineup .el-readthrough > div:first-child {
+  justify-content: space-between;
+}
+.el-lineup .el-readthrough p {
+  max-height: 53vh;
+  padding: clamp(18px, 2vw, 36px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: #0c1117;
+  border-block: 1px solid #293540;
+  color: #f0f5fb;
+  font-size: clamp(18px, 1.4vw, 28px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.42;
+}
 .el-lineup :is(.el-details, .el-stream, .el-confirm) label {
   display: grid;
   gap: 6px;

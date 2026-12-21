@@ -1,0 +1,223 @@
+button.lp-open,
+.lp-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  font:
+    650 14px/1.35 system-ui,
+    sans-serif;
+  padding: 10px 15px;
+  border-radius: 9px;
+  color: #eff4fa;
+  background: #242d38;
+  border: 1px solid #3b4858;
+}
+.el-lineup button.lp-open,
+.ev-lineup button.lp-open,
+.lp-dialog .lp-mic button {
+  color: #65f3cc;
+  background: #143d34;
+  border-color: #327a66;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lp-dialog {
+  color-scheme: dark;
+  box-sizing: border-box;
+  width: min(708px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  border: 1px solid #40505e;
+  border-radius: 18px;
+  background: #141a21;
+  color: #f5f8fc;
+  padding: 0;
+  box-shadow: 0 18px 90px #0008;
+  font:
+    500 15px/1.5 system-ui,
+    sans-serif;
+  margin: auto;
+  text-align: left;
+  overflow: hidden;
+}
+.lp-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.lp-dialog::backdrop {
+  background: rgba(3, 8, 13, 0.75);
+}
+.lp-dialog * {
+  box-sizing: border-box;
+}
+.lp-dialog .lp-head,
+.lp-dialog .lp-foot,
+.lp-dialog .lp-row,
+.lp-dialog .lp-mic {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.lp-dialog .lp-head,
+.lp-dialog .lp-foot {
+  padding: 16px 24px;
+  background: #1a222b;
+  border-bottom: 1px solid #34414e;
+  justify-content: space-between;
+}
+.lp-dialog .lp-foot {
+  border-top: 1px solid #34414e;
+  border-bottom: none;
+  justify-content: flex-end;
+}
+.lp-dialog .lp-foot p {
+  flex: 1;
+  min-width: 190px;
+  font-size: 13px;
+  margin: 0;
+}
+.lp-dialog button:enabled:hover {
+  filter: brightness(1.13);
+}
+.lp-dialog button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.lp-dialog button.lp-primary {
+  background: #49efbf;
+  color: #071c18;
+  border-color: #49efbf;
+}
+.lp-dialog .lp-foot input[hidden] {
+  display: none;
+}
+.lp-dialog .lp-foot input + button {
+  margin-right: auto;
+}
+.lp-dialog small,
+.lp-dialog .lp-count {
+  font-weight: 700;
+  color: #49efbf;
+  letter-spacing: 0.035em;
+  font-size: 13px;
+}
+.lp-dialog h2,
+.lp-dialog h3 {
+  line-height: 1.28;
+  margin: 0;
+  font-size: 23px;
+  letter-spacing: -0.03em;
+  color: #fbfdff;
+}
+.lp-dialog h3 {
+  margin: 5px 0 7px;
+  font-size: 20px;
+}
+.lp-dialog p {
+  color: #c3d0e0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lp-dialog .lp-scroll {
+  overflow: auto;
+  min-height: 0;
+  padding: 20px 24px;
+  overflow-wrap: anywhere;
+}
+.lp-dialog .lp-mic {
+  margin: 18px 0;
+}
+.lp-dialog .lp-mic span,
+.lp-dialog .lp-help,
+.lp-dialog .lp-row span {
+  color: #abbfd0;
+  font-size: 13px;
+}
+.lp-dialog .lp-mic span {
+  flex: 1;
+  min-width: 150px;
+}
+.lp-dialog label {
+  display: block;
+  color: #f1f5fa;
+  font-size: 14px;
+  font-weight: 650;
+  margin: 15px 0 10px;
+}
+.lp-dialog textarea,
+.lp-dialog .lp-live {
+  background: #0d1218;
+  color: #f2f6ff;
+  border: 1px solid #40505e;
+  border-radius: 10px;
+  resize: vertical;
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+  padding: 12px;
+  font:
+    500 15px/1.5 system-ui,
+    sans-serif;
+}
+.lp-dialog .lp-live {
+  max-height: 180px;
+  overflow: auto;
+  resize: none;
+}
+.lp-dialog .lp-live p:last-child {
+  color: #77f0cd;
+}
+.lp-dialog :focus-visible {
+  outline: 2px solid #49efbf;
+  outline-offset: 2px;
+}
+.lp-dialog [role='alert'] {
+  color: #ffb597;
+  margin-top: 12px;
+}
+.lp-dialog > .lp-head + [role='alert'] {
+  padding: 0 24px;
+}
+.lp-dialog ol {
+  padding: 0;
+  margin: 20px 0 0;
+  list-style: none;
+}
+.lp-dialog li {
+  border-top: 1px solid #34414e;
+  padding: 14px 0;
+}
+.lp-dialog .lp-row {
+  justify-content: space-between;
+  gap: 5px;
+}
+.lp-dialog p.lp-url {
+  font-size: 13px;
+  color: #91c7fa;
+  margin-top: 4px;
+}
+.lp-dialog summary {
+  cursor: pointer;
+  color: #63eac5;
+  font-size: 14px;
+  margin: 6px 0;
+}
+.lp-dialog .lp-help + p {
+  margin-top: 12px;
+}
+@media (max-height: 560px), (max-width: 500px) {
+  .lp-dialog .lp-head,
+  .lp-dialog .lp-foot,
+  .lp-dialog .lp-scroll {
+    padding: 11px 14px;
+  }
+  .lp-dialog button {
+    font-size: 13px;
+    padding: 8px 10px;
+  }
+}

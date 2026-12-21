@@ -167,6 +167,9 @@ async function bundle() {
     ['desktop.cjs', 'studio:openAIKey'],
     ['desktop.cjs', 'studio:speakingProfile'],
     ['desktop.cjs', 'studio:lineup'],
+    ['desktop.cjs', 'studio:buildLineup'],
+    ['studio.js', 'Build lineup'],
+    ['studio.js', 'Open lineup file'],
     ['desktop.cjs', 'studio:segmentWindow'],
     ['studio.js', 'Save lineup'],
     ['studio.js', 'Save to Planner'],
@@ -473,6 +476,13 @@ For a linked event check its name, channel and start time on screen, then
 say "Publish number two" to replace only its thumbnail without going live.
 
 Lineup and rehearsal
+Use Talk to Producer inside Lineup to discuss one show or type a brief.
+Paste the exact links to demos. Build lineup ends voice planning and
+sends the conversation, notes, title, description, outline, links and
+saved speaking guide to your Codex subscription. Review the private
+scripts and links, then Use lineup. Verify links before you go live.
+Open lineup file loads an Evani JSON proposal locally for review.
+
 While off air, open Project Setup, Planner, then Lineup. Set the title,
 description, local date and start time. Add topics, private scripts,
 shots and optional HTTPS links. Set Minutes for estimated start times.

@@ -1,5 +1,6 @@
 import { designCodexAgenda } from '../src/main/codexAgenda'
 import { rewriteScript } from '../src/main/codexScript'
+import { generateLineup, lineupError } from '../src/main/codexLineup'
 import { currentStyleAccount, studioSpeakingProfile } from './youtube'
 import { generateThumbnails } from '../src/main/codexThumbnails'
 import { createPlannerBridge } from '../src/main/plannerBridge'
@@ -77,7 +78,7 @@ createServer(async (req, res) => {
     }
     if (req.url?.startsWith('/producer/')) {
       const op = req.url.slice('/producer/'.length)
-      const limit = op === 'key' ? 1024 : op === 'agenda-style' ? 6*1024*1024 : op === 'offer' || op === 'plan' || op === 'rewrite' ? 100000 : 32768
+      const limit = op === 'key' ? 1024 : op === 'agenda-style' ? 6*1024*1024 : op === 'lineup' ? 512*1024 : op === 'offer' || op === 'plan' || op === 'rewrite' ? 100000 : 32768
       const chunks: Buffer[] = []
       let size = 0
       for await (const chunk of req) {
@@ -88,7 +89,7 @@ createServer(async (req, res) => {
       if (!owner.owns(req)) return res.writeHead(423).end()
       const ownerId = String(req.headers['x-evani-window'])
       const body = Buffer.concat(chunks)
-      if (op === 'speaking-profile' || op === 'rewrite') {
+      if (op === 'speaking-profile' || op === 'rewrite' || op === 'lineup') {
         const input = JSON.parse(body.toString())
         const owns = () => !res.destroyed && owner.owns(req)
         const send = (data: unknown) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
@@ -97,6 +98,19 @@ createServer(async (req, res) => {
           return send(await studioSpeakingProfile(input, () => owns() && (input?.action === 'status' || !isBroadcasting())))
         }
         const revision = input?.revision
+        if (op === 'lineup') {
+          // A local show needs no YouTube account. Only use a speaking guide
+          // from the channel that still owns this request.
+          const current = () => owns() && !isBroadcasting() && (!revision || currentStyleAccount(revision))
+          if (!current()) return send({ error: 'Reopen the lineup off air and check the connected channel.' })
+          const saved = revision ? await studioSpeakingProfile({ action: 'status', revision }, current) : undefined
+          if (!current() || saved?.cancelled) return res.writeHead(409).end()
+          const result = await generateLineup(input.brief, saved?.profile)
+            .then(proposal => ({ proposal }))
+            .catch(error => ({ error: lineupError(error) }))
+          if (!current()) return res.writeHead(409).end()
+          return send(result)
+        }
         if (!currentStyleAccount(revision)) return send({error:'Connect the channel and set up Speak like me in Computer settings.'})
         const result = await studioSpeakingProfile({action:'status',revision}, owns)
         if (!owns() || !currentStyleAccount(revision)) return res.writeHead(409).end()

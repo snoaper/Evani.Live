@@ -1,6 +1,7 @@
 import { createPlannerBridge } from './plannerBridge'
 import { configureWindowsProducerKey, windowsProducerKey } from './windowsProducerKey'
 import { configureWindowsSpeakingProfile } from './windowsSpeakingProfile'
+import { createWindowsLineupBuilder } from './windowsBuildLineup'
 import type { SpeakingRequest } from '../shared/speakingProfile'
 import { generateThumbnails } from './codexThumbnails'
 import { createThumbnailPicker } from './windowsPlanThumbnails'
@@ -162,7 +163,7 @@ async function start() {
     : null
   const studioURL = pathToFileURL(path.join(__dirname, 'index.html')).href
   const canPrepare = () => !headless && process.platform === 'win32' && !exiting && !win.isDestroyed() &&
-    win.webContents.getURL() === studioURL && !liveStreamOnAir()
+    !win.webContents.isDestroyed() && !win.webContents.isCrashed() && win.webContents.getURL() === studioURL && !liveStreamOnAir()
   if (!headless && process.platform === 'win32') {
     segmentWindow.configure({
       studio: win,
@@ -176,6 +177,7 @@ async function start() {
     screen.on('display-removed', () => segmentWindow.fit())
   }
   handle('studio:lineup', studioLineup(project, canPrepare))
+  handle('studio:buildLineup', createWindowsLineupBuilder(() => canPrepare() && planningAllowed()))
   handle('studio:segmentWindow', async (action: unknown, url?: unknown) => {
     const status = (error?:string) => ({ open: segmentWindow.opened(), ready: segmentWindow.ready(), id: segmentWindow.sourceId(), error })
     if (headless || process.platform !== 'win32' || win.webContents.getURL() !== studioURL)

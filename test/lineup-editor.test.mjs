@@ -18,13 +18,16 @@ const code = buildSync({
   platform: 'node',
   format: 'cjs',
   jsx: 'automatic',
-  external: ['react', 'react-dom', './VoicePlanner'],
+  external: ['react', 'react-dom', './VoicePlanner', './LineupProducer'],
   loader: { '.css': 'empty' },
 }).outputFiles[0].text
 const all = (node) =>
   Array.isArray(node) ? node.flatMap(all) : isValidElement(node) ? [node, ...all(node.props.children)] : []
 const text = (node) =>
   Array.isArray(node) ? node.map(text).join('') : isValidElement(node) ? text(node.props.children) : String(node ?? '')
+function LineupProducer() {
+  return null
+}
 
 // Render the actual controls and validation against an isolated bridge. No
 // show window, external page, computer source or broadcast is opened here.
@@ -67,7 +70,9 @@ function runtime(studio) {
           ? { createPortal: (node) => node }
           : key === './VoicePlanner'
             ? { VoicePlanner: () => null }
-            : require(key),
+            : key === './LineupProducer'
+              ? { LineupProducer }
+              : require(key),
     { studio },
     { body: {} },
     (fn) => fn(),
@@ -107,6 +112,12 @@ async function fixture(segments, planId, eventState, newShow) {
   let tree,
     closed = false
   const studio = {
+    planVoice() {
+      assert.fail('Only the Producer dialog may request voice planning')
+    },
+    buildLineup() {
+      assert.fail('Only the Producer dialog may build a proposal')
+    },
     async lineup(request) {
       calls.push(request)
       if (request.op === 'load')
@@ -149,6 +160,7 @@ async function fixture(segments, planId, eventState, newShow) {
     )
   const button = (name) =>
     all(tree).find((n) => n.type === 'button' && (text(n) === name || n.props['aria-label'] === name))
+  const producer = () => field(LineupProducer).props
   const edit = (name, value) => {
     field(name).props.onChange({ target: { value } })
     render()
@@ -169,6 +181,12 @@ async function fixture(segments, planId, eventState, newShow) {
     button,
     field,
     edit,
+    producer,
+    apply(proposal) {
+      producer().apply(proposal)
+      render()
+    },
+    render,
     studio,
     calls,
     windows,
@@ -448,3 +466,110 @@ for (const state of [undefined, 'scheduled', 'ended']) {
     },
   )
 }
+
+const proposal = {
+  title: 'New show',
+  description: 'Exploring the new game',
+  segments: [
+    { topic: 'Opening', minutes: 4, script: 'Welcome back', link: '', shot: 'studio' },
+    { topic: 'Explain the rules', minutes: 6, script: 'Point out the clock', link: '', shot: 'camera' },
+    { topic: 'Play', minutes: 15, script: 'Invite guesses', link: 'https://example.com/game', shot: 'link' },
+  ],
+}
+
+test('Windows Producer sees only the outline and applies a reversible, unsaved draft without touching the event', async () => {
+  const existing = [
+    {
+      topic: 'Previous topic',
+      link: 'https://example.com/demo',
+      script: 'Private lines',
+      minutes: 8,
+      target: '@screen',
+    },
+  ]
+  const f = await fixture(existing, 'plan', 'scheduled')
+  f.edit('lu-start', '2030-01-03T19:00')
+  await f.click('+ Add segment')
+  f.edit('lu-script', 'Unsaved private script')
+  assert.equal(f.producer().request, f.studio.planVoice)
+  assert.equal(f.producer().build, f.studio.buildLineup)
+  assert.equal(f.producer().replacing, true)
+  assert.equal(f.producer().disabled, false)
+  assert.deepEqual(f.producer().current, {
+    title: details.title,
+    description: details.description,
+    segments: [{ topic: 'Previous topic', link: 'https://example.com/demo', minutes: 8 }],
+  })
+  f.apply(proposal)
+  assert.equal(f.field('lu-title').props.value, proposal.title)
+  assert.equal(f.field('lu-description').props.value, proposal.description)
+  assert.equal(f.field('lu-start').props.value, '2030-01-03T19:00')
+  assert.equal(f.field('lu-script').props.value, 'Welcome back')
+  assert.equal(f.field('select').props.value, '@original')
+  assert.deepEqual(f.producer().current, {
+    title: proposal.title,
+    description: proposal.description,
+    segments: [
+      { topic: 'Opening', minutes: 4 },
+      { topic: 'Explain the rules', minutes: 6 },
+      { topic: 'Play', minutes: 15, link: 'https://example.com/game' },
+    ],
+  })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.saved.length, 0)
+  assert.deepEqual(f.windows, [['status', undefined]])
+  await f.click('Undo draft')
+  assert.equal(f.field('lu-title').props.value, details.title)
+  assert.equal(f.field('lu-start').props.value, '2030-01-03T19:00')
+  assert.equal(f.field('lu-script').props.value, 'Unsaved private script')
+  assert.equal(f.button('Undo draft'), undefined)
+  f.apply(proposal)
+  await f.click('Save to Planner')
+  assert.equal(f.button('Undo draft'), undefined)
+  assert.deepEqual(f.calls.at(-1), {
+    op: 'save',
+    planId: 'plan',
+    revision: 'initial',
+    show: { title: proposal.title, description: proposal.description, at: Date.parse('2030-01-03T19:00') },
+    segments: [
+      { topic: 'Opening', minutes: 4, script: 'Welcome back', target: '@original' },
+      { topic: 'Explain the rules', minutes: 6, script: 'Point out the clock', target: '@camera' },
+      { topic: 'Play', minutes: 15, script: 'Invite guesses', link: 'https://example.com/game', target: '@link' },
+    ],
+  })
+  assert.equal(f.saved[0].review, false)
+  assert.equal(f.saved[0].plan.broadcastId, 'event')
+})
+
+test('Empty and private partial work is handled safely, and closing Producer cannot discard the outer lineup', async () => {
+  const f = await fixture([])
+  assert.equal(f.producer().replacing, false)
+  f.field('dialog').props.onCancel({ target: {}, currentTarget: {}, preventDefault: () => assert.fail('wrong dialog') })
+  assert.equal(f.closed(), false)
+  await f.click('Add first segment')
+  assert.equal(f.producer().replacing, false)
+  f.edit('lu-script', 'Private unsaved text')
+  assert.equal(f.producer().replacing, true)
+  assert.deepEqual(f.producer().current, { title: '', description: '', segments: [] })
+  f.edit('lu-title', 'Unsafe\u202e')
+  f.edit('lu-topic', 'Keep me')
+  f.edit('url', 'https://example.com/?token=sample-text-only')
+  assert.deepEqual(f.producer().current, { title: '', description: '', segments: [{ topic: 'Keep me' }] })
+  f.apply({ ...proposal, segments: [{ ...proposal.segments[0], shot: 'link' }] })
+  assert.match(f.body(), /include a link/)
+  assert.equal(f.field('lu-script').props.value, 'Private unsaved text')
+  assert.equal(f.button('Undo draft'), undefined)
+  await f.click('Remove')
+  assert.equal(f.producer().disabled, true)
+  await f.click('Cancel')
+  f.apply(proposal)
+  await f.click('Rehearse')
+  assert.equal(f.producer().disabled, true)
+  await f.click('Edit segment')
+  f.edit('lu-script', 'Final version')
+  assert.equal(f.button('Undo draft'), undefined)
+  await f.click('Close lineup')
+  assert.equal(f.producer().disabled, true)
+  assert.ok(f.button('Discard changes'))
+  assert.equal(f.calls.length, 1)
+})

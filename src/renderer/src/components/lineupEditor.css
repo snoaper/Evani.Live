@@ -109,7 +109,18 @@ dialog.ev-lineup {
   color: inherit;
   cursor: pointer;
 }
-.ev-lineup header button {
+.ev-lineup .lu-producer-controls {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.ev-lineup .lu-producer-controls button {
+  white-space: nowrap;
+}
+.ev-lineup .lu-close {
   flex: none;
   padding: 5px 11px;
   font-size: 20px;

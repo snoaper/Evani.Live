@@ -69,7 +69,8 @@ export function startPlannerPeer(callbacks: PlannerCallbacks): PlannerPeer {
     }
   }
   // The two speakers can overlap. GPT-Live sends text fragments, not turns.
-  // Never send the text to a second model or persist the recording.
+  // Keep the text in the editor. Only the host's explicit Build lineup
+  // action can pass a conversation to Codex. Never persist the recording.
   function delta(speaker: Speaker, text: unknown, from: number, to: number) {
     const line = lines[speaker]
     if (
